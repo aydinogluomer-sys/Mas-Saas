@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "mas-release-verdict-v2",
+  "generatedAtISO": "2026-11-20T22:58:00.000Z",
+  "baseAuditCommitSha": "39c780f668011c52fd7e9ba2b7343009b88e1dde",
+  "parentHeadCommitSha": "65f29251ad9a98b4a87d50b25a807c5f00da631a",
+  "verifiedCommitSha": "94812f025b38b6668ae926e6f4e2e33328066d0d",
+  "branch": "remediation/v2-hardening",
+  "githubCiRunId": 44830864724,
+  "githubCiRunUrl": "https://github.com/aydinogluomer-sys/Mas-Saas/actions/runs/44830864724",
+  "githubCiJobsPassed": 8,
+  "githubCiJobsTotal": 8,
+  "ci8of8SameShaPass": true,
+  "liveDbMutations": 0,
+  "realExternalSends": 0,
+  "releaseGates": [
+    {
+      "id": "RG-01",
+      "title": "Database reliability & least-privilege role safety",
+      "status": "PASS",
+      "evidence": "db=mas_radar_dev, user=mas_radar_app (super=false, bypassrls=false, inherit=false), RLS=132/132, invokerViews=91/91, writableViews=0, ledgerWrite42501=true, failClosedPredicates=true",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-02",
+      "title": "Schema & migration ledger consistency",
+      "status": "PASS",
+      "evidence": "aligned=true, ledger=125/0125, expected=125/0125, checksum=e72837330855c2a4..., driftBlocked=true; disposable CI migration ledger state machine PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-03",
+      "title": "Physical off-device backup & isolated DR restore proof",
+      "status": "BLOCKED",
+      "evidence": "localDumpAndIsolatedRestore=VERIFIED (sha256, pg_restore TOC, isolated restore RLS=132/132, rollback-safe replaceBatchRollbackSafe 30/30 fault-injection PASS); physicalOffDeviceTarget='D:\\MAS-Backups\\mas_radar_dev' unmounted on host (offDeviceSatisfied=false)",
+      "scope": "host_physical_only"
+    },
+    {
+      "id": "RG-04",
+      "title": "Financial math & 4-way reconciliation invariants",
+      "status": "PASS",
+      "evidence": "allMonthsZeroGap=true; 2026-11 (known=510000, rem=510000, cancelled=30000 TRY explicitly attributed); 2026-06 (known=490000, paid=155000, rem=335000, cancelled=50000); UNKNOWN!=0 across 8/8 source-integrity tests",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-05",
+      "title": "Partial payment & outstanding balance accuracy",
+      "status": "PASS",
+      "evidence": "livePartialRow(orig=30000, paid=12000, rem=18000); scenario6DailyOverdue=20000; triValueDisplayed=true",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-06",
+      "title": "Temporal rules, Istanbul midnight boundary & stage exclusivity",
+      "status": "PASS",
+      "evidence": "istanbulDate(21:30Z)=2026-11-18; mutually exclusive stages (1-7, 8-30, 31+ including 365+ chronic); Turkish-locale legal wording sanitizer; 50/50 temporal tests PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-07",
+      "title": "Notification crash-window fence & deduplication",
+      "status": "PASS",
+      "evidence": "beginDurableOutboxSendingIntent + markReminderDeliverySendingStarted committed BEFORE transport.send(); post-send crash holds at delivery_uncertain (0 blind resends); 35/35 chaos tests PASS; 0 real sends",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-08",
+      "title": "Incident lifecycle, P2 initial breach & verified resolution",
+      "status": "PASS",
+      "evidence": "unreadable/corrupt telemetry -> UNKNOWN (exit 3, never ALL CLEAR); stale claiming dispatchPhase=sending -> delivery_uncertain + P1 incident; RESOLVED requires IncidentResolutionEvidence; 12/12 tests PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-09",
+      "title": "6D data-quality transparency, valid import age & duplicate review",
+      "status": "PASS",
+      "evidence": "blankStaysNull=true; validImportAgeDays=124..126 (empty/failed imports excluded); zeroJoinMult=true; duplicate check clusters flagged for human review with 0 auto-merges; 27/27 tests PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-10",
+      "title": "CFO epistemic basis, confidence grades & fact lineage",
+      "status": "PASS",
+      "evidence": "bank102Subledger=null, consolidatedCash=null, bankFeedFlows=null -> confidenceGrade=UNVERIFIED_CASH_BASIS, cashDeltaIdentityBalanced=false; deterministic contentSha256; 103/103 tests PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-11",
+      "title": "Multi-entity RLS, maker-checker & IBAN writeback security",
+      "status": "PASS",
+      "evidence": "split payment_runs.created_by vs requested_by self-approval blocked (>=100k TRY); MOD-97 + verified/matched IBAN guard; crossTenantLeaks=0; behavioral export-leakage 43/43 PASS; 19/19 disposable PG security tests PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-12",
+      "title": "Full regression, E2E & strict interaction coverage",
+      "status": "PASS",
+      "evidence": "GitHub CI Run 44830864724 8/8 green on 94812f025b38b6668ae926e6f4e2e33328066d0d: 144/144 Playwright specs PASS, 5246/5246 controls PASS (FAIL=0, UNTESTED=0 in both RATCHET and STRICT), mandatory16=16/16 PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-13",
+      "title": "Runtime scheduler slot safety, advisory locks & health probes",
+      "status": "PASS",
+      "evidence": "hourly/daily slots unstamped on ECONNREFUSED or partial subtask failure; non-reentrant PG advisory locks; /ready=200 liveness vs /health=200 schema/telemetry readiness; 25/25 tests PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-14",
+      "title": "Environment isolation & fail-closed production runtime config",
+      "status": "PASS",
+      "evidence": "prodPasswordlessHardBlocked=true; loopbackHostGuard=true; resolveRuntimeEnvForTarget fails closed on non-disposable missing .env.local; resolveOwnerSeedUrl + verifyOwnerSeedPoolIdentity 7/7 PASS",
+      "scope": "ci_and_host"
+    },
+    {
+      "id": "RG-15",
+      "title": "Cryptographic evidence integrity & zero live DB mutation",
+      "status": "PASS",
+      "evidence": "phaseBTestUntouched=true (sha256=819369DD92B5...); boundary=8/8 PASS; secretExposureScan=0 leaks across 1664 tracked files; liveDbZeroMutation=true (mas_radar_dev writes=0)",
+      "scope": "ci_and_host"
+    }
+  ],
+  "globalConditions": {
+    "G-01": {
+      "title": "GitHub Actions 8/8 jobs PASS on the exact same commit SHA",
+      "status": "PASS",
+      "evidence": "Run 44830864724 (https://github.com/aydinogluomer-sys/Mas-Saas/actions/runs/44830864724) on SHA 94812f025b38b6668ae926e6f4e2e33328066d0d: 8/8 jobs success (static, database-migration, runtime-role-security, phase-verifies, build, e2e-authz, legacy-semantic-smoke, interaction-gate)"
+    },
+    "G-02": {
+      "title": "Public repository exposure containment & visibility governance",
+      "status": "BLOCKED",
+      "evidence": "0 live secrets/tokens/IBANs in working tree or history (verify-secret-exposure.ts PASS, forks=0) and V2 docs redacted, but GitHub repository visibility remains PUBLIC (isPrivate=false) pending explicit owner approval to run 'gh repo edit --visibility private'"
+    },
+    "G-03": {
+      "title": "Fail-closed accounting period lock enforcement",
+      "status": "PASS",
+      "evidence": "src/lib/radar/engine.ts throws AccountingPeriodVerificationError on 42P01, 42703, SQL errors, and timeouts with 0 mutations (60/60 negative tests PASS)"
+    },
+    "G-04": {
+      "title": "UNKNOWN financial inputs never coerced to zero",
+      "status": "PASS",
+      "evidence": "src/lib/metrics/canonical-kpis.ts & src/lib/cashflow/live-hybrid.ts preserve null/UNKNOWN and explicit SourceCompletenessStatus (8/8 source-integrity tests + 11/11 no-fabricated-figures tests PASS)"
+    },
+    "G-05": {
+      "title": "No blind automatic Telegram re-send after post-send crash",
+      "status": "PASS",
+      "evidence": "Durable pre-send SENDING fence committed prior to transport.send(); stale sending transitions to delivery_uncertain + P1 incident with 0 automatic resends (35/35 chaos tests PASS)"
+    },
+    "G-06": {
+      "title": "Physical independent off-device backup & DR restore proof",
+      "status": "BLOCKED",
+      "evidence": "D:\\MAS-Backups\\mas_radar_dev is currently unmounted on host workstation; software staging/TOC/rollback-safe tooling is verified, awaiting physical drive attachment"
+    },
+    "G-07": {
+      "title": "Current verified finance source freshness & steward sign-off",
+      "status": "BLOCKED",
+      "evidence": "mas_radar_dev latest valid workbook import is 126 days old (>45d threshold), 6/6 cash_accounts have NULL opening balances, bank_transactions=0, 2 duplicate check clusters await human serial adjudication, and 1 historical bypass alert awaits steward sign-off per docs/operations/financial-source-recovery-runbook.md"
+    }
+  },
+  "openBlockers": [
+    "RG-03:BLOCKED",
+    "G-02:BLOCKED",
+    "G-06:BLOCKED",
+    "G-07:BLOCKED"
+  ],
+  "verdict": "NO-GO",
+  "verdictReason": "All software, security, financial-math, crash-safety, and CI gates (8/8 GitHub Actions jobs on SHA 94812f025b38b6668ae926e6f4e2e33328066d0d, 14/15 RG gates, 5246/5246 strict interaction controls, 0 FAIL) are PASS, and 0 unauthorized mutations were made to mas_radar_dev; however, per unified release policy (computeUnifiedReleaseVerdict), RELEASE VERDICT = NO-GO remains mandatory until owner/operator clears external blockers G-02 (convert PUBLIC repo to PRIVATE), RG-03/G-06 (mount physical off-device backup target D:\\ and verify off-device restore), and G-07 (authorized finance workbook/opening-balance/bank-statement import and duplicate check adjudication)."
+}
