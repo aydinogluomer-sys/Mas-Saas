@@ -101,22 +101,26 @@ export function oraConsolidateCurrencies(
   missingFxCurrencies: SupportedCurrency[];
   foreignItemCount: number;
 } {
-  const bucketAcc: Record<SupportedCurrency, { sum: Big; missing: number; hasItems: boolean }> = {
-    TRY: { sum: new Big(0), missing: 0, hasItems: false },
-    USD: { sum: new Big(0), missing: 0, hasItems: false },
-    EUR: { sum: new Big(0), missing: 0, hasItems: false },
-    GBP: { sum: new Big(0), missing: 0, hasItems: false },
+  const bucketAcc: Record<SupportedCurrency, { sum: Big; knownCount: number; missing: number }> = {
+    TRY: { sum: new Big(0), knownCount: 0, missing: 0 },
+    USD: { sum: new Big(0), knownCount: 0, missing: 0 },
+    EUR: { sum: new Big(0), knownCount: 0, missing: 0 },
+    GBP: { sum: new Big(0), knownCount: 0, missing: 0 },
   };
 
   let foreignItemCount = 0;
+  let totalKnownCount = 0;
+  let totalMissingCount = 0;
   for (const it of items) {
     if (it.currency !== "TRY") foreignItemCount += 1;
     const b = bucketAcc[it.currency];
-    b.hasItems = true;
     if (it.amount === null) {
       b.missing += 1;
+      totalMissingCount += 1;
     } else {
       b.sum = b.sum.plus(new Big(it.amount).round(2, Big.roundHalfUp));
+      b.knownCount += 1;
+      totalKnownCount += 1;
     }
   }
 
@@ -134,16 +138,27 @@ export function oraConsolidateCurrencies(
     const knownSum = Number(knownSumStr);
 
     if (ccy === "TRY") {
-      buckets[ccy] = { knownSum, knownSumStr, missingCount: raw.missing, tryEquivalent: knownSum };
-      continue;
-    }
-
-    if (!raw.hasItems || raw.sum.eq(0)) {
       buckets[ccy] = {
         knownSum,
         knownSumStr,
         missingCount: raw.missing,
-        tryEquivalent: raw.hasItems ? 0 : null,
+        tryEquivalent: raw.knownCount > 0 ? knownSum : null,
+      };
+      continue;
+    }
+
+    if (raw.knownCount === 0) {
+      if (raw.missing > 0) {
+        const rateVal = ratesTry[ccy];
+        if (rateVal === undefined || rateVal === null || new Big(rateVal).lte(0)) {
+          missingFxCurrencies.push(ccy);
+        }
+      }
+      buckets[ccy] = {
+        knownSum,
+        knownSumStr,
+        missingCount: raw.missing,
+        tryEquivalent: null,
       };
       continue;
     }
@@ -164,8 +179,10 @@ export function oraConsolidateCurrencies(
     }
   }
 
+  const allMissing = totalKnownCount === 0 && totalMissingCount > 0;
   const hasMissingFx = missingFxCurrencies.length > 0;
-  const consolidatedTryStr = hasMissingFx ? null : consolidated.round(2, Big.roundHalfUp).toFixed(2);
+  const consolidatedTryStr =
+    hasMissingFx || allMissing ? null : consolidated.round(2, Big.roundHalfUp).toFixed(2);
 
   return {
     pureTrySum: buckets.TRY.knownSum,
@@ -219,6 +236,23 @@ export function oraShortMonthDueDate(year: number, month1To12: number, dueDay: n
     dueDateIso: `${String(year).padStart(4, "0")}-${String(month1To12).padStart(2, "0")}-${String(effectiveDay).padStart(2, "0")}`,
     shortMonthAdjusted: effectiveDay < dueDay,
   };
+}
+
+export const EXCEL_DATE1904_OFFSET_DAYS = 1462;
+
+/**
+ * F1.1 `DATE1904-GUARD` saf Excel seri -> ISO tarih çeviricisi:
+ * - Windows 1900 sistemi (`date1904 = false`): epoch `1899-12-30 UTC`
+ * - Mac 1904 sistemi (`date1904 = true`): epoch `1904-01-01 UTC` (`+1.462` gün fark!)
+ */
+export function oraExcelSerialToIso(serial: number, date1904: boolean): string | null {
+  if (!Number.isFinite(serial)) return null;
+  const minSerial = date1904 ? 0 : 1;
+  const maxSerial = date1904 ? 2957003 : 2958465;
+  if (serial < minSerial || serial > maxSerial) return null;
+  const wholeDays = Math.floor(serial);
+  const epochUtcMs = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+  return new Date(epochUtcMs + wholeDays * 86400000).toISOString().slice(0, 10);
 }
 
 /**
@@ -757,6 +791,17 @@ const g06MissingRate = oraConsolidateCurrencies(
   ],
   {},
 );
+const g06AllNullWithoutRate = oraConsolidateCurrencies(
+  [{ amount: null, currency: "USD" }],
+  {},
+);
+const g06ZeroNetWithoutRate = oraConsolidateCurrencies(
+  [
+    { amount: 100, currency: "USD" },
+    { amount: -100, currency: "USD" },
+  ],
+  {},
+);
 
 const g07BeforeMidnight = oraIstanbulCivilDateFromIsoTimestamp("2026-11-27T20:59:59Z"); // 23:59:59+03:00 -> 2026-11-27
 const g07AfterMidnight = oraIstanbulCivilDateFromIsoTimestamp("2026-11-27T21:00:01Z"); // 00:00:01+03:00 -> 2026-11-28
@@ -1126,6 +1171,17 @@ export const GOLDEN_PR_ORACLE = Object.freeze({
         consolidatedTry: g06MissingRate.consolidatedTry,
         missingFxCurrencies: g06MissingRate.missingFxCurrencies,
       }),
+      expectedAllNullWithoutRate: Object.freeze({
+        usdTryEquivalent: g06AllNullWithoutRate.buckets.USD.tryEquivalent,
+        consolidatedTry: g06AllNullWithoutRate.consolidatedTry,
+        missingFxCurrencies: g06AllNullWithoutRate.missingFxCurrencies,
+      }),
+      expectedZeroNetWithoutRate: Object.freeze({
+        usdNativeSum: g06ZeroNetWithoutRate.buckets.USD.knownSum,
+        usdTryEquivalent: g06ZeroNetWithoutRate.buckets.USD.tryEquivalent,
+        consolidatedTry: g06ZeroNetWithoutRate.consolidatedTry,
+        missingFxCurrencies: g06ZeroNetWithoutRate.missingFxCurrencies,
+      }),
       derivation:
         "Kur varken: 200,00 + (100,00 × 30,0000) = 3.200,00 TRY. Kur yokken: TRY=200,00 ve USD=100,00 ayrı; consolidatedTry = null, missingFxCurrencies = ['USD'].",
     }),
@@ -1228,5 +1284,15 @@ export const GOLDEN_PR_ORACLE = Object.freeze({
         "Plan §4 F9.2 & Ek B G12: İzole restore sonrası login, belge açılışı (SHA-256 doğrulamalı) ve ana kasa/mizan/grafik " +
         "toplamları (137.000,00 TRY banka, 1.035.200,00 TRY mizan, 52 domain kaydı) kaynak kesitle birebir aynıdır.",
     }),
+  }),
+
+  date1904Workbook: Object.freeze({
+    date1904Property: true,
+    epochOffsetDays: EXCEL_DATE1904_OFFSET_DAYS,
+    targetIsoDate: "2026-11-30",
+    serial1904: 44894,
+    serial1900: 46356,
+    expectedIsoWhen1904Aware: oraExcelSerialToIso(44894, true),
+    misreadIsoUnder1900Epoch: oraExcelSerialToIso(44894, false),
   }),
 });

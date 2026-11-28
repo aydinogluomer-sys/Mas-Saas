@@ -1815,3 +1815,60 @@ export function buildGoldenTcmbRateSet(): GoldenTcmbRateSet {
     missingGbp: Object.freeze(complete.filter((r) => r.currency !== "GBP")),
   });
 }
+
+/**
+ * 10) Mac Excel 1904 Tarih Sistemi (`wb.properties.date1904 = true`) Kenar Durum Kitabı (`F1.1` `DATE1904-GUARD`):
+ *     - `MAC1904-SERIAL-44894`: Sayısal seri numarası `44894` (Mac 1904 epoch'unda `2026-11-30`,
+ *       ancak Windows 1900 epoch'unda `1.462` gün kayarak `2022-11-29` okunur!).
+ *     - `MAC1904-DATE-OBJ`: Doğrudan OOXML `Date` nesnesi (`2026-11-30T00:00:00Z`).
+ */
+export async function buildDate1904V2WorkbookBuffer(): Promise<GeneratedWorkbookArtifact> {
+  const { default: ExcelJSRuntime } = await import("exceljs");
+  const wb = new ExcelJSRuntime.Workbook();
+  wb.properties.date1904 = true;
+  wb.addWorksheet(README_SHEET).addRow(["MAS NAKİT RADAR", "F1.1/F1.2 Mac date1904=true Kenar Durum Kitabı"]);
+
+  let columnCount = 0;
+  for (const spec of DATA_SHEETS) {
+    columnCount += spec.columns.length;
+    const ws = wb.addWorksheet(spec.name);
+    ws.addRow(spec.columns.map((c) => c.header));
+
+    if (spec.name === "01_ODEMELER") {
+      const addPaymentRow = (rowObj: RawSheetRow) => {
+        ws.addRow(
+          spec.columns.map((c) =>
+            Object.prototype.hasOwnProperty.call(rowObj, c.key)
+              ? (rowObj[c.key] as ExcelJS.CellValue)
+              : null,
+          ),
+        );
+      };
+      addPaymentRow({
+        external_id: "MAC1904-SERIAL-44894",
+        aciklama: "Mac 1904 Sayısal Seri 44894 (Gerçek: 2026-11-30 vs 1900 Kayması: 2022-11-29)",
+        karsi_taraf: "TEDARİKÇİ ÇELİK A.Ş.",
+        kategori: "Hammadde",
+        ilk_vade_tarihi: 44894,
+        tutar: 30000,
+        para_birimi: "TRY",
+        tekrar_tipi: "one_off",
+        durum: "active",
+      });
+      addPaymentRow({
+        external_id: "MAC1904-DATE-OBJ",
+        aciklama: "Mac 1904 OOXML Date Hücresi (2026-11-30)",
+        karsi_taraf: "TEDARİKÇİ ÇELİK A.Ş.",
+        kategori: "Hammadde",
+        ilk_vade_tarihi: new Date(Date.UTC(2026, 10, 30)),
+        tutar: 15000,
+        para_birimi: "TRY",
+        tekrar_tipi: "one_off",
+        durum: "active",
+      });
+    }
+  }
+
+  addV2MetaAndSupportSheets(wb, DATA_SHEETS);
+  return finalizeWorkbookBuffer(wb, DATA_SHEETS.length, columnCount, "17_sheets_200_cols");
+}

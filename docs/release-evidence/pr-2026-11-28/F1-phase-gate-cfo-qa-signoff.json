@@ -1,0 +1,388 @@
+{
+  "schema_version": "mas-f1-phase-gate-cfo-qa-signoff-v1",
+  "metadata": {
+    "phase": "F1",
+    "feature": "F1.2-QA",
+    "gate_title": "MAS Nakit Radar — F1 Faz Kapısı ve Bağımsız CFO QA Sıfırdan BigInt Yeniden Hesaplama İmzası",
+    "signed_at": "2026-11-28T10:36:00+03:00",
+    "cutoff_timestamp_iso": "2026-11-28T09:00:00+03:00",
+    "cutoff_date_istanbul": "2026-11-28",
+    "base_sha": "b777c04e31145d600aeb2ef333e6604601f8b05b",
+    "review_reference_sha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "target_branch": "release/production-readiness-2026-11-28",
+    "audited_f1_commits": {
+      "F1.1": "64cdd69e23f5bb7f20ca51ece53b6f3dd1c367d5",
+      "F1.2": "b777c04e31145d600aeb2ef333e6604601f8b05b",
+      "F1.3": "4f67275210b8ff15a8c822db88aa147500a938f8",
+      "F1.4": "0c54bf91b5b80738a0c359d1eb25d59bbce124a9"
+    },
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b-bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F1.1-real-workbook-audit.json",
+      "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.json",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.json",
+      "docs/release-evidence/pr-2026-11-28/F1.4-reconciliation-readiness.json"
+    ],
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "independent_qa_separation": {
+      "author_session_distinct": true,
+      "second_math_engine": "Native ECMAScript BigInt integer kurus (1 TRY = 100 kurus) & pip4 (1.0000 = 10000) Round Half-Up",
+      "big_js_used_in_qa_recalc": false,
+      "oracle_functions_called_in_qa_recalc": 0,
+      "static_app_engine_imports_in_qa_recalc": 0,
+      "raw_iban_literals_in_tracked_files": 0
+    }
+  },
+  "phase_gate_verdict": {
+    "status": "PASS",
+    "synthetic_and_implementation_track_f2_to_f9": "PASS_UNBLOCKED",
+    "real_data_pilot_track_f10_2": "BLOCKED_BY_EXTERNAL_STEWARD_DOCUMENTS",
+    "real_data_blocker_ids": ["G-07", "F14-TASK-01..12"],
+    "summary": "F1 faz kapısı koşulları eksiksiz sağlanmıştır: F1.2 fikstür ve oracle sayıları bağımsız CFO QA oturumunda ham .xlsx/MT940/CAMT.053/CSV/SMMM mizan hücrelerinden sıfırdan BigInt kuruş aritmetiğiyle yeniden hesaplanmış; tespit edilen 2 kenar durum kusuru cerrahi olarak düzeltilip doğrulanmış; 6 zorunlu/koşullu veri kanalının tamamı için açık kabul eşikleri (F1.3 & F1.4) ve çalışan test dosyaları teyit edilmiştir. F2..F9 uygulama şeritleri UNBLOCKED açılmıştır."
+  },
+  "defects_detected_and_fixed": [
+    {
+      "defect_id": "DEFECT-F12QA-01",
+      "target_file": "tests/fixtures/pr-golden/oracle.ts",
+      "symbol": "oraConsolidateCurrencies",
+      "severity": "medium",
+      "category": "BLANK_NOT_EQUAL_ZERO_AND_MISSING_FX_GUARD",
+      "finding": "oraConsolidateCurrencies içinde b.hasItems bayrağı it.amount === null kontrolünden önce true yapıldığı ve (!raw.hasItems || raw.sum.eq(0)) kısayolu kur kontrolünden önce çalıştığı için: (1) bir döviz kovasındaki tüm kalemler NULL olduğunda (ör. [{amount: null, currency: 'USD'}], kur yok {}) tryEquivalent = 0 ve consolidatedTry = 0 üretilerek BLANK != ZERO kuralı deliniyordu; (2) kursuz yabancı para biriminde birbirini sıfırlayan hareketler (+100 USD ve -100 USD) bulunduğunda kur eksikliği (missingFxCurrencies: ['USD']) atlanıyordu.",
+      "fix_applied": "Her para birimi kovasında knownCount sayacı ayrıştırıldı; knownCount === 0 iken tryEquivalent = null zorunlu kılındı; yabancı para birimlerinde knownCount > 0 iken toplam 0 olsa dahi önce TCMB kur varlığı denetlenerek kur yoksa missingFxCurrencies ve consolidatedTry = null döndürüldü; tüm kalemler NULL iken consolidatedTry = null korundu.",
+      "existing_hashes_impacted": false,
+      "regression_test": "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts (G06 & Kusur #1)"
+    },
+    {
+      "defect_id": "DEFECT-F12QA-02",
+      "target_file": "tests/fixtures/pr-golden/generator.ts & tests/fixtures/pr-golden/oracle.ts",
+      "symbol": "buildDate1904V2WorkbookBuffer / oraExcelSerialToIso / GOLDEN_PR_ORACLE.date1904Workbook",
+      "severity": "medium",
+      "category": "CONTRACT_FIXTURE_OMISSION_DATE1904",
+      "finding": "F1.1-real-workbook-audit.md §1.2 (satır 42), Mac Excel kaynaklı date1904='true' çalışma kitaplarında sayısal tarih serilerinin 1.462 gün (4 yıl + 1 gün) kayma riskini belgeleyerek F1.2 kenar durum paketine date1904='true' kontrolü eklenmesini şart koşmuş; ancak paralel dal zamanlaması nedeniyle generator.ts ve oracle.ts içinde date1904 fikstürü ve oracle beklentisi eksik kalmıştır.",
+      "fix_applied": "Mevcut 16 deterministik SHA-256 özetinin hiçbirini değiştirmeden generator.ts sonuna buildDate1904V2WorkbookBuffer() (wb.properties.date1904 = true, 44894 sayısal seri ve OOXML Date hücreli V2 kitabı) ve oracle.ts içine EXCEL_DATE1904_OFFSET_DAYS = 1462, oraExcelSerialToIso(serial, date1904) ve GOLDEN_PR_ORACLE.date1904Workbook eklendi. Ayrıca mevcut src/lib/importers/v2/parser.ts + values.ts katmanının date1904=true kitabındaki sayısal 44894 serisini 2026-11-30 yerine 2022-11-29 (-1.462 gün) okuduğu kanıtlanarak F2.1 kartına DATE1904-GUARD kabul kriteri olarak bağlandı.",
+      "existing_hashes_impacted": false,
+      "regression_test": "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts (DATE1904-GUARD)"
+    }
+  ],
+  "independent_bigint_recalc_results": {
+    "cutoff_verification": {
+      "cutoff_timestamp_iso": "2026-11-28T09:00:00+03:00",
+      "verified_surfaces": [
+        "Golden V2 00_README!B3",
+        "06_BANKA_HESAPLARI.bakiye_tarihi",
+        "07_BANKA_HAREKETLERI son hareket tarihi",
+        "13_FX_POZISYONU.tarih",
+        "MT940 :20:STMT20261128 & :62F:C261128",
+        "CAMT.053 <Id>STMT-2026-11-28</Id>",
+        "SMMM Mizan asOfDate & XML kesim='2026-11-28'",
+        "TCMB Kur Seti rateDate='2026-11-28'"
+      ],
+      "all_aligned": true
+    },
+    "ek_b_cases": {
+      "G01": {
+        "raw_v2_ready_entities": 52,
+        "raw_v2_review_entities": 3,
+        "mutated_changed_external_ids": ["PR-ODM-G03-30K", "PR-FTR-G05-10K"],
+        "payment_delta_kurus": 350000,
+        "invoice_delta_kurus": 200000,
+        "matches_oracle": true
+      },
+      "G02": {
+        "known_sum_kurus": 0,
+        "known_count": 1,
+        "unknown_count": 1,
+        "explicit_zero_count": 1,
+        "csv_sha256": "bc510d8ec4f80b0c8efc6f43e73040ba6a21a03ff0a1f9b06b17e3bc85144fe0",
+        "matches_oracle": true
+      },
+      "G03": {
+        "principal_kurus": 3000000,
+        "partial_paid_kurus": 1200000,
+        "remaining_after_partial_kurus": 1800000,
+        "remaining_after_reversal_kurus": 3000000,
+        "effective_load_after_cancel_kurus": 0,
+        "matches_oracle": true
+      },
+      "G04": {
+        "week1_opening_kurus": 10000000,
+        "week1_inflow_kurus": 3000000,
+        "week1_outflow_kurus": 1200000,
+        "week1_closing_kurus": 11800000,
+        "week2_opening_kurus": 11800000,
+        "missing_opening_closing": null,
+        "matches_oracle": true
+      },
+      "G05": {
+        "invoice_1_gross_kurus": 2000000,
+        "invoice_2_gross_kurus": 1000000,
+        "bank_payment_kurus": 2400000,
+        "invoice_1_remaining_kurus": 0,
+        "invoice_2_remaining_kurus": 600000,
+        "after_reversal_total_remaining_kurus": 3000000,
+        "aging_current_kurus": 600000,
+        "matches_oracle": true
+      },
+      "G06": {
+        "try_bucket_kurus": 20000,
+        "usd_bucket_cents": 10000,
+        "usd_rate_pip4": 300000,
+        "consolidated_with_rate_kurus": 320000,
+        "consolidated_without_rate": null,
+        "missing_fx_without_rate": ["USD"],
+        "matches_oracle": true
+      },
+      "G07": {
+        "utc_20_59_istanbul_date": "2026-11-27",
+        "utc_21_01_istanbul_date": "2026-11-28",
+        "holiday_2026_10_29_vuk18": "2026-10-30",
+        "due_day_31_feb_2026": "2026-02-28",
+        "due_day_31_mar_2026": "2026-03-31",
+        "nov_lock_blocks_2026_11_30T20_59Z": true,
+        "nov_lock_blocks_2026_11_30T21_05Z": false,
+        "matches_oracle": true
+      },
+      "G08": {
+        "available_minutes": 600,
+        "required_minutes": 450,
+        "utilization_bps": 7500,
+        "distributable_cost_kurus": 900000,
+        "normal_break_even_pip4": 150000,
+        "overtime_break_even_pip4": 133333,
+        "verdict": "mesaili_iyilestiriyor",
+        "matches_oracle": true
+      },
+      "G09": {
+        "capex_kurus": 12000000,
+        "annual_revenue_kurus": 6000000,
+        "annual_cost_kurus": 3600000,
+        "annual_net_benefit_kurus": 2400000,
+        "simple_roi_bps": 2000,
+        "payback_hundredths_years": 500,
+        "missing_month_roi": null,
+        "partial_year_roi": null,
+        "matches_oracle": true
+      },
+      "G10": {
+        "original_debit_kurus": 500000,
+        "original_credit_kurus": 500000,
+        "combined_with_storno_debit_kurus": 1000000,
+        "combined_with_storno_credit_kurus": 1000000,
+        "post_storno_net_kurus": 0,
+        "matches_oracle": true
+      },
+      "G11": {
+        "stale_threshold_days": 45,
+        "sample_stale_age_days": 58,
+        "watermark_required": true,
+        "worker_restart_duplicate_executions": 0,
+        "matches_oracle": true
+      },
+      "G12": {
+        "restored_v2_mapped_rows": 52,
+        "restored_bank_closing_kurus": 13700000,
+        "restored_mizan_balanced_kurus": 103520000,
+        "same_physical_disk_accepted": false,
+        "matches_oracle": true
+      }
+    },
+    "bank_statements_4_way_parity": {
+      "account_external_id": "PR-BNK-TRY-MAIN",
+      "masked_iban": "TR**...0101",
+      "iban_mod97_valid": true,
+      "formats_verified": ["MT940", "CAMT.053_XML", "CSV", "XLSX"],
+      "opening_kurus": 10000000,
+      "inflow_kurus": 5400000,
+      "outflow_kurus": -1700000,
+      "net_movement_kurus": 3700000,
+      "stated_closing_kurus": 13700000,
+      "running_balances_kurus": [13000000, 11800000, 14200000, 13700000],
+      "exact_cross_format_match": true
+    },
+    "smmm_mizan_parity": {
+      "formats_verified": ["XLSX", "CSV", "XML"],
+      "exact_match_leaf_debit_kurus": 103520000,
+      "exact_match_leaf_credit_kurus": 103520000,
+      "discrepancy_leaf_debit_kurus": 98005000,
+      "discrepancy_leaf_credit_kurus": 98005000,
+      "group_deltas_kurus": {
+        "102": -15000,
+        "120": -1000000,
+        "103": -4500000,
+        "320": 4500000
+      },
+      "all_leaves_signed_dr_minus_cr_diff_sum_kurus": 0,
+      "exact_match": true
+    },
+    "date1904_guard_verification": {
+      "ooxml_workbook_pr_date1904_verified": true,
+      "epoch_offset_days": 1462,
+      "target_iso_date": "2026-11-30",
+      "serial_1904": 44894,
+      "serial_1900": 46356,
+      "current_v2_parser_numeric_serial_output": "2022-11-29",
+      "assigned_fix_card": "F2.1"
+    }
+  },
+  "f1_source_gate_coverage": [
+    {
+      "source_id": "excel_v2_legacy",
+      "requirement_class": "mandatory_core",
+      "acceptance_thresholds": [
+        "valid_workbook_imports ageDays <= 45 (REPORT_STALE_THRESHOLD_DAYS)",
+        "V2 17 sekme / 200 kolon contract + _MAS_META schema_version = 2",
+        "expectedSha256 önizleme == onay kilidi ve 0 sessiz satır kaybı",
+        "06, 09, 10, 11, 14, 16 referans sekmeleri yalnız finance_manager/admin",
+        "mapping_reviews open + rejected engelleyici kayıt = 0"
+      ],
+      "test_files": [
+        "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts",
+        "tests/fixtures/pr-golden/golden-oracle.test.ts",
+        "src/lib/importers/v2/parser.test.ts",
+        "src/lib/importers/v2/mapper.test.ts",
+        "src/lib/importers/extractors.test.ts"
+      ],
+      "verified": true
+    },
+    {
+      "source_id": "manual_operator_4eye_and_fin03",
+      "requirement_class": "mandatory_core",
+      "acceptance_thresholds": [
+        "cash_accounts.opening_balance IS NOT NULL (BLANK != ZERO; eksikse serbest kasa ve 13H kapanış null)",
+        "Sıfır dışı açılışta TDHP 100/102 <-> 500.99 posted açılış fişi",
+        "Tüm bank_account hesaplarda MOD-97 geçerli + 4-göz approved IBAN",
+        ">= 2 aktif onaycıda mutlak maker <> checker (>= 100.000 TRY eşiği)"
+      ],
+      "test_files": [
+        "tests/financial/view-math-and-fin03.test.ts",
+        "tests/financial/unknown-zero-source-integrity.test.ts",
+        "tests/security/v2-rls-maker-checker.test.ts",
+        "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts"
+      ],
+      "verified": true
+    },
+    {
+      "source_id": "official_bank_statement",
+      "requirement_class": "mandatory_core",
+      "acceptance_thresholds": [
+        "Günlük / T+1 iş günü ekstre tazeliği (max_age_days <= 1)",
+        "MT940 / camt.053 / CSV / XLSX stated_minus_derived == 0,00 TRY",
+        "UNIQUE(bank_account_id, dedupe_hash) + cross_channel_dedupe_hash ('xch:...') tekilleştirme",
+        "txn_date ve value_date ayrımı + own_transfer konsolide nakitten düşümü"
+      ],
+      "test_files": [
+        "src/lib/importers/bank-formats/mt940-camt053-parasut.test.ts",
+        "tests/importers/statement-mt940-camt053-and-financing.test.ts",
+        "src/lib/bank/rules.test.ts",
+        "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts"
+      ],
+      "verified": true
+    },
+    {
+      "source_id": "tcmb_official_fx",
+      "requirement_class": "mandatory_core",
+      "acceptance_thresholds": [
+        "İş günlerinde günlük bülten; tatilde <= 7 takvim günü resmi arşiv (bulletinDate korunur)",
+        "fx_rate_snapshots append-only (0066 trigger)",
+        "Kur yoksa asla 1:1 TRY toplanmaz (tryEquivalent = null, missingFxCurrencies, provisional_fx)"
+      ],
+      "test_files": [
+        "src/lib/fx/rules.test.ts",
+        "tests/financial/currency-policy-tier2.test.ts",
+        "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts"
+      ],
+      "verified": true
+    },
+    {
+      "source_id": "statutory_cpa_mizan",
+      "requirement_class": "period_close_mandatory",
+      "acceptance_thresholds": [
+        "Dönem kapanışında zorunlu (max_age_days <= 35, as_of_date kesiti)",
+        "Yalnız yaprak hesap (is_leaf = true) toplamı ve total_debit_try == total_credit_try öz-denge",
+        "Flag, Never Mutate (otomatik plug fişi = 0) + 12 kök nedenli mutabakat + append-only reconciliation_signoffs"
+      ],
+      "test_files": [
+        "tests/financial/statutory-mizan-bridge.test.ts",
+        "tests/financial/management-ledger-tdhp.test.ts",
+        "tests/contracts/source-authority-contract.test.ts",
+        "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts"
+      ],
+      "verified": true
+    },
+    {
+      "source_id": "parasut_v4",
+      "requirement_class": "conditional_complementary",
+      "acceptance_thresholds": [
+        "max_age_days <= 1 (kapalı sağlayıcıda veri yaşı görünür + manuel V2/ekstre hattı aktif)",
+        "TRL/TL -> TRY normalizasyonu, estimate teklif dışlama, satırsız fişte BLANK != ZERO",
+        "S-10 kalkanı: bilinmeyen VKN/cari integration_staged_parties kuyruğuna düşer (otomatik parties INSERT = 0)"
+      ],
+      "test_files": [
+        "tests/integrations/parasut-v4-and-hybrid-bank.test.ts",
+        "src/lib/integrations/einvoice/ubl-tr-parser.test.ts",
+        "tests/contracts/source-authority-contract.test.ts"
+      ],
+      "verified": true
+    }
+  ],
+  "verification_gates": {
+    "eslint": {
+      "command": "node ./node_modules/eslint/bin/eslint.js",
+      "exit_code": 0
+    },
+    "typecheck": {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 0
+    },
+    "vitest_f1_suite": {
+      "command": "node ./node_modules/vitest/vitest.mjs run tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts tests/fixtures/pr-golden/golden-oracle.test.ts tests/contracts/source-authority-contract.test.ts",
+      "files_passed": 3,
+      "tests_passed": 71,
+      "tests_failed": 0,
+      "exit_code": 0
+    },
+    "vitest_full_repo": {
+      "command": "node ./node_modules/vitest/vitest.mjs run",
+      "files_passed": 175,
+      "files_skipped": 6,
+      "tests_passed": 3192,
+      "tests_skipped": 70,
+      "tests_failed": 0,
+      "exit_code": 0
+    },
+    "secret_exposure_scan": {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "findings": 0,
+      "exit_code": 0
+    },
+    "boundary_verify": {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "checks_passed": 8,
+      "exit_code": 0
+    }
+  },
+  "assigned_downstream_residuals": [
+    {
+      "id": "DATE1904-GUARD",
+      "target_card": "F2.1",
+      "summary": "V2 parser.ts / values.ts katmanında wb.properties.date1904 === true kontrolü eklenecek; Mac 1904 çalışma kitaplarındaki sayısal seri tarihlerinin 1.462 gün geriye (2022-11-29) kayması engellenecek veya açık doğrulama kuralına bağlanacaktır."
+    },
+    {
+      "id": "CSG-01..CSG-06",
+      "target_cards": ["F2.5", "F2.8", "F3.4", "F4.4", "F4.5"],
+      "summary": "F1.3 kaynak sözleşmesinde belgelenen 6 çapraz-kanal tekilleştirme, dövizli ekstre para birimi ve legal_entity_id yayılım kriterleri ilgili domain kartlarında kapatılacaktır."
+    },
+    {
+      "id": "G-07 / F14-TASK-01..12",
+      "target_card": "F10.2",
+      "summary": "Gerçek veri pilot kabulü için Finans Sorumlusu / CFO tarafından <= 45 günlük güncel iş kitabı, 6 hesap FIN-03 açılış tutanakları, resmi banka ekstreleri, çek koçan seri numaraları ve 33ad79cf-... komite tutanağı sağlanacaktır."
+    }
+  ]
+}
