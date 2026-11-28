@@ -168,7 +168,7 @@ describe("F9.2 — Günlük yedek doküman kasası yolu (storage.ts paritesi) ve
           },
           encoding: "utf8",
           stdio: "pipe",
-          timeout: 25_000,
+          timeout: SUBPROCESS_TEST_TIMEOUT_MS,
         },
       );
     } catch (err) {
