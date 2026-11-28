@@ -1,5 +1,7 @@
 import Link from "@/components/ui/app-link";
 import { notFound } from "next/navigation";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
 import { Badge, SEVERITY_TONE, STATUS_TONE } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
@@ -9,10 +11,17 @@ import { requireRouteAccess } from "@/lib/authz/route-guard";
 export const dynamic = "force-dynamic";
 
 const FILTERS = ["open", "accepted", "rejected", "resolved", "all"] as const;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface WorkbookHeaderRow {
   id: string;
   original_filename: string;
+}
+
+interface SuggestedMappingMeta {
+  sheet?: string | null;
+  row?: number | null;
+  column?: string | null;
 }
 
 interface MappingReviewRow {
@@ -21,9 +30,10 @@ interface MappingReviewRow {
   severity: string;
   message: string;
   status: string;
-  sheet_name: string;
-  sheet_id: string;
+  sheet_name: string | null;
+  sheet_id: string | null;
   row_index: number | null;
+  suggested_mapping: SuggestedMappingMeta | null;
 }
 
 interface ReviewStatusCountRow {
@@ -41,10 +51,14 @@ export default async function ReviewsPage({
   const denied = await requireRouteAccess("/data/imports/[workbookId]/reviews");
   if (denied) return denied;
   const { workbookId } = await params;
+  if (!UUID_RE.test(workbookId)) notFound();
   const sp = await searchParams;
   const filter = FILTERS.includes(sp.status as (typeof FILTERS)[number])
     ? (sp.status as (typeof FILTERS)[number])
     : "open";
+
+  const session = await getRequestUser();
+  const canUpdate = session ? can(session.role, "mapping_reviews", "update") : false;
 
   const pool = getPool();
   const wb = await pool.query<WorkbookHeaderRow>(
@@ -56,13 +70,14 @@ export default async function ReviewsPage({
   const reviews = await pool.query<MappingReviewRow>(
     `select m.id, m.issue_type, m.severity, m.message, m.status,
             s.sheet_name, s.id as sheet_id,
-            r.row_index
+            r.row_index,
+            m.suggested_mapping
      from public.mapping_reviews m
-     join public.source_sheets s on s.id = m.sheet_id
+     left join public.source_sheets s on s.id = m.sheet_id
      left join public.import_rows r on r.id = m.import_row_id
      where m.workbook_id = $1 and ($2 = 'all' or m.status = $2)
      order by case m.severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end,
-              s.sheet_index, r.row_index nulls last`,
+              s.sheet_index nulls last, r.row_index nulls last`,
     [workbookId, filter],
   );
 
@@ -113,36 +128,54 @@ export default async function ReviewsPage({
               </tr>
             </thead>
             <tbody>
-              {reviews.rows.map((m) => (
-                <tr key={m.id} className="border-b border-line-faint align-top">
-                  <td className="py-1.5 pr-2"><Badge tone={SEVERITY_TONE[m.severity]}>{m.severity}</Badge></td>
-                  <td className="py-1.5 pr-2 font-mono text-xs">{m.issue_type}</td>
-                  <td className="py-1.5 pr-2 text-xs">
-                    <Link className="underline decoration-line-strong underline-offset-2"
-                      href={`/data/imports/${workbookId}/sheets/${m.sheet_id}`}>
-                      {m.sheet_name}
-                    </Link>
-                    {m.row_index != null ? <span className="font-mono text-tone-3"> · r{m.row_index}</span> : null}
-                  </td>
-                  <td className="max-w-90 py-1.5 pr-2 text-xs">{m.message}</td>
-                  <td className="py-1.5 pr-2"><Badge tone={STATUS_TONE[m.status] ?? "neutral"}>{m.status}</Badge></td>
-                  <td className="py-1.5">
-                    <div className="flex gap-1">
-                      {(["accepted", "rejected", "resolved"] as const).map((s) => (
-                        <form key={s} action={setReviewStatusAction}>
-                          <input type="hidden" name="id" value={m.id} />
-                          <input type="hidden" name="status" value={s} />
-                          <input type="hidden" name="backTo" value={backTo} />
-                          <button type="submit"
-                            className="border border-line px-1.5 py-0.5 font-mono text-xs uppercase text-tone-2 hover:border-line-strong">
-                            {s === "accepted" ? "kabul" : s === "rejected" ? "ret" : "çözüldü"}
-                          </button>
-                        </form>
-                      ))}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {reviews.rows.map((m) => {
+                const targetRow = m.row_index ?? (typeof m.suggested_mapping?.row === "number" ? m.suggested_mapping.row : null);
+                const targetCol = typeof m.suggested_mapping?.column === "string" && m.suggested_mapping.column.trim() !== ""
+                  ? m.suggested_mapping.column
+                  : null;
+                const sheetLabel = m.sheet_name ?? m.suggested_mapping?.sheet ?? "(dosya düzeyi)";
+                const sheetHref = m.sheet_id
+                  ? `/data/imports/${workbookId}/sheets/${m.sheet_id}${targetRow != null ? `?row=${targetRow}#row-${targetRow}` : ""}`
+                  : null;
+                return (
+                  <tr key={m.id} className="border-b border-line-faint align-top">
+                    <td className="py-1.5 pr-2"><Badge tone={SEVERITY_TONE[m.severity] ?? "neutral"}>{m.severity}</Badge></td>
+                    <td className="py-1.5 pr-2 font-mono text-xs">{m.issue_type}</td>
+                    <td className="py-1.5 pr-2 text-xs">
+                      {sheetHref ? (
+                        <Link className="underline decoration-line-strong underline-offset-2" href={sheetHref}>
+                          {sheetLabel}
+                        </Link>
+                      ) : (
+                        <span className="font-mono text-tone-2">{sheetLabel}</span>
+                      )}
+                      {targetRow != null ? <span className="font-mono text-tone-3"> · r{targetRow}</span> : null}
+                      {targetCol ? <span className="font-mono text-tone-3"> · {targetCol}</span> : null}
+                    </td>
+                    <td className="max-w-90 py-1.5 pr-2 text-xs">{m.message}</td>
+                    <td className="py-1.5 pr-2"><Badge tone={STATUS_TONE[m.status] ?? "neutral"}>{m.status}</Badge></td>
+                    <td className="py-1.5">
+                      {canUpdate ? (
+                        <div className="flex gap-1">
+                          {(["accepted", "rejected", "resolved"] as const).map((s) => (
+                            <form key={s} action={setReviewStatusAction}>
+                              <input type="hidden" name="id" value={m.id} />
+                              <input type="hidden" name="status" value={s} />
+                              <input type="hidden" name="backTo" value={backTo} />
+                              <button type="submit"
+                                className="border border-line px-1.5 py-0.5 font-mono text-xs uppercase text-tone-2 hover:border-line-strong">
+                                {s === "accepted" ? "kabul" : s === "rejected" ? "ret" : "çözüldü"}
+                              </button>
+                            </form>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="font-mono text-[10px] text-tone-4">yalnız okuma</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

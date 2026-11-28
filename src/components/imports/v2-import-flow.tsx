@@ -14,7 +14,7 @@ import {
   type AsyncPreviewJobStatus,
   type StoredPreviewReport,
 } from "@/lib/importers/v2/async-runner";
-import type { PreviewReport } from "@/lib/importers/v2/service";
+import { verifyPreviewCommitParity, type PreviewReport } from "@/lib/importers/v2/service";
 import { V2AsyncStatusCard, type AsyncJobSessionMeta } from "@/components/imports/v2-async-status";
 import { Badge, type Tone } from "@/components/ui/badge";
 
@@ -116,19 +116,52 @@ function Preview({ report }: { report: AnyPreviewReport }) {
       </div>
 
       {/* plan §4.2 sayaçları — adları plandaki gibi */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
         <Counter k="YARATILACAK" v={c.create} />
         <Counter k="GÜNCELLENECEK" v={c.update} />
         <Counter k="İNCELEME" v={c.review} tone="amber" />
         <Counter k="REDDEDİLECEK" v={c.reject} tone="red" />
+        <Counter k="ÜST-ENGELLİ" v={c.blockedByParent} tone="red" />
         <Counter k="BELİRLENEMEDİ" v={c.undetermined} tone="amber" />
       </div>
       <p className="font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
         BELİRLENEMEDİ = kayıt kodu olmayan satır; yeni mi güncelleme mi olduğu ancak yazarken belli olur — önizleme tahmin etmez.
         {c.blockedByParent > 0 ? ` · ${c.blockedByParent} satır üst kaydı bu dosyada kabul edilmediği için yazılmayacak.` : ""}
-        {c.stagedOnly > 0 ? ` · ${c.stagedOnly} satır (${report.stagedOnlyFamilies.join(", ")}) kaynak/hazırlık katmanında KORUNUR ama controlled-use v1 finans hesaplarına DAHİL DEĞİLDİR (15_MALIYET → v1.1 backlog).` : ""}
+        {c.stagedOnly > 0 ? ` · ${c.stagedOnly} satır (${report.stagedOnlyFamilies.join(", ")}) yalnız kaynak/hazırlık katmanında korunur.` : ""}
         {` · açılacak inceleme kaydı: ${c.reviewsToOpen}.`}
       </p>
+
+      {/* F2.3 — Uyarı vs Engel ayrımı: kullanıcı hangi durumun onayı durdurduğunu, hangisinin yalnız satırı ayırdığını net görür */}
+      <div
+        data-testid="v2-warning-blocker-summary"
+        className="grid gap-2 border p-2.5 text-xs md:grid-cols-2"
+        style={{ borderColor: "var(--line)", background: "var(--surface-2)", borderRadius: "var(--radius)" }}
+      >
+        <div>
+          <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider" style={{ color: "var(--warn)" }}>
+            <Badge tone="amber">UYARI</Badge>
+            <span>Onayı durdurmaz · inceleme kuyruğu açar</span>
+          </div>
+          <p className="mt-1 font-mono text-[11px]" style={{ color: "var(--text-2)" }}>
+            {c.review + unsupportedTotal > 0
+              ? `${c.review} belirsiz satır (birleşik hücre, mükerrer aday, eksik süre, belirsiz tarih)${unsupportedTotal > 0 ? ` ve ${unsupportedTotal} sözleşme dışı başlık/sekme` : ""} hazırlık katmanında korunup inceleme masasına düşer; kalan ${c.create + c.update + c.undetermined} hazır satır yazılır.`
+              : "Uyarı gerektiren belirsiz satır veya sözleşme dışı alan yok."}
+          </p>
+        </div>
+        <div>
+          <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider" style={{ color: "var(--neg)" }}>
+            <Badge tone="red">ENGEL</Badge>
+            <span>{report.lists.forbiddenSheets.length > 0 ? "Dosya onayı durdurulur" : "Yalnız engelli satırlar yazılmaz"}</span>
+          </div>
+          <p className="mt-1 font-mono text-[11px]" style={{ color: "var(--text-2)" }}>
+            {report.lists.forbiddenSheets.length > 0
+              ? `${report.lists.forbiddenSheets.length} yetki dışı sayfa (FORBIDDEN_SHEETS) var — onay veritabanına gitmeden reddedilir.`
+              : c.reject + c.blockedByParent > 0
+                ? `${c.reject} sözleşme ihlalli satır ve ${c.blockedByParent} üst kayıt engelli satır domain tablolarına ASLA yazılmaz (ham kanıt ve inceleme kaydı korunur).`
+                : "Reddedilen veya üst kayıt nedeniyle engellenen satır yok."}
+          </p>
+        </div>
+      </div>
 
       <div className="grid gap-2 lg:grid-cols-2">
         <div className="border p-2" style={{ borderColor: "var(--line)", borderRadius: "var(--radius)" }}>
@@ -551,8 +584,12 @@ export function V2ImportFlow() {
 
       {latest.phase === "rejected" ? (
         <div role="alert" data-testid="v2-rejection" className="border px-3 py-2" style={{ borderColor: "var(--neg)", background: "color-mix(in srgb, var(--neg) 8%, transparent)", borderRadius: "var(--radius)" }}>
-          <div className="font-mono text-[10px] uppercase" style={{ color: "var(--neg)" }}>{latest.rejection.code}</div>
-          <p className="text-sm">{latest.rejection.message}</p>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase" style={{ color: "var(--neg)" }}>
+            <Badge tone="red">İŞLEM ENGELİ</Badge>
+            <span>{latest.rejection.code}</span>
+            <span style={{ color: "var(--text-3)" }}>· hiçbir kayıt yazılmadı</span>
+          </div>
+          <p className="mt-1 text-sm">{latest.rejection.message}</p>
           {latest.rejection.detail ? <p className="mt-1 font-mono text-[10px]" style={{ color: "var(--text-3)" }}>{latest.rejection.detail}</p> : null}
         </div>
       ) : null}
@@ -574,32 +611,76 @@ export function V2ImportFlow() {
         </div>
       ) : null}
 
-      {latest.phase === "imported" ? (
-        <div className="space-y-2 border px-3 py-2" style={{ borderColor: "var(--pos)", background: "color-mix(in srgb, var(--pos) 8%, transparent)", borderRadius: "var(--radius)" }} data-testid="v2-import-result">
-          <div className="font-mono text-[10px] uppercase" style={{ color: "var(--pos)" }}>İÇE AKTARILDI</div>
-          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-            <div><div className="font-mono text-[9px] uppercase text-tone-3">workbook</div><a data-hard-nav="true" className="font-mono underline" href={`/data/imports/${latest.outcome.workbookId}`}>{latest.outcome.workbookId.slice(0, 8)}…</a></div>
-            <div><div className="font-mono text-[9px] uppercase text-tone-3">sha256</div><div className="truncate font-mono" data-testid="v2-result-sha">{latest.outcome.sha256}</div></div>
-            <div><div className="font-mono text-[9px] uppercase text-tone-3">dosya</div><div className="truncate font-mono">{latest.outcome.filename}</div></div>
-            <div><div className="font-mono text-[9px] uppercase text-tone-3">zaman</div><div className="font-mono">{latest.at.replace("T", " ").slice(0, 19)} UTC</div></div>
+      {latest.phase === "imported" ? (() => {
+        const matchedPreview = activeReport && activeReport.sha256 === latest.outcome.sha256 ? activeReport : null;
+        const parity = matchedPreview ? verifyPreviewCommitParity(matchedPreview, latest.outcome) : null;
+        const totalInserted = Object.values(latest.outcome.perTable).reduce((n, t) => n + t.inserted, 0);
+        const totalUpdated = Object.values(latest.outcome.perTable).reduce((n, t) => n + t.updated, 0);
+        return (
+          <div className="space-y-2 border px-3 py-2" style={{ borderColor: "var(--pos)", background: "color-mix(in srgb, var(--pos) 8%, transparent)", borderRadius: "var(--radius)" }} data-testid="v2-import-result">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono text-[10px] uppercase" style={{ color: "var(--pos)" }}>İÇE AKTARILDI — TEK İŞLEM MAKBUZU</div>
+              {parity ? (
+                <Badge tone={parity.matches ? "green" : "amber"}>
+                  {parity.matches ? "ÖNİZLEME ↔ COMMIT EŞLEŞTİ" : "FARK KONTROLÜ GEREKLİ"}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+              <div>
+                <div className="font-mono text-[9px] uppercase text-tone-3">workbook</div>
+                <a data-hard-nav="true" data-testid="v2-result-workbook-link" className="font-mono underline" href={`/data/imports/${latest.outcome.workbookId}`}>
+                  {latest.outcome.workbookId.slice(0, 8)}… (detay →)
+                </a>
+              </div>
+              <div><div className="font-mono text-[9px] uppercase text-tone-3">sha256</div><div className="truncate font-mono" data-testid="v2-result-sha">{latest.outcome.sha256}</div></div>
+              <div><div className="font-mono text-[9px] uppercase text-tone-3">dosya</div><div className="truncate font-mono">{latest.outcome.filename}</div></div>
+              <div><div className="font-mono text-[9px] uppercase text-tone-3">zaman</div><div className="font-mono">{latest.at.replace("T", " ").slice(0, 19)} UTC</div></div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+              <Counter k="HAZIRLIĞA YAZILAN" v={latest.outcome.rowsStaged} />
+              <Counter k="ALANA YAZILAN" v={latest.outcome.rowsMapped} />
+              <Counter k="İNCELEMEYE DÜŞEN" v={latest.outcome.rowsNeedsReview} tone="amber" />
+              <Counter k="REDDEDİLEN" v={latest.outcome.rowsRejected} tone="red" />
+              <Counter k="ÜST KAYIT ENGELLİ" v={latest.outcome.rowsBlockedByParent} tone="red" />
+              <Counter k="AÇILAN İNCELEME" v={latest.outcome.reviewsOpened} tone="amber" />
+            </div>
+            <div className="font-mono text-[11px]" style={{ color: "var(--text-2)" }} data-testid="v2-commit-parity">
+              Toplam domain yazımı: +{totalInserted} yeni · ~{totalUpdated} güncelleme ({latest.outcome.rowsMapped} satır)
+              {parity ? (parity.matches ? " · önizleme sayaçlarıyla birebir mutabık" : ` · sapma: ${parity.mismatches.join("; ")}`) : ""}
+            </div>
+            <div className="font-mono text-[11px]" style={{ color: "var(--text-2)" }}>
+              {Object.entries(latest.outcome.perTable).length === 0
+                ? "domain tablolarına yazılan kayıt yok"
+                : Object.entries(latest.outcome.perTable).map(([t, o]) => `${t}: +${o.inserted} / ~${o.updated}`).join(" · ")}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 pt-1 font-mono text-[11px]">
+              <a
+                data-hard-nav="true"
+                className="underline decoration-line-strong underline-offset-2"
+                href={`/data/imports/${latest.outcome.workbookId}`}
+              >
+                Çalışma kitabı ve sekme/hücre izi →
+              </a>
+              {latest.outcome.reviewsOpened > 0 ? (
+                <a
+                  data-hard-nav="true"
+                  data-testid="v2-result-reviews-link"
+                  className="underline decoration-line-strong underline-offset-2"
+                  style={{ color: "var(--warn)" }}
+                  href={`/data/imports/${latest.outcome.workbookId}/reviews`}
+                >
+                  Bu kitabın inceleme masası ({latest.outcome.reviewsOpened} açık) →
+                </a>
+              ) : null}
+              <a className="underline" href="/data/reviews">Tüm inceleme kuyruğu</a>
+            </div>
+            <p className="font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
+              Kaynak izi: her satır <code>import_rows</code>&apos;ta ham hâliyle, her yazılan kayıt kaynak satırına ve <code>audit_logs</code> kaydına bağlı.
+            </p>
           </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            <Counter k="HAZIRLIĞA YAZILAN" v={latest.outcome.rowsStaged} />
-            <Counter k="ALANA YAZILAN" v={latest.outcome.rowsMapped} />
-            <Counter k="İNCELEMEYE DÜŞEN" v={latest.outcome.rowsNeedsReview} tone="amber" />
-            <Counter k="REDDEDİLEN" v={latest.outcome.rowsRejected} tone="red" />
-            <Counter k="AÇILAN İNCELEME" v={latest.outcome.reviewsOpened} tone="amber" />
-          </div>
-          <div className="font-mono text-[11px]" style={{ color: "var(--text-2)" }}>
-            {Object.entries(latest.outcome.perTable).length === 0
-              ? "domain tablolarına yazılan kayıt yok"
-              : Object.entries(latest.outcome.perTable).map(([t, o]) => `${t}: +${o.inserted} / ~${o.updated}`).join(" · ")}
-          </div>
-          <p className="font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
-            Kaynak izi: her satır <code>import_rows</code>&apos;ta ham hâliyle, her yazılan kayıt kaynak satırına bağlı. Ayrıntı için workbook bağlantısı; sorunlar için <a className="underline" href="/data/reviews">İnceleme kuyruğu</a>.
-          </p>
-        </div>
-      ) : null}
+        );
+      })() : null}
     </div>
   );
 }

@@ -24,13 +24,14 @@ export async function uploadWorkbookAction(formData: FormData): Promise<void> {
 
 const REVIEW_STATUSES = ["open", "accepted", "rejected", "resolved"] as const;
 type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function setReviewStatusAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("mapping_reviews", "update", "/data/imports");
-  const id = String(formData.get("id") ?? "");
+  const id = String(formData.get("id") ?? "").trim();
   const status = String(formData.get("status") ?? "") as ReviewStatus;
   const backTo = safeRedirectPath(formData.get("backTo"), "/data/reviews");
-  if (!id || !REVIEW_STATUSES.includes(status)) return;
+  if (!UUID_RE.test(id) || !REVIEW_STATUSES.includes(status)) return;
 
   const pool = getPool();
   const client = await pool.connect();

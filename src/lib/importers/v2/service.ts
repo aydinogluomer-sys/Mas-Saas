@@ -167,14 +167,41 @@ export interface IssueRef { sheet: string; row: number | null; column: string | 
  */
 export interface ForbiddenSheet { sheet: string; table: string; readyRows: number; allowedRoles: string[] }
 
+/**
+ * DEC-F04-10 (F2.3): Birincil `sh.domainTable` dışında yazıcının aynı transaction içinde
+ * INSERT/UPDATE yaptığı ikincil tablolar.
+ *
+ * Özellikle `15_MALIYET` birincil olarak `cost_model_items` (`operational`) tablosuna yazarken
+ * `writeCostModelItem` + `recomputeCostModelRollup` ikincil olarak `cost_models` (`reference` —
+ * `finance_operator` için yalnız SELECT!) tablosuna INSERT/UPDATE çalıştırır. İkincil tablo
+ * kontrol edilmezse `finance_operator` önizlemede uyarı görmeyip onay anında PostgreSQL 42501
+ * RLS hatasına çarpar.
+ */
+export const SECONDARY_WRITE_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "05_NAKIT_AKISI": ["cashflow_months"],
+  "06_BANKA_HESAPLARI": ["cash_accounts"],
+  "12_BUTCE": ["budgets"],
+  "15_MALIYET": ["cost_models"],
+  "17_KREDI_LIMITLERI": ["facility_movements"],
+});
+
 export function forbiddenSheetsFor(parsed: WorkbookParseResult, role: AppRole | undefined): ForbiddenSheet[] {
   if (!role) return [];
   const out: ForbiddenSheet[] = [];
   for (const sh of parsed.sheets) {
     if (!sh.present || !sh.domainTable || sh.ready === 0) continue;
-    if (can(role, sh.domainTable, "insert") && can(role, sh.domainTable, "update")) continue;
-    const allowed = APP_ROLES.filter((r) => can(r, sh.domainTable!, "insert") && can(r, sh.domainTable!, "update"));
-    out.push({ sheet: sh.sheet, table: sh.domainTable, readyRows: sh.ready, allowedRoles: allowed.map((r) => ROLE_LABEL[r]) });
+    const writeTables = [sh.domainTable, ...(SECONDARY_WRITE_TABLES[sh.sheet] ?? [])];
+    const blockingTable = writeTables.find((tbl) => !(can(role, tbl, "insert") && can(role, tbl, "update")));
+    if (!blockingTable) continue;
+    const allowed = APP_ROLES.filter((r) =>
+      writeTables.every((tbl) => can(r, tbl, "insert") && can(r, tbl, "update")),
+    );
+    out.push({
+      sheet: sh.sheet,
+      table: blockingTable,
+      readyRows: sh.ready,
+      allowedRoles: allowed.map((r) => ROLE_LABEL[r]),
+    });
   }
   return out;
 }
@@ -328,8 +355,72 @@ function forbiddenRejection(f: ForbiddenSheet[]): Rejection {
   const detail = f.map((x) => `${x.sheet} → ${x.table} (${x.readyRows} hazır satır; gereken: ${x.allowedRoles.join("/")})`).join(" · ");
   return {
     code: "FORBIDDEN_SHEETS",
-    message: `Bu dosyadaki ${f.length} sayfa oturumunuzun katmanıyla yazılamaz (referans verisi: ürün, proje, hesap, makine vb. yalnız yönetici/finans yöneticisi tarafından değiştirilir). Bu sayfaları boşaltıp yeniden yükleyin ya da dosyayı yetkili bir kullanıcıya iletin. Hiçbir şey yazılmadı.`,
+    message: `Bu dosyadaki ${f.length} sayfa oturumunuzun katmanıyla yazılamaz (referans ve maliyet modeli verisi: ürün, proje, hesap, maliyet modeli, makine vb. yalnız yönetici/finans yöneticisi tarafından değiştirilir). Bu sayfaları boşaltıp yeniden yükleyin ya da dosyayı yetkili bir kullanıcıya iletin. Hiçbir şey yazılmadı.`,
     detail,
+  };
+}
+
+export interface CommitReceiptSummary {
+  rowsStaged: number;
+  rowsMapped: number;
+  rowsNeedsReview: number;
+  rowsRejected: number;
+  rowsBlockedByParent: number;
+  reviewsOpened: number;
+  perTable: MapperResult["perTable"];
+}
+
+export interface PreviewCommitParity {
+  matches: boolean;
+  expectedStaged: number;
+  expectedMapped: number;
+  actualInserted: number;
+  actualUpdated: number;
+  mismatches: string[];
+}
+
+/**
+ * Önizleme raporu ile tek-işlem commit makbuzunun satır bazında birebir tutarlılığını doğrular.
+ */
+export function verifyPreviewCommitParity(
+  preview: Pick<PreviewReport, "counters" | "sheets">,
+  outcome: CommitReceiptSummary,
+): PreviewCommitParity {
+  const expectedStaged = preview.sheets.reduce((n, s) => n + s.rowsRead, 0);
+  const expectedMapped = preview.counters.create + preview.counters.update + preview.counters.undetermined;
+  const actualInserted = Object.values(outcome.perTable).reduce((n, t) => n + t.inserted, 0);
+  const actualUpdated = Object.values(outcome.perTable).reduce((n, t) => n + t.updated, 0);
+  const mismatches: string[] = [];
+
+  if (outcome.rowsStaged !== expectedStaged) {
+    mismatches.push(`rowsStaged: önizleme=${expectedStaged}, commit=${outcome.rowsStaged}`);
+  }
+  if (outcome.rowsMapped !== expectedMapped) {
+    mismatches.push(`rowsMapped: önizleme=${expectedMapped}, commit=${outcome.rowsMapped}`);
+  }
+  if (actualInserted + actualUpdated !== outcome.rowsMapped) {
+    mismatches.push(`perTable toplamı (${actualInserted + actualUpdated}) != rowsMapped (${outcome.rowsMapped})`);
+  }
+  if (outcome.rowsNeedsReview !== preview.counters.review) {
+    mismatches.push(`rowsNeedsReview: önizleme=${preview.counters.review}, commit=${outcome.rowsNeedsReview}`);
+  }
+  if (outcome.rowsRejected !== preview.counters.reject) {
+    mismatches.push(`rowsRejected: önizleme=${preview.counters.reject}, commit=${outcome.rowsRejected}`);
+  }
+  if (outcome.rowsBlockedByParent !== preview.counters.blockedByParent) {
+    mismatches.push(`rowsBlockedByParent: önizleme=${preview.counters.blockedByParent}, commit=${outcome.rowsBlockedByParent}`);
+  }
+  if (outcome.reviewsOpened !== preview.counters.reviewsToOpen) {
+    mismatches.push(`reviewsOpened: önizleme=${preview.counters.reviewsToOpen}, commit=${outcome.reviewsOpened}`);
+  }
+
+  return {
+    matches: mismatches.length === 0,
+    expectedStaged,
+    expectedMapped,
+    actualInserted,
+    actualUpdated,
+    mismatches,
   };
 }
 

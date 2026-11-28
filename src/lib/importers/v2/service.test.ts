@@ -9,7 +9,7 @@ import { buildFixtureWorkbook, FIXTURE_ORACLE } from "./fixture";
 import { sheetByName } from "./contract";
 import {
   UPLOAD_LIMITS, ALLOWED_EXTENSIONS, safeFilename, validateUploadMeta, openWorkbook, countDataRows,
-  previewImport, confirmImport, sha256Hex,
+  previewImport, confirmImport, sha256Hex, SECONDARY_WRITE_TABLES, verifyPreviewCommitParity,
 } from "./service";
 import { APP_ROLES } from "../../authz/matrix";
 import { unwrapCell } from "./values";
@@ -245,19 +245,37 @@ describe("4.1/4.5 onay — SHA eşleşmesi ve transaction sözleşmesi", () => {
   });
 });
 
-describe("4.4 RBAC — katman × sayfa (referans sınıfı sayfalar yalnız yönetici/finans yöneticisi)", () => {
-  it("operator: ürün/proje/hesap/makine sayfaları YETKİ DIŞI listelenir; onay DB'ye gitmeden FORBIDDEN_SHEETS", async () => {
+describe("4.4 RBAC — katman × sayfa (referans ve ikincil cost_models sayfaları yalnız yönetici/finans yöneticisi)", () => {
+  it("operator: ürün/proje/hesap/makine VE ikincil cost_models yazan 15_MALIYET YETKİ DIŞI listelenir; onay DB'ye gitmeden FORBIDDEN_SHEETS", async () => {
+    expect(SECONDARY_WRITE_TABLES).toEqual({
+      "05_NAKIT_AKISI": ["cashflow_months"],
+      "06_BANKA_HESAPLARI": ["cash_accounts"],
+      "12_BUTCE": ["budgets"],
+      "15_MALIYET": ["cost_models"],
+      "17_KREDI_LIMITLERI": ["facility_movements"],
+    });
+
     const buf = await fixtureBuffer();
     const r = await previewImport(emptyClient, buf, "f.xlsx", "actor", { role: "finance_operator" });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const forbidden = r.report.lists.forbiddenSheets.map((f) => f.table).sort();
-    // reference sınıfı (0058): products, projects, bank_accounts, machine_assets, production_parts …
+    // reference sınıfı (0058) + DEC-F04-10 ikincil cost_models (15_MALIYET):
     expect(forbidden).toContain("products");
     expect(forbidden).toContain("projects");
     expect(forbidden).toContain("bank_accounts");
+    expect(forbidden).toContain("cost_models");
+    expect(r.report.lists.forbiddenSheets.find((f) => f.sheet === "15_MALIYET")).toEqual({
+      sheet: "15_MALIYET",
+      table: "cost_models",
+      readyRows: FIXTURE_ORACLE.sheets["15_MALIYET"].ready,
+      allowedRoles: ["finans yöneticisi", "yönetici"],
+    });
     expect(forbidden).not.toContain("payments");
     expect(forbidden).not.toContain("checks");
+    expect(forbidden).not.toContain("cashflow_months");
+    expect(forbidden).not.toContain("budgets");
+    expect(forbidden).not.toContain("facility_movements");
     for (const f of r.report.lists.forbiddenSheets) {
       expect(f.readyRows).toBeGreaterThan(0);
       expect(f.allowedRoles).toEqual(["finans yöneticisi", "yönetici"]);
@@ -269,8 +287,43 @@ describe("4.4 RBAC — katman × sayfa (referans sınıfı sayfalar yalnız yön
     if (!c.ok) {
       expect(c.rejection.code).toBe("FORBIDDEN_SHEETS");
       expect(c.rejection.detail).toContain("10_URUNLER");
+      expect(c.rejection.detail).toContain("15_MALIYET → cost_models");
     }
     expect(connected).toBe(0);
+  });
+
+  it("verifyPreviewCommitParity: önizleme sayaçlarıyla tam eşleşen ve sapmalı commit makbuzlarını ayırt eder", async () => {
+    const buf = await fixtureBuffer();
+    const r = await previewImport(emptyClient, buf, "f.xlsx", "actor", { role: "finance_manager" });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const rep = r.report;
+    const expectedStaged = rep.sheets.reduce((n, s) => n + s.rowsRead, 0);
+    const expectedMapped = rep.counters.create + rep.counters.update + rep.counters.undetermined;
+
+    const exactParity = verifyPreviewCommitParity(rep, {
+      rowsStaged: expectedStaged,
+      rowsMapped: expectedMapped,
+      rowsNeedsReview: rep.counters.review,
+      rowsRejected: rep.counters.reject,
+      rowsBlockedByParent: rep.counters.blockedByParent,
+      reviewsOpened: rep.counters.reviewsToOpen,
+      perTable: { payments: { inserted: expectedMapped - 2, updated: 2 } },
+    });
+    expect(exactParity.matches).toBe(true);
+    expect(exactParity.mismatches).toEqual([]);
+
+    const driftedParity = verifyPreviewCommitParity(rep, {
+      rowsStaged: expectedStaged,
+      rowsMapped: expectedMapped - 1,
+      rowsNeedsReview: rep.counters.review,
+      rowsRejected: rep.counters.reject,
+      rowsBlockedByParent: rep.counters.blockedByParent,
+      reviewsOpened: rep.counters.reviewsToOpen,
+      perTable: { payments: { inserted: expectedMapped - 1, updated: 0 } },
+    });
+    expect(driftedParity.matches).toBe(false);
+    expect(driftedParity.mismatches[0]).toContain("rowsMapped");
   });
 
   it("finans yöneticisi ve yönetici: yetki dışı sayfa yok; katman verilmezse liste boş (karar çağıranın)", async () => {

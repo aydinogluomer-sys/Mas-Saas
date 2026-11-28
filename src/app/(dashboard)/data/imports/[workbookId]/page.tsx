@@ -11,6 +11,8 @@ import { requireRouteAccess } from "@/lib/authz/route-guard";
 
 export const dynamic = "force-dynamic";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default async function WorkbookDetailPage({
   params,
 }: {
@@ -19,6 +21,7 @@ export default async function WorkbookDetailPage({
   const denied = await requireRouteAccess("/data/imports/[workbookId]");
   if (denied) return denied;
   const { workbookId } = await params;
+  if (!UUID_RE.test(workbookId)) notFound();
   const pool = getPool();
   const wb = await pool.query(
     `select id, original_filename, file_sha256, status, parse_error, notes,
@@ -32,11 +35,19 @@ export default async function WorkbookDetailPage({
   const sheets = await pool.query(
     `select s.id, s.sheet_index, s.sheet_name, s.detected_type, s.parse_confidence,
             s.used_range, s.row_count, s.column_count,
-            (select count(*)::int from public.mapping_reviews m where m.sheet_id = s.id and m.status='open') as open_reviews
+            (select count(*)::int from public.mapping_reviews m where m.sheet_id = s.id and m.status='open') as open_reviews,
+            (select count(*)::int from public.import_rows r where r.sheet_id = s.id and r.mapping_status='mapped') as mapped_rows,
+            (select count(*)::int from public.import_rows r where r.sheet_id = s.id and r.mapping_status='needs_review') as review_rows,
+            (select count(*)::int from public.import_rows r where r.sheet_id = s.id and r.mapping_status='rejected') as rejected_rows,
+            (select count(*)::int from public.import_rows r where r.sheet_id = s.id and r.mapping_status='blocked_by_parent') as blocked_rows
      from public.source_sheets s where s.workbook_id = $1 order by s.sheet_index`,
     [workbookId],
   );
-  const openTotal = sheets.rows.reduce((a, s) => a + s.open_reviews, 0);
+  const openFileReviewsRes = await pool.query<{ n: number }>(
+    `select count(*)::int as n from public.mapping_reviews where workbook_id = $1 and status = 'open'`,
+    [workbookId],
+  );
+  const openTotal = openFileReviewsRes.rows[0]?.n ?? sheets.rows.reduce((a, s) => a + s.open_reviews, 0);
 
   return (
     <>
@@ -136,6 +147,12 @@ export default async function WorkbookDetailPage({
                   <td className="py-1.5 pr-2 font-mono text-xs text-tone-2">{s.parse_confidence}</td>
                   <td className="py-1.5 pr-2 font-mono text-xs text-tone-2">
                     {s.used_range ?? "—"} · <Num>{s.row_count}</Num>×<Num>{s.column_count}</Num>
+                    {(s.mapped_rows > 0 || s.review_rows > 0 || s.rejected_rows > 0 || s.blocked_rows > 0) ? (
+                      <span className="ml-2 text-[10px] text-tone-3">
+                        (yazılan: {s.mapped_rows ?? 0} · inceleme: {s.review_rows ?? 0} · red: {s.rejected_rows ?? 0}
+                        {(s.blocked_rows ?? 0) > 0 ? ` · üst-engel: ${s.blocked_rows}` : ""})
+                      </span>
+                    ) : null}
                   </td>
                   <td className="py-1.5">{s.open_reviews > 0 ? <Badge tone="amber">{s.open_reviews}</Badge> : <span className="text-tone-4">—</span>}</td>
                 </tr>

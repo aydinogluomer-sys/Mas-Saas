@@ -1,0 +1,175 @@
+{
+  "metadata": {
+    "feature": "F2.3",
+    "title": "MAS Nakit Radar — Standart Import V2 İnceleme, Önizleme↔Commit Paritesi, İkincil Tablo RBAC Kalkanı, Dinamik Rota UUID Korumaları ve G01 Tekrar/Eşzamanlılık Kanıtı",
+    "generated_at": "2026-11-28T17:15:00+03:00",
+    "base_sha": "aa0a1c598dc6e2a454f39c06142dfaad1aed46cc",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#ek-a-incelenen-sayfa-ve-api-envanteri",
+      "docs/production-readiness-plan.md#ek-b-bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md#fnd-08",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md#dec-f04-10",
+      "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.md",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md#csg-01",
+      "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.md",
+      "docs/release-evidence/pr-2026-11-28/F2.2-upload-and-async-job.md"
+    ],
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_target": "mas_radar_f23_verify",
+    "disposable_db_postgres_version": "16.14",
+    "disposable_db_migrations_applied": 125,
+    "disposable_db_dropped_with_force": true,
+    "disposable_db_remaining_pg_database_rows": 0,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "status": "PASS"
+  },
+  "scope_deliverables": {
+    "secondary_table_rbac_guard_dec_f04_10": {
+      "files": [
+        "src/lib/importers/v2/service.ts",
+        "src/lib/importers/v2/service.test.ts"
+      ],
+      "secondary_write_tables": {
+        "15_MALIYET": ["cost_models"],
+        "05_NAKIT_AKISI": ["cashflow_months"],
+        "06_BANKA_HESAPLARI": ["cash_accounts"],
+        "12_BUTCE": ["budgets"],
+        "17_KREDI_LIMITLERI": ["facility_movements"]
+      },
+      "contract": "forbiddenSheetsFor evaluates can(role, tbl, 'insert') && can(role, tbl, 'update') across [sh.domainTable, ...SECONDARY_WRITE_TABLES[sh.sheet]] for every non-empty V2 data sheet. When finance_operator uploads a workbook with 15_MALIYET rows, cost_model_items ('operational') passes but cost_models ('reference', SELECT-only for finance_operator) is caught at preview with blocking table + allowed roles ('Finans Yöneticisi, Yönetici') and stopped at confirmImport with FORBIDDEN_SHEETS before hitting PostgreSQL 42501 RLS error."
+    },
+    "dynamic_route_uuid_guards_fnd_08_and_provenance_ui": {
+      "files": [
+        "src/app/(dashboard)/data/imports/actions.ts",
+        "src/app/(dashboard)/data/imports/[workbookId]/page.tsx",
+        "src/app/(dashboard)/data/imports/[workbookId]/reviews/page.tsx",
+        "src/app/(dashboard)/data/imports/[workbookId]/sheets/[sheetId]/page.tsx"
+      ],
+      "uuid_guard_contract": "All three dynamic routes ([workbookId], [workbookId]/reviews, [workbookId]/sheets/[sheetId]) validate workbookId/sheetId against strict UUID regex prior to getPool()/SQL execution and invoke notFound() immediately (0 SQL queries, 0 PostgreSQL 22P02 invalid_text_representation errors). setReviewStatusAction also rejects non-UUID review IDs before DB access.",
+      "defects_fixed": [
+        "[workbookId]/sheets/[sheetId]/page.tsx: Fixed V2 row_json rendering where Legacy CellVal assumption (String(cell.w ?? cell.v)) rendered V2 primitive strings/numbers as literal 'undefined' and numeric 0 as empty string ''. Added inspectRawCell + buildDisplayColumns supporting V2 primitives, explicit 0 vs NULL distinction (G02), ExcelJS { formula, result } and formula error badges ('ƒ'), __merged__ origin badges ('→G2'), __unknown__ out-of-contract columns ('[sözleşme dışı]'), domain target links ('→ table#id'), ?row=<N>#row-<N> automatic page calculation & row highlight, and review links.",
+        "[workbookId]/reviews/page.tsx: Replaced INNER JOIN public.source_sheets with LEFT JOIN so file-level unknown_sheet reviews (sheet_id IS NULL) are never silently hidden; surfaced suggested_mapping metadata; linked sheet rows via ?row=<N>#row-<N>; gated review status mutation buttons with can(role, 'mapping_reviews', 'update').",
+        "[workbookId]/page.tsx: Added file-level open mapping_reviews summary badge and per-sheet mapped/needs_review/rejected/blocked_by_parent row breakdown."
+      ]
+    },
+    "preview_commit_parity_and_warning_vs_blocker_flow": {
+      "files": [
+        "src/lib/importers/v2/service.ts",
+        "src/components/imports/v2-import-flow.tsx"
+      ],
+      "ui_and_parity_guarantees": [
+        "Added verifyPreviewCommitParity(report, result) reconciling rowsStaged, expectedMapped (create + update + undetermined) vs sum(perTable.inserted + perTable.updated) and rowsMapped, rowsNeedsReview, rowsRejected, rowsBlockedByParent, rowsStagedOnly, and reviewsOpened.",
+        "Added ÜST-ENGELLİ preview counter, data-testid='v2-warning-blocker-summary' separating non-blocking Warnings (needs_review, unknown_header, unknown_sheet) from Blocking conditions (rejected, blocked_by_parent, FORBIDDEN_SHEETS, SHA_MISMATCH, BINDING_CONFLICT, STALE_BINDING), and İŞLEM ENGELİ badge on rejections.",
+        "Added data-testid='v2-commit-parity', ÜST KAYIT ENGELLİ receipt counter, data-testid='v2-result-workbook-link' (/data/imports/${workbookId}), and conditional data-testid='v2-result-reviews-link' (/data/imports/${workbookId}/reviews when reviewsOpened > 0) while preserving selected File on recoverable confirm rejections."
+      ]
+    }
+  },
+  "disposable_pg16_verification": {
+    "database": "mas_radar_f23_verify",
+    "postgres_version": "16.14",
+    "migrations_applied": 125,
+    "concurrency_proof": {
+      "script": "scripts/import/v2-concurrency-proof.ts",
+      "checks_total": 18,
+      "checks_passed": 18,
+      "checks_failed": 0,
+      "verdict": "PASS"
+    },
+    "v2_import_e2e": {
+      "script": "scripts/import/v2-import-e2e.ts",
+      "checks_total": 86,
+      "checks_passed": 86,
+      "checks_failed": 0,
+      "verdict": "PASS"
+    },
+    "f23_g01_and_rls_suite": {
+      "test_file": "tests/importers/f23-review-commit-concurrency.test.ts",
+      "tests_passed": 9,
+      "tests_failed": 0,
+      "verified_invariants": [
+        "G01.1: Golden V2 17-sheet preview writes 0 rows; first confirmImport commits 52 domain rows + 3 needs_review rows + 3 open reviews with 100% verifyPreviewCommitParity match (actualInserted=52, actualUpdated=0, import_external_keys=49).",
+        "G01.2: Second confirmImport of identical Golden V2 workbook shows preview create=0, update=49, undetermined=3 and commits actualInserted=0, actualUpdated=52 with identical row counts across all 17 V2 domain tables.",
+        "G01.3: Confirming mutated workbook with stale preview expectedSha256 is rejected pre-SQL with SHA_MISMATCH and 0 new source_workbooks or audit_logs.",
+        "G01.4a (CSG-01 pre-F2.5 fail-closed rollback): Replaying MutatedReplay against already-issued ('open') PR-FTR-G05-10K triggers 0044 invoices_content_immutability_guard on sheet 08 after sheet 01 updated PR-ODM-G03-30K; confirmImport returns WRITE_FAILED and rolls back PR-ODM-G03-30K to 30000.00 TRY (0 partial writes across sheets).",
+        "G01.4b (Editable G01 MutatedReplay): Replaying MutatedReplay against editable draft invoice + payment template updates PR-ODM-G03-30K (+3500.00 TRY) and PR-FTR-G05-10K (+2000.00 TRY) per independent Big.js oracle, preserves entity UUIDs and 17-table counts, and writes audit_logs action='import_v2_map' with matching fileSha256.",
+        "G01.5: Adversarial V2 workbook preserves exact Preview↔Commit parity (blockedByParent=2, unknown_sheet review with sheet_id=NULL).",
+        "G01.6: Two concurrent confirmImport calls on same external_id serialize on pg_advisory_xact_lock, producing 1 domain row, 1 import_external_keys binding, inserted_sum=1, updated_sum=1.",
+        "G01.7: Mid-transaction StaleExternalKeyBindingError on row 2 returns STALE_BINDING and rolls back row 1 update plus source_workbooks and import_rows.",
+        "G01.8 (DEC-F04-10 live PG16 RLS): Raw mapWorkbook as mas_radar_finance_operator on 15_MALIYET fails with PostgreSQL 42501 on cost_models; hardened previewImport/confirmImport blocks pre-DB with FORBIDDEN_SHEETS; operational 01_ODEMELER succeeds under mas_radar_finance_operator RLS."
+      ]
+    },
+    "cleanup": {
+      "drop_command": "DROP DATABASE IF EXISTS mas_radar_f23_verify WITH (FORCE)",
+      "remaining_pg_database_rows": 0,
+      "ephemeral_cluster_removed": true
+    }
+  },
+  "verification_runs": {
+    "vitest_with_disposable_pg16": {
+      "command": "node ./node_modules/vitest/vitest.mjs run src/lib/importers/v2/service.test.ts tests/importers/f23-review-commit-concurrency.test.ts",
+      "test_files_passed": 2,
+      "tests_passed": 30,
+      "tests_failed": 0,
+      "exit_code": 0
+    },
+    "v2_concurrency_proof": {
+      "command": "node --import tsx scripts/import/v2-concurrency-proof.ts",
+      "checks_passed": 18,
+      "exit_code": 0
+    },
+    "v2_import_e2e": {
+      "command": "node --import tsx scripts/import/v2-import-e2e.ts",
+      "checks_passed": 86,
+      "exit_code": 0
+    },
+    "typecheck": {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit --incremental false",
+      "exit_code": 0
+    },
+    "eslint": {
+      "command": "node ./node_modules/eslint/bin/eslint.js src/lib/importers/v2/service.ts src/lib/importers/v2/service.test.ts src/components/imports/v2-import-flow.tsx \"src/app/(dashboard)/data/imports/actions.ts\" \"src/app/(dashboard)/data/imports/[workbookId]/page.tsx\" \"src/app/(dashboard)/data/imports/[workbookId]/reviews/page.tsx\" \"src/app/(dashboard)/data/imports/[workbookId]/sheets/[sheetId]/page.tsx\" tests/importers/f23-review-commit-concurrency.test.ts",
+      "exit_code": 0
+    },
+    "phase17_verify": {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "checks_passed": 9,
+      "exit_code": 0
+    },
+    "phase18_verify": {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "checks_passed": 13,
+      "exit_code": 0
+    },
+    "boundary_verify": {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "checks_passed": 8,
+      "exit_code": 0
+    },
+    "secret_exposure": {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "findings": 0,
+      "exit_code": 0
+    },
+    "testsprite_cloud": {
+      "status": "NOT_RUN",
+      "cli_version": "0.3.0",
+      "reason": "CLI 0.3.0 ve .testsprite/config.json doğrulandı; ancak AGENTS.md gereği --target-url halka açık (non-RFC1918) önizleme adresi gerektirir ve Master Plan §2.6 / DEC-F04-09 gereği yerel host dış test hizmetine açılmaz. Tam yerel Playwright tarayıcı etkileşim turu F7.5 faz kapısında harcanabilir üretim sunucusunda koşulacaktır."
+    }
+  },
+  "residuals_and_handoff": [
+    {
+      "id": "CSG-01",
+      "owner": "F2.5",
+      "note": "mapper.ts#writeInvoice (F2.3 yazma sınırı dışında, F1.3 tarafından F2.5'e atandı): status <> 'draft' kesinleşmiş fatura V2'den farklı tutarla geldiğinde 0044 invoices_content_immutability_guard şu an tüm işlemi WRITE_FAILED ile güvenli biçimde geri alır (0 yarım yazım). F2.5 kartı bu durumda satırı ezmeyip mapping_reviews('cross_source_invoice_conflict') açacak şekilde mapper.ts#writeInvoice'ı genişletecektir."
+    },
+    {
+      "id": "F2.8-RECEIPT-KPI-LINKS",
+      "owner": "F2.8",
+      "note": "F2.3 makbuzu çalışma kitabı (/data/imports/[workbookId]) ve inceleme masası (/data/imports/[workbookId]/reviews) bağlantılarını ve Önizleme↔Commit paritesini sağladı; etkilenen türev hesaplamalar, cache invalidation listesi ve KPI kısayolları F2.8 kapsamındadır."
+    }
+  ]
+}
