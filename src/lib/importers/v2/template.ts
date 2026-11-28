@@ -220,3 +220,6 @@ export async function buildTemplateBuffer(): Promise<{ buffer: Buffer; workbook:
   const { buffer, entries } = canonicalizeZipTimestamps(raw, TEMPLATE_ZIP_TIMESTAMP);
   return { buffer, workbook, zipEntries: entries };
 }
+
+/** Kanonik Standart Import V2 şablon üreteci eşadı (`buildTemplateBuffer` ile bayt-özdeş). */
+export const generateStandardTemplateV2 = buildTemplateBuffer;

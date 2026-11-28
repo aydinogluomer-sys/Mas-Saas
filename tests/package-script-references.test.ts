@@ -28,7 +28,10 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { FEATURE_REGISTRY } from "../src/lib/feature-registry";
 import { SUBPROCESS_TEST_TIMEOUT_MS } from "./setup/test-timeouts";
 
 /** package.json komut metinlerinde geçen repo-içi script yolları. */
@@ -70,4 +73,36 @@ describe("package.json script referansları", () => {
     const found = Object.values(pkg.scripts).flatMap((c) => [...String(c).matchAll(SCRIPT_PATH_PATTERN)].map((m) => m[0]));
     expect(found.length, "package.json'da hiç script yolu bulunamadı — desen bozulmuş olabilir").toBeGreaterThan(20);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  it("FEATURE_REGISTRY içindeki tüm verifiedBy betikleri package.json scripts altında tanımlıdır (ters-yön FND-01 kilidi)", () => {
+    const pkg = JSON.parse(
+      readFileSync(path.join(process.cwd(), "package.json"), "utf8"),
+    ) as { scripts: Record<string, string> };
+    const definedScripts = new Set(
+      Object.entries(pkg.scripts)
+        .filter(([, cmd]) => typeof cmd === "string" && cmd.trim().length > 0)
+        .map(([name]) => name),
+    );
+
+    expect(FEATURE_REGISTRY.length).toBeGreaterThanOrEqual(30);
+
+    const emptyRows: string[] = [];
+    const brokenRefs: string[] = [];
+    for (const feature of FEATURE_REGISTRY) {
+      if (feature.verifiedBy.length === 0) {
+        emptyRows.push(`${feature.id} (${feature.canonicalRoute})`);
+      }
+      for (const scriptName of feature.verifiedBy) {
+        if (!definedScripts.has(scriptName)) {
+          brokenRefs.push(`FEATURE_REGISTRY[${feature.id}] (${feature.canonicalRoute}) → '${scriptName}'`);
+        }
+      }
+    }
+
+    expect(emptyRows, "Hiç doğrulama kapısı tanımlanmamış FEATURE_REGISTRY satırı var").toEqual([]);
+    expect(
+      brokenRefs,
+      "FEATURE_REGISTRY.verifiedBy içinde package.json 'scripts' altında karşılığı olmayan betik var",
+    ).toEqual([]);
+  });
 });

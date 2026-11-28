@@ -2,14 +2,25 @@
 //
 // Fixture kodla üretilir (`fixture.ts`), beklenen değerler `FIXTURE_ORACLE` içinde SABİT
 // yazılıdır. Oracle üretimden türetilmez — yoksa test yalnız kendi hesabını doğrular.
-import { describe, expect, it, beforeAll } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it, beforeAll, vi } from "vitest";
 import ExcelJS from "exceljs";
 import { buildFixtureWorkbook, FIXTURE_ORACLE } from "./fixture";
 import {
-  parseWorkbook, detectSchema, UNKNOWN_COLUMNS_KEY, MERGED_CELLS_KEY, PARENT_CHILD_REFS, CURRENCYLESS_DOMAIN_FAMILIES,
+  parseWorkbook, parseV2Workbook, detectSchema, UNKNOWN_COLUMNS_KEY, MERGED_CELLS_KEY, PARENT_CHILD_REFS, CURRENCYLESS_DOMAIN_FAMILIES,
   type WorkbookParseResult,
 } from "./parser";
-import { DATA_SHEETS, META_SHEET, sheetByName } from "./contract";
+import { DATA_SHEETS, LEGACY_SCHEMA_VERSION, META_SHEET, TEMPLATE_ID, TEMPLATE_VERSION, normalizeHeader, sheetByName } from "./contract";
+import { generateStandardTemplateV2, TEMPLATE_FILENAME } from "./template";
+import { openWorkbook, sha256Hex } from "./service";
+import { listSheets, safeParseWorkbookBuffer } from "../workbook-parser";
+import {
+  buildCorruptWorkbookBuffer,
+  buildDate1904V2WorkbookBuffer,
+  buildGoldenLegacyWorkbookBuffer,
+  buildGoldenV2WorkbookBuffer,
+} from "../../../../tests/fixtures/pr-golden/generator";
 
 let result: WorkbookParseResult;
 
@@ -683,5 +694,301 @@ describe("M-61 — çoklu para birimi (USD/EUR/GBP) finans ve referans tablolar�
     const krediEur = r.sheets.find((s) => s.sheet === "03_KREDILER")!.rows.find((x) => x.externalId === "KREDI-EUR-01")!;
     expect(krediEur.status).toBe("ready");
     expect(CURRENCYLESS_DOMAIN_FAMILIES.size).toBe(0);
+  });
+});
+
+describe("F2.1 · Legacy/V2 tespiti, sahte _MAS_META reddi, şablon round-trip ve DATE1904-GUARD", () => {
+  it("Legacy çalışma kitabı (buildGoldenLegacyWorkbookBuffer) V2 tarafından reddedilir ve legacy/v1 olarak sınıflanır", async () => {
+    expect(LEGACY_SCHEMA_VERSION).toBe("legacy/v1");
+    const legacyArt = await buildGoldenLegacyWorkbookBuffer();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(legacyArt.buffer as unknown as ArrayBuffer);
+
+    const v2Parsed = parseV2Workbook(wb);
+    expect(v2Parsed.schemaDetected).toBe(false);
+    expect(v2Parsed.rejectionReason).toContain(META_SHEET);
+    expect(v2Parsed.sheets).toEqual([]);
+
+    const legacyParsed = await safeParseWorkbookBuffer(legacyArt.buffer);
+    expect(legacyParsed.ok).toBe(true);
+    if (!legacyParsed.ok) return;
+    const classified = listSheets(legacyParsed.workbook);
+    expect(classified).toHaveLength(8);
+    expect(classified.map((s) => s.detectedType)).toEqual([
+      "payment_day_matrix",
+      "monthly_cashflow",
+      "checks",
+      "loan_calculation",
+      "capacity",
+      "cost_model_normal",
+      "cost_model_overtime",
+      "machine_roi",
+    ]);
+  });
+
+  it("sahte veya bozuk _MAS_META varyantlarının tamamı detectSchema tarafından reddedilir", async () => {
+    // 1. Boş _MAS_META sayfası
+    const emptyMetaWb = new ExcelJS.Workbook();
+    emptyMetaWb.addWorksheet(META_SHEET);
+    emptyMetaWb.addWorksheet("01_ODEMELER");
+    expect(detectSchema(emptyMetaWb).detected).toBe(false);
+
+    // 2. Sahte template_id
+    const badIdWb = await buildFixtureWorkbook();
+    const metaId = badIdWb.getWorksheet(META_SHEET)!;
+    metaId.getRow(4).getCell(2).value = "sahte-template-id";
+    const dId = detectSchema(badIdWb);
+    expect(dId.detected).toBe(false);
+    expect(dId.reason).toContain("şablon kimliği");
+
+    // 3. Uyumsuz template_version (major != 2 veya bozuk semver)
+    const badTplVerWb = await buildFixtureWorkbook();
+    badTplVerWb.getWorksheet(META_SHEET)!.getRow(3).getCell(2).value = "1.0.0";
+    const dVer = detectSchema(badTplVerWb);
+    expect(dVer.detected).toBe(false);
+    expect(dVer.reason).toContain("şablon sürümü");
+
+    // 4. Sayısal olmayan schema_version ("2abc")
+    const nanVerWb = await buildFixtureWorkbook();
+    nanVerWb.getWorksheet(META_SHEET)!.getRow(2).getCell(2).value = "2abc";
+    expect(detectSchema(nanVerWb).detected).toBe(false);
+
+    // 5. _MAS_META içinde Excel formül hatası (#REF!)
+    const errMetaWb = await buildFixtureWorkbook();
+    errMetaWb.getWorksheet(META_SHEET)!.getRow(1).getCell(2).value = { error: "#REF!" } as unknown as ExcelJS.CellValue;
+    const dErr = detectSchema(errMetaWb);
+    expect(dErr.detected).toBe(false);
+    expect(dErr.reason).toContain("#REF!");
+  });
+
+  it("generateStandardTemplateV2() ve /data/imports/v2/template (route.ts) çıktısı 0 şema/başlık hatasıyla round-trip okunur", async () => {
+    const tpl = await generateStandardTemplateV2();
+    const tplSha = sha256Hex(tpl.buffer);
+    const diskTemplatePath = path.resolve(__dirname, "../../../../templates", TEMPLATE_FILENAME);
+    expect(sha256Hex(readFileSync(diskTemplatePath))).toBe(tplSha);
+
+    const reloaded = new ExcelJS.Workbook();
+    await reloaded.xlsx.load(tpl.buffer as unknown as ArrayBuffer);
+    const parsed = parseV2Workbook(reloaded);
+    expect(parsed.schemaDetected).toBe(true);
+    expect(parsed.templateVersion).toBe(TEMPLATE_VERSION);
+    expect(parsed.templateId).toBe(TEMPLATE_ID);
+    expect(parsed.date1904).toBe(false);
+    expect(parsed.sheets).toHaveLength(17);
+    expect(parsed.unknownSheets).toEqual([]);
+    expect(parsed.issues).toEqual([]);
+    expect(parsed.totals.rowsRead).toBe(0);
+    for (const s of parsed.sheets) {
+      expect(s.present, s.sheet).toBe(true);
+      expect(s.missingColumns, s.sheet).toEqual([]);
+      expect(s.unknownHeaders, s.sheet).toEqual([]);
+    }
+
+    // Route.ts uçtan uca HTTP yanıt ve yetki doğrulaması (401 / 403 / 200 + round-trip)
+    const authMod = await import("@/lib/auth");
+    const spy = vi.spyOn(authMod, "requireApiSession");
+    try {
+      const { GET } = await import("@/app/(dashboard)/data/imports/v2/template/route");
+
+      spy.mockResolvedValueOnce(null);
+      const res401 = await GET();
+      expect(res401.status).toBe(401);
+
+      spy.mockResolvedValueOnce({
+        id: "00000000-0000-0000-0000-000000000010",
+        username: "viewer",
+        displayName: "Viewer",
+        role: "viewer",
+        mustChangePassword: false,
+      });
+      const res403 = await GET();
+      expect(res403.status).toBe(403);
+
+      spy.mockResolvedValueOnce({
+        id: "00000000-0000-0000-0000-000000000011",
+        username: "operator",
+        displayName: "Operator",
+        role: "finance_operator",
+        mustChangePassword: false,
+      });
+      const res200 = await GET();
+      expect(res200.status).toBe(200);
+      expect(res200.headers.get("Content-Disposition")).toContain(TEMPLATE_FILENAME);
+      expect(res200.headers.get("X-Template-SHA256")).toBe(tplSha);
+
+      const downloadedBuf = Buffer.from(await res200.arrayBuffer());
+      expect(sha256Hex(downloadedBuf)).toBe(tplSha);
+      const routeWb = new ExcelJS.Workbook();
+      await routeWb.xlsx.load(downloadedBuf as unknown as ArrayBuffer);
+      const routeParsed = parseV2Workbook(routeWb);
+      expect(routeParsed.schemaDetected).toBe(true);
+      expect(routeParsed.issues).toEqual([]);
+      expect(routeParsed.sheets.reduce((n, s) => n + s.headerRow.length, 0)).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 30_000);
+
+  it("Golden V2 17 sekme / 200 kolon ve 16 sekme / 187 kolon çalışma kitaplarını eksiksiz okur", async () => {
+    const [g17, g16] = await Promise.all([
+      buildGoldenV2WorkbookBuffer({ mode: "17_sheets_200_cols" }),
+      buildGoldenV2WorkbookBuffer({ mode: "16_sheets_187_cols" }),
+    ]);
+
+    const wb17 = new ExcelJS.Workbook();
+    await wb17.xlsx.load(g17.buffer as unknown as ArrayBuffer);
+    const p17 = parseV2Workbook(wb17);
+    expect(p17.schemaDetected).toBe(true);
+    expect(p17.sheets.filter((s) => s.present)).toHaveLength(17);
+    expect(p17.sheets.reduce((n, s) => n + s.headerRow.length, 0)).toBe(200);
+    expect(p17.totals).toMatchObject({ rowsRead: 55, ready: 52, needsReview: 3, rejected: 0, blockedByParent: 0 });
+
+    const wb16 = new ExcelJS.Workbook();
+    await wb16.xlsx.load(g16.buffer as unknown as ArrayBuffer);
+    const p16 = parseV2Workbook(wb16);
+    expect(p16.schemaDetected).toBe(true);
+    expect(p16.sheets.filter((s) => s.present)).toHaveLength(16);
+    expect(p16.sheets.find((s) => s.sheet === "17_KREDI_LIMITLERI")!.present).toBe(false);
+    expect(p16.sheets.reduce((n, s) => n + s.headerRow.length, 0)).toBe(187);
+    expect(p16.totals).toMatchObject({ rowsRead: 53, ready: 50, needsReview: 3, rejected: 0, blockedByParent: 0 });
+  }, 20_000);
+
+  it("DATE1904-GUARD: Mac Excel wb.properties.date1904 === true kitabında 44894 serisi 2026-11-30 olarak okunur (2022-11-29 kayması önlenir)", async () => {
+    const macArt = await buildDate1904V2WorkbookBuffer();
+    const macWb = new ExcelJS.Workbook();
+    await macWb.xlsx.load(macArt.buffer as unknown as ArrayBuffer);
+    // 05_NAKIT_AKISI dönem hücresine de sayısal 44894 seri ekleyerek parseMonth date1904 uyumunu kanıtla
+    const cfSpec = sheetByName("05_NAKIT_AKISI")!;
+    const cfRow: Record<string, unknown> = {
+      external_id: "MAC1904-MONTH-44894",
+      donem: 44894,
+      tarih: 44894,
+      satir_tipi: "customer_income",
+      yon: "inflow",
+      tutar: 10000,
+      para_birimi: "TRY",
+    };
+    macWb.getWorksheet("05_NAKIT_AKISI")!.addRow(cfSpec.columns.map((c) => (c.key in cfRow ? cfRow[c.key] : null)));
+
+    const parsed = parseV2Workbook(macWb);
+    expect(parsed.schemaDetected).toBe(true);
+    expect(parsed.date1904).toBe(true);
+
+    const payRows = parsed.sheets.find((s) => s.sheet === "01_ODEMELER")!.rows;
+    const serialRow = payRows.find((r) => r.externalId === "MAC1904-SERIAL-44894")!;
+    const dateObjRow = payRows.find((r) => r.externalId === "MAC1904-DATE-OBJ")!;
+    expect(serialRow.status).toBe("ready");
+    expect(serialRow.values.ilk_vade_tarihi).toBe("2026-11-30");
+    expect(serialRow.values.ilk_vade_tarihi).not.toBe("2022-11-29");
+    expect(dateObjRow.status).toBe("ready");
+    expect(dateObjRow.values.ilk_vade_tarihi).toBe("2026-11-30");
+
+    const cfParsedRow = parsed.sheets.find((s) => s.sheet === "05_NAKIT_AKISI")!.rows
+      .find((r) => r.externalId === "MAC1904-MONTH-44894")!;
+    expect(cfParsedRow.status).toBe("ready");
+    expect(cfParsedRow.values.donem).toBe("2026-11");
+    expect(cfParsedRow.values.tarih).toBe("2026-11-30");
+  });
+
+  it("karıştırılmış başlık sırası (shuffled columns), Türkçe/ASCII alias başlıklar, önbellekli/önbelleksiz formül ve #BAŞV! hatasını doğru çözümler", async () => {
+    const spec = sheetByName("01_ODEMELER")!;
+    // Türkçe I/ı büyük harf kontrolü: EXTERNAL_ID ve PARA_BIRIMI artık bilinmeyen başlığa düşmez
+    expect(normalizeHeader(spec, "EXTERNAL_ID")).toBe("external_id");
+    expect(normalizeHeader(spec, "PARA_BIRIMI")).toBe("para_birimi");
+    expect(normalizeHeader(spec, "tedarikci")).toBe("karsi_taraf");
+
+    const wb = new ExcelJS.Workbook();
+    const meta = wb.addWorksheet(META_SHEET);
+    meta.state = "veryHidden";
+    meta.addRow(["schema_name", FIXTURE_ORACLE.schema.name]);
+    meta.addRow(["schema_version", FIXTURE_ORACLE.schema.version]);
+    meta.addRow(["template_version", TEMPLATE_VERSION]);
+    meta.addRow(["template_id", TEMPLATE_ID]);
+
+    // Ters çevrilmiş sütun sırası + alias başlıklar
+    const ws = wb.addWorksheet("01_ODEMELER");
+    const shuffledHeaders = [
+      "notes",
+      "PARA_BIRIMI",
+      "tekrar",
+      "meblag",
+      "gun",
+      "tedarikci",
+      "isim",
+      "EXTERNAL_ID",
+    ];
+    ws.addRow(shuffledHeaders);
+    // Satır 2: önbellekli formül tutar (36.000,50) + büyük harf enum ("MONTHLY") -> ready
+    ws.addRow([
+      "Önbellekli formül satırı",
+      "TRY",
+      "MONTHLY",
+      { formula: "30000+6000.5", result: 36000.5 },
+      15,
+      "Tedarikçi Alfa",
+      "Kira Ödemesi",
+      "SHUF-CACHED-01",
+    ]);
+    // Satır 3: önbelleksiz formül tutar -> NULL (BLANK != ZERO, ready)
+    ws.addRow([
+      null,
+      "TRY",
+      "monthly",
+      { formula: "SUM(Z1:Z9)" },
+      20,
+      "Enerjisa",
+      "Elektrik Değişken",
+      "SHUF-UNCACHED-NULL",
+    ]);
+    // Satır 4: Türkçe metin formül hatası "#BAŞV!" -> formula_error (rejected, tutar null, 0 değil!)
+    ws.addRow([
+      null,
+      "TRY",
+      "monthly",
+      "#BAŞV!",
+      25,
+      "Bozuk Tablo",
+      "Kırık Formül Satırı",
+      "SHUF-ERR-BASV",
+    ]);
+
+    const r = parseV2Workbook(await roundTrip(wb));
+    const s = r.sheets.find((x) => x.sheet === "01_ODEMELER")!;
+    expect(s.unknownHeaders).toEqual([]);
+
+    const cached = s.rows.find((x) => x.externalId === "SHUF-CACHED-01")!;
+    expect(cached.status).toBe("ready");
+    expect(cached.values).toMatchObject({
+      external_id: "SHUF-CACHED-01",
+      aciklama: "Kira Ödemesi",
+      karsi_taraf: "Tedarikçi Alfa",
+      vade_gunu: 15,
+      tutar: 36000.5,
+      para_birimi: "TRY",
+      tekrar_tipi: "monthly",
+      notlar: "Önbellekli formül satırı",
+    });
+
+    const uncached = s.rows.find((x) => x.externalId === "SHUF-UNCACHED-NULL")!;
+    expect(uncached.status).toBe("ready");
+    expect(uncached.values.tutar).toBeNull();
+    expect(uncached.values.tutar).not.toBe(0);
+
+    const trErr = s.rows.find((x) => x.externalId === "SHUF-ERR-BASV")!;
+    expect(trErr.status).toBe("rejected");
+    expect(trErr.values.tutar).toBeNull();
+    expect(trErr.values.tutar).not.toBe(0);
+    expect(trErr.issues.some((i) => i.type === "formula_error" && i.message.includes("#BAŞV!"))).toBe(true);
+  });
+
+  it("bozuk ZIP / sıfır bayt / kesik arşiv (buildCorruptWorkbookBuffer) openWorkbook tarafından CORRUPT_XLSX ile güvenle reddedilir", async () => {
+    for (const variant of ["zero_bytes", "invalid_magic", "truncated_zip"] as const) {
+      const buf = buildCorruptWorkbookBuffer(variant);
+      const res = await openWorkbook(buf);
+      expect(res.ok, variant).toBe(false);
+      if (!res.ok) {
+        expect(res.rejection.code, variant).toBe("CORRUPT_XLSX");
+      }
+    }
   });
 });

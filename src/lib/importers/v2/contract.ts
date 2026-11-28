@@ -736,15 +736,19 @@ export const META_SHEET = "_MAS_META";
  * açar.
  */
 export function normalizeHeader(sheet: SheetSpec, rawHeader: string): string | null {
-  const norm = rawHeader
-    .trim()
-    .toLocaleLowerCase("tr-TR")
-    .replace(/\s+/g, " ");
+  const collapsed = rawHeader.trim().replace(/\s+/g, " ");
+  if (collapsed === "") return null;
+  const normTr = collapsed.toLocaleLowerCase("tr-TR");
+  const normAscii = collapsed.toLowerCase();
+  const matches = (candidate: string): boolean => {
+    const c = candidate.trim().replace(/\s+/g, " ");
+    return normTr === c.toLocaleLowerCase("tr-TR") || normAscii === c.toLowerCase();
+  };
   for (const col of sheet.columns) {
-    if (norm === col.header.trim().toLocaleLowerCase("tr-TR")) return col.key;
-    if (norm === col.key.toLocaleLowerCase("tr-TR")) return col.key;
+    if (matches(col.header)) return col.key;
+    if (matches(col.key)) return col.key;
     for (const a of col.aliases ?? []) {
-      if (norm === a.trim().toLocaleLowerCase("tr-TR")) return col.key;
+      if (matches(a)) return col.key;
     }
   }
   return null;

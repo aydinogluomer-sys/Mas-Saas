@@ -5,6 +5,7 @@
 // olduğundan iyi gösterir.
 import { describe, expect, it } from "vitest";
 import {
+  EXCEL_DATE1904_OFFSET_DAYS,
   isBlank, parseText, parseNumber, parseNumberString, parseInteger,
   parseDate, parseMonth, parseEnum, parseBoolean, parsePercent, excelSerialToISO, unwrapCell,
 } from "./values";
@@ -302,6 +303,56 @@ describe("Formül hatası BİLİNMİYOR'dur — asla 0, asla sessiz boş değil"
   it("unwrapCell hata nesnesini belirtece indirir (af210fd'de metin '[object Object]' saklanıyordu)", () => {
     expect(unwrapCell({ error: "#REF!" })).toBe("#REF!");
     expect(unwrapCell({ formula: "1/0", result: { error: "#DIV/0!" } })).toBe("#DIV/0!");
+  });
+});
+
+describe("DATE1904-GUARD (F2.1) — Mac Excel 1904 tarih sistemi (+1462 gün ofseti) ve Türkçe I/ı büyük harf", () => {
+  it("EXCEL_DATE1904_OFFSET_DAYS = 1462 sabiti ve 44894 seri numarasının 1900 vs 1904 dönüşümü", () => {
+    expect(EXCEL_DATE1904_OFFSET_DAYS).toBe(1462);
+    expect(excelSerialToISO(44894, false)).toBe("2022-11-29");
+    expect(excelSerialToISO(44894, true)).toBe("2026-11-30");
+    expect(excelSerialToISO(46356, false)).toBe("2026-11-30");
+  });
+
+  it("1900 ve 1904 tarih sistemlerinin alt/üst seri sınırlarını korur", () => {
+    // 1900 sistemi: 1..2958465
+    expect(excelSerialToISO(0, false)).toBeNull();
+    expect(excelSerialToISO(1, false)).toBe("1899-12-31");
+    expect(excelSerialToISO(2958465, false)).toBe("9999-12-31");
+    expect(excelSerialToISO(2958466, false)).toBeNull();
+
+    // 1904 sistemi: 0..2957003 (0 -> 1904-01-01, 2957003 -> 9999-12-31)
+    expect(excelSerialToISO(-1, true)).toBeNull();
+    expect(excelSerialToISO(0, true)).toBe("1904-01-01");
+    expect(excelSerialToISO(2957003, true)).toBe("9999-12-31");
+    expect(excelSerialToISO(2957004, true)).toBeNull();
+  });
+
+  it("parseDate ve parseMonth sayısal seri ve önbellekli formül serilerinde date1904 bayrağını uygular; Date nesnesini çift kaydırmaz", () => {
+    expect(parseDate(44894, { date1904: false })).toMatchObject({ status: "ok", value: "2022-11-29" });
+    expect(parseDate(44894, { date1904: true })).toMatchObject({ status: "ok", value: "2026-11-30" });
+    expect(parseDate({ formula: "A1+10", result: 44894 }, { date1904: true })).toMatchObject({
+      status: "ok",
+      value: "2026-11-30",
+    });
+    expect(parseDate(new Date(Date.UTC(2026, 10, 30)), { date1904: true })).toMatchObject({
+      status: "ok",
+      value: "2026-11-30",
+    });
+
+    expect(parseMonth(44894, { date1904: false })).toMatchObject({ status: "ok", value: "2022-11" });
+    expect(parseMonth(44894, { date1904: true })).toMatchObject({ status: "ok", value: "2026-11" });
+  });
+
+  it("Türkçe I/İ büyük harf tuzağı: İngilizce enum ve mantıksal değerler BÜYÜK HARFLE yazıldığında da eşleşir", () => {
+    expect(parseEnum("ACTIVE", ["active", "paused", "archived"])).toMatchObject({ status: "ok", value: "active" });
+    expect(parseEnum("INFLOW", ["inflow", "outflow"])).toMatchObject({ status: "ok", value: "inflow" });
+    expect(parseEnum("IRREGULAR", ["monthly", "irregular"])).toMatchObject({ status: "ok", value: "irregular" });
+    expect(parseEnum("PAID", ["planned", "paid"])).toMatchObject({ status: "ok", value: "paid" });
+    expect(parseBoolean("AKTİF")).toMatchObject({ status: "ok", value: true });
+    expect(parseBoolean("AKTIF")).toMatchObject({ status: "ok", value: true });
+    expect(parseBoolean("PASİF")).toMatchObject({ status: "ok", value: false });
+    expect(parseBoolean("PASIF")).toMatchObject({ status: "ok", value: false });
   });
 });
 

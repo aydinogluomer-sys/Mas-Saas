@@ -3,8 +3,18 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { DATA_SHEETS } from "./contract";
-import { COLUMN_TARGETS, assertComplete, targetFor, domainColumnsFor } from "./domain-map";
+import {
+  COLUMN_TARGETS,
+  SOURCE_ROW_READERS,
+  assertComplete,
+  columnResolutionFor,
+  domainColumnsFor,
+  listColumnResolutions,
+  summarizeColumnResolutions,
+  targetFor,
+} from "./domain-map";
 import { FAMILY_WRITERS } from "./mapper";
+import { V2_REVENUE_KEY } from "../../production/source-revenue";
 
 describe("Eşleme bütünlüğü", () => {
   // Bu testin tek işi şu: bir kolon eklenip kararı yazılmadığında süit KIRMIZI olsun.
@@ -114,5 +124,125 @@ describe("Migration 0103 (0088 uzantısı) ile aynı tablolardan bahsediyoruz", 
       DATA_SHEETS.map((s) => s.domainTable).filter((t): t is string => t !== null),
     );
     for (const t of hedefTablolar) expect(izinli.has(t), `0103 CHECK listesinde yok: ${t}`).toBe(true);
+  });
+});
+
+describe("F2.1 · 200 kolon (187 + 13) açık 4-durum çözünürlük sınıflandırması", () => {
+  const EXPECTED_PENDING_RESOLUTION_IDS = [
+    "01_ODEMELER.baslangic_tarihi",
+    "01_ODEMELER.bitis_tarihi",
+    "04_KREDI_TAKSITLERI.notlar",
+    "05_NAKIT_AKISI.kategori",
+    "05_NAKIT_AKISI.gerceklesen_planlanan",
+    "09_SIPARISLER.siparis_tipi",
+    "10_URUNLER.kategori",
+    "11_PROJELER.durum",
+    "12_BUTCE.karsi_taraf",
+    "13_FX_POZISYONU.try_karsiligi",
+    "13_FX_POZISYONU.notlar",
+  ] as const;
+
+  it("17 sekme / 200 kolon (57 zorunlu, 37 enum) ve 16 sekme / 187 kolon toplamlarını eksiksiz verir", () => {
+    const full200 = summarizeColumnResolutions({ include17thSheet: true });
+    expect(full200.sheetCount).toBe(17);
+    expect(full200.totalColumns).toBe(200);
+    expect(full200.requiredColumns).toBe(57);
+    expect(full200.enumColumns).toBe(37);
+    expect(full200.byTargetKind).toEqual({
+      domain: 166,
+      parent: 7,
+      ledger: 16,
+      not_persisted: 11,
+    });
+    expect(full200.byStatus).toEqual({
+      mapped_direct: 56,
+      read_from_source: 2,
+      supported_optional: 131,
+      pending_resolution: 11,
+    });
+    expect(
+      full200.byStatus.mapped_direct +
+        full200.byStatus.read_from_source +
+        full200.byStatus.supported_optional +
+        full200.byStatus.pending_resolution,
+    ).toBe(200);
+
+    const classic187 = summarizeColumnResolutions({ include17thSheet: false });
+    expect(classic187.sheetCount).toBe(16);
+    expect(classic187.totalColumns).toBe(187);
+    expect(classic187.requiredColumns).toBe(53);
+    expect(classic187.enumColumns).toBe(34);
+    expect(classic187.byStatus).toEqual({
+      mapped_direct: 52,
+      read_from_source: 2,
+      supported_optional: 122,
+      pending_resolution: 11,
+    });
+    expect(full200.totalColumns - classic187.totalColumns).toBe(13);
+  });
+
+  it("11 adet not_persisted (pending_resolution) kolonun tamamı tek tek doğrulanabilir ve row_json'da korunur", () => {
+    const summary = summarizeColumnResolutions();
+    expect(summary.pendingResolutionColumns).toHaveLength(11);
+    expect(summary.pendingResolutionColumns.map((c) => c.columnId)).toEqual([...EXPECTED_PENDING_RESOLUTION_IDS]);
+
+    for (const id of EXPECTED_PENDING_RESOLUTION_IDS) {
+      const [sheet, key] = id.split(".");
+      const detail = columnResolutionFor(sheet, key);
+      expect(detail, id).toBeDefined();
+      expect(detail!.status).toBe("pending_resolution");
+      expect(detail!.persistedTo).toBeNull();
+      expect(detail!.preservedInRowJson).toBe(true);
+      expect(detail!.pendingReason && detail!.pendingReason.length > 20).toBe(true);
+    }
+
+    // Yalnız 09_SIPARISLER.siparis_tipi sözleşmede zorunlu iken DB sütunu beklemektedir (F2.5 kapsamı)
+    const requiredPending = summary.pendingResolutionColumns.filter((c) => c.required).map((c) => c.columnId);
+    expect(requiredPending).toEqual(["09_SIPARISLER.siparis_tipi"]);
+  });
+
+  it("read_from_source kolonları (14_KAPASITE.satis_fiyati ve para_birimi) gerçek source-revenue okuyucusuyla hizalıdır", () => {
+    expect(V2_REVENUE_KEY).toBe("satis_fiyati");
+    const summary = summarizeColumnResolutions();
+    expect(summary.readFromSourceColumns.map((c) => c.columnId)).toEqual([
+      "14_KAPASITE.satis_fiyati",
+      "14_KAPASITE.para_birimi",
+    ]);
+
+    const priceRes = columnResolutionFor("14_KAPASITE", "satis_fiyati")!;
+    expect(priceRes.status).toBe("read_from_source");
+    expect(priceRes.persistedTo).toBe("production_parts.unit_sale_price");
+    expect(priceRes.sourceReaders).toEqual(SOURCE_ROW_READERS["14_KAPASITE.satis_fiyati"]);
+    expect(priceRes.preservedInRowJson).toBe(true);
+
+    const ccyRes = columnResolutionFor("14_KAPASITE", "para_birimi")!;
+    expect(ccyRes.status).toBe("read_from_source");
+    expect(ccyRes.persistedTo).toBe("production_parts.currency");
+    expect(ccyRes.sourceReaders.length).toBeGreaterThan(0);
+
+    // Tüketici dosyalarının gerçekten depoda var olduğunu ve row_json okuduğunu doğrula
+    const sourceRevFile = readFileSync(
+      path.resolve(__dirname, "../../production/source-revenue.ts"),
+      "utf8",
+    );
+    expect(sourceRevFile).toContain('V2_REVENUE_KEY = "satis_fiyati"');
+    expect(sourceRevFile).toContain("rowJson.para_birimi");
+  });
+
+  it("listColumnResolutions her kolon için geçerli hedef veya gerekçe üretir; tanımsız kolon için undefined döner", () => {
+    const all = listColumnResolutions();
+    expect(all).toHaveLength(200);
+    for (const d of all) {
+      expect(d.preservedInRowJson).toBe(true);
+      if (d.status === "pending_resolution") {
+        expect(d.persistedTo).toBeNull();
+        expect(d.pendingReason).toBeTruthy();
+      } else {
+        expect(d.persistedTo).toMatch(/^[a-z_]+\.[a-z_]+$/);
+        expect(d.pendingReason).toBeNull();
+      }
+    }
+    expect(columnResolutionFor("99_YOK", "kolon")).toBeUndefined();
+    expect(columnResolutionFor("01_ODEMELER", "olmayan_kolon")).toBeUndefined();
   });
 });

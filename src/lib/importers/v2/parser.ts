@@ -11,14 +11,15 @@ import type ExcelJS from "exceljs";
 import { toDecimal } from "../../money";
 import {
   DATA_SHEETS, META_SHEET, EXAMPLES_SHEET, README_SHEET,
-  SCHEMA_NAME, SCHEMA_VERSION,
+  SCHEMA_NAME, SCHEMA_VERSION, TEMPLATE_ID,
   normalizeHeader, sheetByName,
   type SheetSpec, type ColumnSpec,
 } from "./contract";
 import {
   parseText, parseNumber, parseInteger, parsePercent,
   parseDate, parseMonth, parseEnum, parseBoolean,
-  type ParsedValue,
+  formulaErrorToken, unwrapCell,
+  type DateParseOptions, type ParsedValue,
 } from "./values";
 
 export type IssueType =
@@ -130,6 +131,9 @@ export interface WorkbookParseResult {
   schemaName: string | null;
   schemaVersion: number | null;
   templateVersion: string | null;
+  templateId?: string | null;
+  /** Çalışma kitabının `wb.properties.date1904 === true` (Mac Excel 1904 tarih sistemi) bayrağı. */
+  date1904?: boolean;
   /** V2 değilse sebep — çağıran taraf legacy yola düşer. */
   rejectionReason?: string;
   sheets: SheetResult[];
@@ -143,54 +147,106 @@ export interface WorkbookParseResult {
 
 /* ── Şema tespiti (§3) ───────────────────────────────────────────────────────────────── */
 
+const KNOWN_META_KEYS = new Set(["schema_name", "schema_version", "template_version", "template_id", "sheet_count"]);
+
 /**
  * V2 kimliği YALNIZ metadata ile doğrulanır.
  *
  * Sayfa adına bakmak yeterli değil: birisi legacy dosyasına `01_ODEMELER` adında bir sayfa
- * ekleyebilir. Gizli `_MAS_META` sayfasındaki şema adı ve sürümü kontrol edilir; uymuyorsa
- * dosya V2 SAYILMAZ ve legacy yola düşer.
+ * ekleyebilir. Gizli `_MAS_META` sayfasındaki şema adı, şema sürümü ve (varsa) şablon kimliği /
+ * şablon sürümü kontrol edilir; formül hatası veya uyumsuzluk varsa dosya V2 SAYILMAZ.
  */
 export function detectSchema(wb: ExcelJS.Workbook): {
   detected: boolean; schemaName: string | null; schemaVersion: number | null;
-  templateVersion: string | null; reason?: string;
+  templateVersion: string | null; templateId?: string | null; reason?: string;
 } {
   const meta = wb.getWorksheet(META_SHEET);
   if (!meta) {
-    return { detected: false, schemaName: null, schemaVersion: null, templateVersion: null,
-      reason: `${META_SHEET} sayfası yok — bu dosya standart V2 şablonu değil` };
+    return {
+      detected: false, schemaName: null, schemaVersion: null, templateVersion: null, templateId: null,
+      reason: `${META_SHEET} sayfası yok — bu dosya standart V2 şablonu değil`,
+    };
   }
   const kv = new Map<string, string>();
+  let metaFormulaError: string | null = null;
   meta.eachRow((row) => {
-    const k = row.getCell(1).value;
-    const v = row.getCell(2).value;
-    if (k !== null && k !== undefined) kv.set(String(k).trim(), v === null || v === undefined ? "" : String(v).trim());
+    const rawK = row.getCell(1).value;
+    const rawV = row.getCell(2).value;
+    const keyErr = formulaErrorToken(rawK);
+    if (keyErr && !metaFormulaError) {
+      metaFormulaError = `${META_SHEET} anahtar hücresinde Excel formül hatası (${keyErr})`;
+      return;
+    }
+    const unwrappedK = unwrapCell(rawK);
+    if (unwrappedK === null || unwrappedK === undefined) return;
+    const key = String(unwrappedK).trim();
+    if (key === "") return;
+
+    const valErr = formulaErrorToken(rawV);
+    if (valErr && KNOWN_META_KEYS.has(key) && !metaFormulaError) {
+      metaFormulaError = `${META_SHEET} '${key}' değerinde Excel formül hatası (${valErr})`;
+      return;
+    }
+    const unwrappedV = unwrapCell(rawV);
+    kv.set(key, unwrappedV === null || unwrappedV === undefined ? "" : String(unwrappedV).trim());
   });
-  const name = kv.get("schema_name") ?? null;
-  const version = kv.get("schema_version") ? Number(kv.get("schema_version")) : null;
-  const tpl = kv.get("template_version") ?? null;
+
+  if (metaFormulaError) {
+    return {
+      detected: false, schemaName: null, schemaVersion: null, templateVersion: null, templateId: null,
+      reason: metaFormulaError,
+    };
+  }
+
+  const name = kv.get("schema_name") || null;
+  const rawVer = kv.get("schema_version") ?? "";
+  const version = rawVer !== "" && /^\d+$/.test(rawVer) ? Number(rawVer) : (rawVer !== "" ? Number.NaN : null);
+  const tpl = kv.get("template_version") || null;
+  const tplId = kv.get("template_id") || null;
 
   if (name !== SCHEMA_NAME) {
-    return { detected: false, schemaName: name, schemaVersion: version, templateVersion: tpl,
-      reason: `şema adı uyuşmuyor: '${name}' (beklenen '${SCHEMA_NAME}')` };
+    return {
+      detected: false, schemaName: name, schemaVersion: Number.isFinite(version) ? version : null,
+      templateVersion: tpl, templateId: tplId,
+      reason: `şema adı uyuşmuyor: '${name}' (beklenen '${SCHEMA_NAME}')`,
+    };
   }
   if (version !== SCHEMA_VERSION) {
-    return { detected: false, schemaName: name, schemaVersion: version, templateVersion: tpl,
-      reason: `şema sürümü uyuşmuyor: ${version} (beklenen ${SCHEMA_VERSION})` };
+    return {
+      detected: false, schemaName: name, schemaVersion: Number.isFinite(version) ? version : null,
+      templateVersion: tpl, templateId: tplId,
+      reason: `şema sürümü uyuşmuyor: ${rawVer || "boş"} (beklenen ${SCHEMA_VERSION})`,
+    };
   }
-  return { detected: true, schemaName: name, schemaVersion: version, templateVersion: tpl };
+  if (tplId !== null && tplId !== TEMPLATE_ID) {
+    return {
+      detected: false, schemaName: name, schemaVersion: version, templateVersion: tpl, templateId: tplId,
+      reason: `şablon kimliği uyuşmuyor: '${tplId}' (beklenen '${TEMPLATE_ID}')`,
+    };
+  }
+  if (tpl !== null) {
+    const semverMatch = /^(\d+)\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.exec(tpl);
+    if (!semverMatch || Number(semverMatch[1]) !== SCHEMA_VERSION) {
+      return {
+        detected: false, schemaName: name, schemaVersion: version, templateVersion: tpl, templateId: tplId,
+        reason: `şablon sürümü uyuşmuyor: '${tpl}' (beklenen '${SCHEMA_VERSION}.x.x')`,
+      };
+    }
+  }
+  return { detected: true, schemaName: name, schemaVersion: version, templateVersion: tpl, templateId: tplId };
 }
 
 /* ── Hücre çözümü ────────────────────────────────────────────────────────────────────── */
 
-function parseByType(col: ColumnSpec, raw: unknown): ParsedValue<unknown> {
+function parseByType(col: ColumnSpec, raw: unknown, dateOpts?: DateParseOptions): ParsedValue<unknown> {
   switch (col.type) {
     case "text": return parseText(raw);
     case "integer": return parseInteger(raw);
     case "decimal":
     case "money": return parseNumber(raw);
     case "percent": return parsePercent(raw);
-    case "date": return parseDate(raw);
-    case "month": return parseMonth(raw);
+    case "date": return parseDate(raw, dateOpts);
+    case "month": return parseMonth(raw, dateOpts);
     case "boolean": return parseBoolean(raw);
     case "enum": return parseEnum(raw, col.enumValues ?? []);
     default: return parseText(raw);
@@ -208,7 +264,7 @@ function issueTypeFor(col: ColumnSpec): IssueType {
 
 /* ── Sayfa ayrıştırma ────────────────────────────────────────────────────────────────── */
 
-function parseSheet(wb: ExcelJS.Workbook, spec: SheetSpec): SheetResult {
+function parseSheet(wb: ExcelJS.Workbook, spec: SheetSpec, dateOpts?: DateParseOptions): SheetResult {
   const result: SheetResult = {
     sheet: spec.name, family: spec.family, domainTable: spec.domainTable,
     present: false, headerRow: [], unknownHeaders: [], missingColumns: [],
@@ -315,7 +371,7 @@ function parseSheet(wb: ExcelJS.Workbook, spec: SheetSpec): SheetResult {
         });
       }
 
-      const parsed = parseByType(col, cellRaw);
+      const parsed = parseByType(col, cellRaw, dateOpts);
       values[col.key] = parsed.value;
       if (parsed.status !== "blank") anyValue = true;
 
@@ -922,18 +978,20 @@ function applyDuplicateSuspicion(sheets: SheetResult[]): Issue[] {
 /* ── Giriş noktası ───────────────────────────────────────────────────────────────────── */
 
 export function parseWorkbook(wb: ExcelJS.Workbook): WorkbookParseResult {
+  const date1904 = wb.properties?.date1904 === true;
   const schema = detectSchema(wb);
   if (!schema.detected) {
     return {
       schemaDetected: false, schemaName: schema.schemaName, schemaVersion: schema.schemaVersion,
-      templateVersion: schema.templateVersion, rejectionReason: schema.reason,
+      templateVersion: schema.templateVersion, templateId: schema.templateId ?? null,
+      date1904, rejectionReason: schema.reason,
       sheets: [], unknownSheets: [],
       totals: { rowsRead: 0, ready: 0, needsReview: 0, rejected: 0, blockedByParent: 0, issues: 0 },
       issues: [],
     };
   }
 
-  const sheets = DATA_SHEETS.map((spec) => parseSheet(wb, spec));
+  const sheets = DATA_SHEETS.map((spec) => parseSheet(wb, spec, { date1904 }));
 
   const known = new Set<string>([
     ...DATA_SHEETS.map((s) => s.name), META_SHEET, EXAMPLES_SHEET, README_SHEET,
@@ -965,8 +1023,12 @@ export function parseWorkbook(wb: ExcelJS.Workbook): WorkbookParseResult {
 
   return {
     schemaDetected: true, schemaName: schema.schemaName, schemaVersion: schema.schemaVersion,
-    templateVersion: schema.templateVersion, sheets, unknownSheets, totals, issues,
+    templateVersion: schema.templateVersion, templateId: schema.templateId ?? null,
+    date1904, sheets, unknownSheets, totals, issues,
   };
 }
+
+/** Kanonik Standart Import V2 parser eşadı (`parseWorkbook` ile birebir aynı). */
+export const parseV2Workbook = parseWorkbook;
 
 export { sheetByName };

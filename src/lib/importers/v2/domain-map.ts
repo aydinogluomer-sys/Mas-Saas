@@ -341,3 +341,259 @@ export function assertComplete(): { checked: number } {
   }
   return { checked: gecerliAnahtarlar.size };
 }
+
+/* ── F2.1 · Açık 4-Durum Kolon Çözünürlük Sınıflandırması (200 = 187 + 13) ──────────────── */
+
+/**
+ * Her sözleşme kolonunun uçtan uca tüketim/kalıcılık durumu (Plan §4 F2.1):
+ *
+ *   mapped_direct      → Sözleşmede zorunlu olan ve doğrudan domain veya üst tabloya yazılan kolon
+ *   read_from_source   → Domain tablosuna yazılmasının yanında parça/maliyet motorlarınca doğrudan
+ *                        `import_rows.row_json` kaynağından okunan kolon (ör. `14_KAPASITE` gelir uyumluluğu)
+ *   supported_optional → Sözleşmede opsiyonel olup dolu geldiğinde doğrudan domain, üst tablo veya
+ *                        `import_external_keys` defterine yazılan (boşken NULL/varsayılan kalan) kolon
+ *   pending_resolution → Veritabanı şemasında henüz doğrudan sütun karşılığı olmayan (`not_persisted`),
+ *                        ancak veri kaybı olmaması için `import_rows.row_json` içinde ham olarak korunan kolon
+ */
+export type ColumnResolutionStatus =
+  | "mapped_direct"
+  | "read_from_source"
+  | "supported_optional"
+  | "pending_resolution";
+
+/**
+ * Kaynak satırdan (`import_rows.row_json`) doğrudan okuma uyumluluğu bulunan sözleşme kolonları.
+ *
+ * `14_KAPASITE.satis_fiyati` ve `14_KAPASITE.para_birimi` Migration 0103 sonrasında `production_parts`
+ * tablosuna da yazılır; ancak `src/lib/production/source-revenue.ts#readSourceRevenue` hem Legacy (`I.v`)
+ * hem V2 (`row_json.satis_fiyati`, `row_json.para_birimi`) biçimlerini aynı sözleşmede birleştirmek için
+ * birincil okumayı `import_rows.row_json` üzerinden yürütür.
+ */
+export const SOURCE_ROW_READERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "14_KAPASITE.satis_fiyati": Object.freeze([
+    "src/lib/production/source-revenue.ts#readSourceRevenue",
+    "src/lib/production/engine.ts#calculatePartProfitability",
+    "src/lib/production/actual-cost-bridge.ts",
+  ]),
+  "14_KAPASITE.para_birimi": Object.freeze([
+    "src/lib/production/source-revenue.ts#readSourceRevenue",
+  ]),
+});
+
+export interface ColumnResolutionDetail {
+  /** Tam sözleşme kimliği (`<sayfa>.<kolon>`), örn. `01_ODEMELER.tutar`. */
+  columnId: string;
+  sheet: string;
+  key: string;
+  header: string;
+  required: boolean;
+  isEnum: boolean;
+  status: ColumnResolutionStatus;
+  target: ColumnTarget;
+  /** Kalıcı hedef (`tablo.kolon` veya `import_external_keys.external_id`); `not_persisted` ise `null`. */
+  persistedTo: string | null;
+  /** `read_from_source` kolonlarını `import_rows.row_json` üzerinden tüketen modüller. */
+  sourceReaders: readonly string[];
+  /** `pending_resolution` (`not_persisted`) kolonları için açık gerekçe. */
+  pendingReason: string | null;
+  /** Standart Import V2 sözleşmesi gereği her okunan satır `import_rows.row_json`'da korunur (§26). */
+  preservedInRowJson: true;
+}
+
+export interface ColumnResolutionSummary {
+  sheetCount: number;
+  totalColumns: number;
+  requiredColumns: number;
+  enumColumns: number;
+  byStatus: Record<ColumnResolutionStatus, number>;
+  byTargetKind: Record<ColumnTarget["kind"], number>;
+  pendingResolutionColumns: Array<{
+    columnId: string;
+    sheet: string;
+    key: string;
+    header: string;
+    required: boolean;
+    reason: string;
+  }>;
+  readFromSourceColumns: Array<{
+    columnId: string;
+    sheet: string;
+    key: string;
+    persistedTo: string | null;
+    readers: readonly string[];
+  }>;
+  perSheet: Array<{
+    sheet: string;
+    domainTable: string | null;
+    totalColumns: number;
+    requiredColumns: number;
+    enumColumns: number;
+    byStatus: Record<ColumnResolutionStatus, number>;
+  }>;
+}
+
+function buildColumnResolution(sheetName: string, key: string): ColumnResolutionDetail | undefined {
+  const sheet = DATA_SHEETS.find((s) => s.name === sheetName);
+  if (!sheet) return undefined;
+  const col = sheet.columns.find((c) => c.key === key);
+  if (!col) return undefined;
+  const columnId = `${sheet.name}.${col.key}`;
+  const target = COLUMN_TARGETS[columnId];
+  if (!target) return undefined;
+
+  const sourceReaders = SOURCE_ROW_READERS[columnId] ?? [];
+  let status: ColumnResolutionStatus;
+  if (target.kind === "not_persisted") {
+    status = "pending_resolution";
+  } else if (sourceReaders.length > 0) {
+    status = "read_from_source";
+  } else if (col.required) {
+    status = "mapped_direct";
+  } else {
+    status = "supported_optional";
+  }
+
+  const persistedTo =
+    target.kind === "domain" || target.kind === "parent"
+      ? target.field
+      : target.kind === "ledger"
+        ? "import_external_keys.external_id"
+        : null;
+
+  return {
+    columnId,
+    sheet: sheet.name,
+    key: col.key,
+    header: col.header,
+    required: col.required,
+    isEnum: col.type === "enum",
+    status,
+    target,
+    persistedTo,
+    sourceReaders,
+    pendingReason: target.kind === "not_persisted" ? target.reason : null,
+    preservedInRowJson: true,
+  };
+}
+
+/** Tek bir sözleşme kolonu için açık 4-durum çözünürlük kaydını döndürür. */
+export function columnResolutionFor(sheet: string, key: string): ColumnResolutionDetail | undefined {
+  return buildColumnResolution(sheet, key);
+}
+
+/** Sözleşmedeki tüm kolonların (200 kolon veya ilk 16 sekme = 187 kolon) çözünürlük listesi. */
+export function listColumnResolutions(
+  options: { include17thSheet?: boolean } = {},
+): ColumnResolutionDetail[] {
+  const include17th = options.include17thSheet ?? true;
+  const sheets = include17th ? DATA_SHEETS : DATA_SHEETS.slice(0, 16);
+  const out: ColumnResolutionDetail[] = [];
+  for (const sheet of sheets) {
+    for (const col of sheet.columns) {
+      const detail = buildColumnResolution(sheet.name, col.key);
+      if (!detail) {
+        throw new Error(`Kolon çözünürlüğü hesaplanamadı: ${sheet.name}.${col.key}`);
+      }
+      out.push(detail);
+    }
+  }
+  return out;
+}
+
+/** 200 kolonluk (veya 187 kolonluk klasik 16 sekme) çözünürlük dağılımını özetler. */
+export function summarizeColumnResolutions(
+  options: { include17thSheet?: boolean } = {},
+): ColumnResolutionSummary {
+  const include17th = options.include17thSheet ?? true;
+  const sheets = include17th ? DATA_SHEETS : DATA_SHEETS.slice(0, 16);
+  const byStatus: Record<ColumnResolutionStatus, number> = {
+    mapped_direct: 0,
+    read_from_source: 0,
+    supported_optional: 0,
+    pending_resolution: 0,
+  };
+  const byTargetKind: Record<ColumnTarget["kind"], number> = {
+    domain: 0,
+    parent: 0,
+    ledger: 0,
+    not_persisted: 0,
+  };
+  const pendingResolutionColumns: ColumnResolutionSummary["pendingResolutionColumns"] = [];
+  const readFromSourceColumns: ColumnResolutionSummary["readFromSourceColumns"] = [];
+  const perSheet: ColumnResolutionSummary["perSheet"] = [];
+
+  let totalColumns = 0;
+  let requiredColumns = 0;
+  let enumColumns = 0;
+
+  for (const sheet of sheets) {
+    const sheetByStatus: Record<ColumnResolutionStatus, number> = {
+      mapped_direct: 0,
+      read_from_source: 0,
+      supported_optional: 0,
+      pending_resolution: 0,
+    };
+    let sheetRequired = 0;
+    let sheetEnum = 0;
+
+    for (const col of sheet.columns) {
+      const d = buildColumnResolution(sheet.name, col.key);
+      if (!d) {
+        throw new Error(`Kolon çözünürlüğü eksik: ${sheet.name}.${col.key}`);
+      }
+      totalColumns += 1;
+      if (d.required) {
+        requiredColumns += 1;
+        sheetRequired += 1;
+      }
+      if (d.isEnum) {
+        enumColumns += 1;
+        sheetEnum += 1;
+      }
+      byStatus[d.status] += 1;
+      sheetByStatus[d.status] += 1;
+      byTargetKind[d.target.kind] += 1;
+
+      if (d.status === "pending_resolution" && d.pendingReason !== null) {
+        pendingResolutionColumns.push({
+          columnId: d.columnId,
+          sheet: d.sheet,
+          key: d.key,
+          header: d.header,
+          required: d.required,
+          reason: d.pendingReason,
+        });
+      }
+      if (d.status === "read_from_source") {
+        readFromSourceColumns.push({
+          columnId: d.columnId,
+          sheet: d.sheet,
+          key: d.key,
+          persistedTo: d.persistedTo,
+          readers: d.sourceReaders,
+        });
+      }
+    }
+
+    perSheet.push({
+      sheet: sheet.name,
+      domainTable: sheet.domainTable,
+      totalColumns: sheet.columns.length,
+      requiredColumns: sheetRequired,
+      enumColumns: sheetEnum,
+      byStatus: sheetByStatus,
+    });
+  }
+
+  return {
+    sheetCount: sheets.length,
+    totalColumns,
+    requiredColumns,
+    enumColumns,
+    byStatus,
+    byTargetKind,
+    pendingResolutionColumns,
+    readFromSourceColumns,
+    perSheet,
+  };
+}

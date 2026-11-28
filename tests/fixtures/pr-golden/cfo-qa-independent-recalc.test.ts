@@ -1493,13 +1493,19 @@ describe("F1.2-QA · Ham .xlsx Hücrelerinden Bağımsız BigInt Kuruş Yeniden 
       misreadIsoUnder1900Epoch: independentIso1900,
     });
 
-    // 3. F2.1 Devir Kanıtı: Mevcut V2 parser date1904=true kitabındaki sayısal seri hücresini (44894)
-    //    henüz 1900 epoch'uyla '2022-11-29' (-1.462 gün) olarak okur; F2.1'de wb.properties.date1904 kalkanı eklenecektir.
+    // 3. F2.1 DATE1904-GUARD Kalkanı: V2 parser wb.properties.date1904 === true olduğunda sayısal seri
+    //    hücresine (44894) +1462 gün ofseti uygulayarak '2026-11-30' okur; 1900 epoch'unda ise aynı seri '2022-11-29' olur.
     const { parseWorkbook } = await import("@/lib/importers/v2/parser");
+    const { excelSerialToISO } = await import("@/lib/importers/v2/values");
+    expect(excelSerialToISO(44894, false)).toBe(GOLDEN_PR_ORACLE.date1904Workbook.misreadIsoUnder1900Epoch);
+    expect(excelSerialToISO(44894, true)).toBe(GOLDEN_PR_ORACLE.date1904Workbook.expectedIsoWhen1904Aware);
+
     const parsedMac = parseWorkbook(reloadedMac);
     const macRows = parsedMac.sheets.find((s) => s.sheet === "01_ODEMELER")!.rows;
     const serialRow = macRows.find((r) => r.externalId === "MAC1904-SERIAL-44894")!;
-    expect(serialRow.values.ilk_vade_tarihi).toBe("2022-11-29");
+    const dateObjRow = macRows.find((r) => r.externalId === "MAC1904-DATE-OBJ")!;
+    expect(serialRow.values.ilk_vade_tarihi).toBe(GOLDEN_PR_ORACLE.date1904Workbook.expectedIsoWhen1904Aware);
+    expect(dateObjRow.values.ilk_vade_tarihi).toBe(GOLDEN_PR_ORACLE.date1904Workbook.targetIsoDate);
   });
 });
 

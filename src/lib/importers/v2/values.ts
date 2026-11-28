@@ -282,10 +282,39 @@ export function parseInteger(raw: unknown): ParsedValue<number> {
 
 /* ── Tarih ───────────────────────────────────────────────────────────────────────────── */
 
-/** Excel seri numarası → ISO tarih. Epoch 1899-12-30 (1900 artık yıl hatası dahil). */
-export function excelSerialToISO(serial: number): string | null {
-  if (!Number.isFinite(serial) || serial < 1 || serial > 2958465) return null;
-  const wholeDays = Math.floor(serial); const fracSec = Math.round((serial - wholeDays) * 86400); const ms = Date.UTC(1899, 11, 30) + (wholeDays + Math.floor(fracSec / 86400)) * 86400000;
+/**
+ * Windows 1900 sistemi (`1899-12-30 UTC`) ile Mac 1904 sistemi (`1904-01-01 UTC`) arasındaki
+ * tam gün farkı (`4 yıl + 1 gün = 1462 gün`).
+ */
+export const EXCEL_DATE1904_OFFSET_DAYS = 1462;
+
+export interface DateParseOptions {
+  /** Çalışma kitabının `wb.properties.date1904 === true` bayrağı (sayısal seri tarihleri +1462 gün kaydırır). */
+  date1904?: boolean;
+}
+
+function resolveDate1904Flag(options?: DateParseOptions | boolean): boolean {
+  if (typeof options === "boolean") return options;
+  return options?.date1904 === true;
+}
+
+/**
+ * Excel seri numarası → ISO tarih (`YYYY-MM-DD`).
+ *
+ * - `date1904 = false` (varsayılan, Windows 1900 sistemi): Epoch `1899-12-30 UTC` (1900 artık yıl hatası dahil),
+ *   geçerli seri aralığı `1..2958465` (`1900-01-01`..`9999-12-31`).
+ * - `date1904 = true` (Mac Excel 1904 sistemi): Epoch `1904-01-01 UTC` (`+1462` gün ofseti),
+ *   geçerli seri aralığı `0..2957003` (`1904-01-01`..`9999-12-31`).
+ */
+export function excelSerialToISO(serial: number, date1904 = false): string | null {
+  if (!Number.isFinite(serial)) return null;
+  const minSerial = date1904 ? 0 : 1;
+  const maxSerial = date1904 ? 2958465 - EXCEL_DATE1904_OFFSET_DAYS : 2958465;
+  if (serial < minSerial || serial > maxSerial) return null;
+  const baseWholeDays = Math.floor(serial);
+  const wholeDays = baseWholeDays + (date1904 ? EXCEL_DATE1904_OFFSET_DAYS : 0);
+  const fracSec = Math.round((serial - baseWholeDays) * 86400);
+  const ms = Date.UTC(1899, 11, 30) + (wholeDays + Math.floor(fracSec / 86400)) * 86400000;
   const d = new Date(ms);
   return d.toISOString().slice(0, 10);
 }
@@ -303,7 +332,7 @@ function isoFrom(y: number, m: number, d: number): string | null {
  * Belirsiz biçimler TAHMİN EDİLMEZ. `01/02/03` üç farklı gün olabilir; bu modül onu reddeder.
  * `31/07/2026` gibi gün > 12 olan ayırıcılı biçimler tek okumaya sahip olduğu için kabul edilir.
  */
-export function parseDate(raw: unknown): ParsedValue<string> {
+export function parseDate(raw: unknown, options?: DateParseOptions | boolean): ParsedValue<string> {
   const err = formulaErrorToken(raw);
   if (err) return formulaErrorValue(err, raw);
   const v = unwrapCell(raw);
@@ -311,12 +340,13 @@ export function parseDate(raw: unknown): ParsedValue<string> {
 
   if (v instanceof Date) {
     if (Number.isNaN(v.getTime())) return invalid("geçersiz tarih", raw);
-    // ExcelJS tarihi UTC olarak verir; gün kaymasın diye UTC bileşenleri kullanılır.
+    // ExcelJS tarihi UTC olarak verir (ve date1904 bayrağını Date nesnesine zaten uygular).
     return ok(v.toISOString().slice(0, 10), raw);
   }
 
+  const use1904 = resolveDate1904Flag(options);
   if (typeof v === "number") {
-    const iso = excelSerialToISO(v);
+    const iso = excelSerialToISO(v, use1904);
     return iso ? ok(iso, raw) : invalid(`Excel tarih serisi aralık dışı: ${v}`, raw);
   }
 
@@ -358,15 +388,19 @@ export function parseDate(raw: unknown): ParsedValue<string> {
 }
 
 /** Dönem hücresi → YYYY-MM. */
-export function parseMonth(raw: unknown): ParsedValue<string> {
+export function parseMonth(raw: unknown, options?: DateParseOptions | boolean): ParsedValue<string> {
   const err = formulaErrorToken(raw);
   if (err) return formulaErrorValue(err, raw);
   const v = unwrapCell(raw);
   if (isBlank(v)) return blank(raw);
 
-  if (v instanceof Date) return ok(v.toISOString().slice(0, 7), raw);
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return invalid("geçersiz tarih", raw);
+    return ok(v.toISOString().slice(0, 7), raw);
+  }
+  const use1904 = resolveDate1904Flag(options);
   if (typeof v === "number") {
-    const iso = excelSerialToISO(v);
+    const iso = excelSerialToISO(v, use1904);
     return iso ? ok(iso.slice(0, 7), raw) : invalid(`Excel tarih serisi aralık dışı: ${v}`, raw);
   }
 
@@ -378,7 +412,7 @@ export function parseMonth(raw: unknown): ParsedValue<string> {
     return ok(`${m[1]}-${String(mm).padStart(2, "0")}`, raw);
   }
   const dmyFirst = /^0?1[./-](\d{1,2})[./-](\d{4})$/.exec(s); if (dmyFirst && +dmyFirst[1] >= 1 && +dmyFirst[1] <= 12) return ok(`${dmyFirst[2]}-${String(+dmyFirst[1]).padStart(2, "0")}`, raw);
-  const full = parseDate(raw);
+  const full = parseDate(raw, use1904);
   if (full.status === "ok" && full.value) return ok(full.value.slice(0, 7), raw);
   return invalid(`dönem okunamadı: '${s}'. Lütfen YYYY-AA yazın (örn. 2026-05).`, raw);
 }
@@ -388,9 +422,12 @@ export function parseMonth(raw: unknown): ParsedValue<string> {
 export function parseEnum(raw: unknown, allowed: readonly string[]): ParsedValue<string> {
   const t = parseText(raw);
   if (t.status !== "ok" || t.value === null) return t;
-  const needle = t.value.toLocaleLowerCase("tr-TR");
+  const needleTr = t.value.toLocaleLowerCase("tr-TR");
+  const needleAscii = t.value.toLowerCase();
   for (const a of allowed) {
-    if (a.toLocaleLowerCase("tr-TR") === needle) return ok(a, raw);
+    if (a.toLocaleLowerCase("tr-TR") === needleTr || a.toLowerCase() === needleAscii) {
+      return ok(a, raw);
+    }
   }
   return invalid(`geçersiz değer '${t.value}'. İzin verilenler: ${allowed.join(", ")}`, raw);
 }
@@ -409,9 +446,10 @@ export function parseBoolean(raw: unknown): ParsedValue<boolean> {
     if (v === 0) return ok(false, raw);
     return invalid(`mantıksal değer beklendi, ${v} bulundu`, raw);
   }
-  const s = String(v).trim().toLocaleLowerCase("tr-TR");
-  if (TRUE_TOKENS.includes(s)) return ok(true, raw);
-  if (FALSE_TOKENS.includes(s)) return ok(false, raw);
+  const sTr = String(v).trim().toLocaleLowerCase("tr-TR");
+  const sAscii = String(v).trim().toLowerCase();
+  if (TRUE_TOKENS.includes(sTr) || TRUE_TOKENS.includes(sAscii)) return ok(true, raw);
+  if (FALSE_TOKENS.includes(sTr) || FALSE_TOKENS.includes(sAscii)) return ok(false, raw);
   return invalid(`mantıksal değer okunamadı: '${v}'. EVET veya HAYIR yazın.`, raw);
 }
 

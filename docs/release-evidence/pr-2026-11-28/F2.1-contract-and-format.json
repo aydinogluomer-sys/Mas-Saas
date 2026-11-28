@@ -1,0 +1,309 @@
+{
+  "schema_version": "mas-f2.1-contract-and-format-evidence-v1",
+  "metadata": {
+    "phase": "F2",
+    "feature": "F2.1",
+    "title": "Standart Import V2 Sözleşme, 4-Durum Kolon Çözünürlüğü, DATE1904-GUARD, Şablon Round-Trip ve Sicil Betiği Paritesi",
+    "executed_at": "2026-11-28T11:06:00+03:00",
+    "base_sha": "f667d2397490212e6813b209bd474f3954807e51",
+    "target_branch": "release/production-readiness-2026-11-28",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md",
+      "docs/release-evidence/pr-2026-11-28/F1.1-real-workbook-audit.md",
+      "docs/release-evidence/pr-2026-11-28/F1-phase-gate-cfo-qa-signoff.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/importers/v2/contract.ts",
+      "src/lib/importers/v2/domain-map.ts",
+      "src/lib/importers/v2/domain-map.test.ts",
+      "src/lib/importers/v2/values.ts",
+      "src/lib/importers/v2/values.test.ts",
+      "src/lib/importers/v2/parser.ts",
+      "src/lib/importers/v2/parser.test.ts",
+      "src/lib/importers/v2/template.ts",
+      "src/app/(dashboard)/data/imports/v2/template/route.ts",
+      "templates/MAS_Nakit_Radar_Standart_Import_v2.xlsx",
+      "src/lib/feature-registry.ts",
+      "tests/package-script-references.test.ts",
+      "tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.json",
+      "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_schema_detection_meta_and_template_roundtrip": {
+      "v2_schema_name": "MAS_NAKIT_RADAR_STANDARD_IMPORT",
+      "v2_schema_version": 2,
+      "v2_template_version": "2.0.0",
+      "v2_template_id": "mas-standard-import-v2",
+      "legacy_schema_version": "legacy/v1",
+      "legacy_separation_verified": {
+        "fixture": "buildGoldenLegacyWorkbookBuffer()",
+        "v2_schema_detected": false,
+        "legacy_sheets_classified": 8,
+        "detected_types": [
+          "payment_day_matrix",
+          "monthly_cashflow",
+          "checks",
+          "loan_calculation",
+          "capacity",
+          "cost_model_normal",
+          "cost_model_overtime",
+          "machine_roi"
+        ]
+      },
+      "spoofed_meta_rejections_verified": [
+        "missing _MAS_META sheet",
+        "empty _MAS_META sheet",
+        "mismatched schema_name",
+        "non-integer / wrong schema_version ('2abc', 99)",
+        "mismatched template_id ('sahte-template-id')",
+        "incompatible template_version ('1.0.0')",
+        "Excel formula error inside _MAS_META ({ error: '#REF!' })"
+      ],
+      "template_roundtrip_and_byte_parity": {
+        "generator_function": "generateStandardTemplateV2 / buildTemplateBuffer",
+        "http_route": "/data/imports/v2/template",
+        "http_authz_verified": {
+          "unauthenticated": 401,
+          "viewer": 403,
+          "finance_operator": 200
+        },
+        "committed_template_path": "templates/MAS_Nakit_Radar_Standart_Import_v2.xlsx",
+        "previous_stale_bytes": 96816,
+        "previous_stale_sha256": "14a1cf82cdb50c463e4a8db0173bdc5cd0a1a5ada2989d8ed778d91a4ba37861",
+        "canonical_bytes": 96714,
+        "canonical_sha256": "d835eaf6779fbe34311d6ab7d00cd95d86d38e2bcde3612a51d57c54fe3f17f3",
+        "zip_entries": 88,
+        "worksheets_total": 20,
+        "data_sheets": 17,
+        "roundtrip_schema_issues": 0,
+        "roundtrip_missing_columns": 0,
+        "roundtrip_unknown_headers": 0,
+        "disk_route_generator_byte_identical": true
+      },
+      "golden_workbook_modes_verified": {
+        "17_sheets_200_cols": {
+          "sheets_present": 17,
+          "columns": 200,
+          "rows_read": 55,
+          "ready": 52,
+          "needs_review": 3,
+          "rejected": 0,
+          "blocked_by_parent": 0
+        },
+        "16_sheets_187_cols": {
+          "sheets_present": 16,
+          "columns": 187,
+          "rows_read": 53,
+          "ready": 50,
+          "needs_review": 3,
+          "rejected": 0,
+          "blocked_by_parent": 0
+        }
+      }
+    },
+    "2_column_resolution_4_state_matrix": {
+      "full_200_columns": {
+        "sheet_count": 17,
+        "total_columns": 200,
+        "required_columns": 57,
+        "enum_columns": 37,
+        "by_status": {
+          "mapped_direct": 56,
+          "read_from_source": 2,
+          "supported_optional": 131,
+          "pending_resolution": 11
+        },
+        "by_target_kind": {
+          "domain": 166,
+          "parent": 7,
+          "ledger": 16,
+          "not_persisted": 11
+        }
+      },
+      "classic_187_columns": {
+        "sheet_count": 16,
+        "total_columns": 187,
+        "required_columns": 53,
+        "enum_columns": 34,
+        "by_status": {
+          "mapped_direct": 52,
+          "read_from_source": 2,
+          "supported_optional": 122,
+          "pending_resolution": 11
+        }
+      },
+      "sheet_17_delta": {
+        "sheet": "17_KREDI_LIMITLERI",
+        "domain_table": "credit_facilities",
+        "total_columns": 13,
+        "by_status": {
+          "mapped_direct": 4,
+          "read_from_source": 0,
+          "supported_optional": 9,
+          "pending_resolution": 0
+        }
+      },
+      "read_from_source_columns": [
+        {
+          "column_id": "14_KAPASITE.satis_fiyati",
+          "persisted_to": "production_parts.unit_sale_price",
+          "readers": [
+            "src/lib/production/source-revenue.ts#readSourceRevenue",
+            "src/lib/production/engine.ts#calculatePartProfitability",
+            "src/lib/production/actual-cost-bridge.ts"
+          ]
+        },
+        {
+          "column_id": "14_KAPASITE.para_birimi",
+          "persisted_to": "production_parts.currency",
+          "readers": [
+            "src/lib/production/source-revenue.ts#readSourceRevenue"
+          ]
+        }
+      ],
+      "pending_resolution_columns": [
+        { "column_id": "01_ODEMELER.baslangic_tarihi", "required": false, "reason": "payments tablosunda başlangıç tarihi kolonu yok." },
+        { "column_id": "01_ODEMELER.bitis_tarihi", "required": false, "reason": "payments tablosunda bitiş tarihi kolonu yok." },
+        { "column_id": "04_KREDI_TAKSITLERI.notlar", "required": false, "reason": "loan_installments tablosunda serbest not kolonu yok. Not, kaynak satırda (import_rows.row_json) korunur." },
+        { "column_id": "05_NAKIT_AKISI.kategori", "required": false, "reason": "cashflow_lines satır kategorisi saklamıyor; ayrım line_type ile yapılıyor." },
+        { "column_id": "05_NAKIT_AKISI.gerceklesen_planlanan", "required": false, "reason": "Gerçekleşen/planlanan ayrımı cashflow_months.confidence alanında, satır düzeyinde değil." },
+        { "column_id": "09_SIPARISLER.siparis_tipi", "required": true, "reason": "orders tablosunda sipariş tipi kolonu yok." },
+        { "column_id": "10_URUNLER.kategori", "required": false, "reason": "products tablosunda kategori kolonu yok." },
+        { "column_id": "11_PROJELER.durum", "required": false, "reason": "projects tablosunda durum kolonu yok; yalnız is_active var." },
+        { "column_id": "12_BUTCE.karsi_taraf", "required": false, "reason": "budget_lines taraf kolonu taşımıyor; bütçe kalemi kategori ve kırılım üzerinden tutulur." },
+        { "column_id": "13_FX_POZISYONU.try_karsiligi", "required": false, "reason": "fx_positions TRY karşılığını saklamaz; tutar × kur olarak hesaplanır." },
+        { "column_id": "13_FX_POZISYONU.notlar", "required": false, "reason": "fx_positions tablosunda serbest not kolonu yok. Not, kaynak satırda (import_rows.row_json) korunur." }
+      ]
+    },
+    "3_date1904_guard_and_cell_format_hardening": {
+      "defect_closed": "DEFECT-F12QA-02 / DATE1904-GUARD",
+      "epoch_offset_days": 1462,
+      "serial_44894_under_1900_epoch": "2022-11-29",
+      "serial_44894_under_1904_epoch": "2026-11-30",
+      "month_serial_44894_under_1904_epoch": "2026-11",
+      "ooxml_date_object_not_double_shifted": true,
+      "additional_defect_discovered_and_fixed": {
+        "summary": "Türkçe toLocaleLowerCase('tr-TR') ASCII 'I' harfini noktasız 'ı' harfine çevirdiği için BÜYÜK HARFLİ kanonik anahtar/alias başlıkları ('EXTERNAL_ID', 'PARA_BIRIMI') ve İngilizce enum/boolean hücreleri ('ACTIVE', 'INFLOW', 'IRREGULAR', 'PAID', 'AKTIF') eşleşmiyordu.",
+        "files_fixed": [
+          "src/lib/importers/v2/contract.ts#normalizeHeader",
+          "src/lib/importers/v2/values.ts#parseEnum",
+          "src/lib/importers/v2/values.ts#parseBoolean"
+        ]
+      },
+      "edge_cases_verified": [
+        "shuffled header column order",
+        "Turkish & ASCII uppercase header aliases",
+        "missing_required_field (rejected)",
+        "TR/EN decimal, thousands, currency symbols & accounting parentheses",
+        "cached formula result vs uncached formula -> NULL (BLANK != ZERO)",
+        "formula error tokens (#REF!, #DIV/0!, #N/A, #BAŞV!, #SAYI/0!) -> formula_error (rejected, never 0)",
+        "merged data cells & merged header cells -> merged_cell + __merged__ provenance",
+        "corrupt ZIP / zero_bytes / invalid_magic / truncated_zip -> CORRUPT_XLSX"
+      ]
+    },
+    "4_feature_registry_and_reverse_script_parity": {
+      "defect_closed": "FND-01",
+      "registry_row_id": "18",
+      "removed_nonexistent_script": "import:v2:verify",
+      "wired_v2_gate_scripts": [
+        "import:template:v2",
+        "import:enum-parity:v2",
+        "import:e2e:v2",
+        "import:currency-safety:v2",
+        "import:concurrency:v2"
+      ],
+      "reverse_gate_test": "tests/package-script-references.test.ts (30 FEATURE_REGISTRY rows -> package.json scripts, 0 broken refs)"
+    },
+    "5_disposable_db_enum_parity": {
+      "disposable_db_name": "mas_radar_f21_enum_verify",
+      "live_db_name_untouched": "mas_radar_dev",
+      "migrations_applied": 125,
+      "enum_columns_total": 37,
+      "enum_columns_verified_against_pg_check": 17,
+      "enum_columns_non_persisted": 3,
+      "enum_columns_without_simple_check": 17,
+      "mismatches": 0,
+      "dropped_with_force": true,
+      "post_drop_pg_database_count": 0
+    }
+  },
+  "checks": [
+    {
+      "command": "vitest run src/lib/importers/v2/domain-map.test.ts src/lib/importers/v2/values.test.ts src/lib/importers/v2/parser.test.ts tests/package-script-references.test.ts tests/fixtures/pr-golden/cfo-qa-independent-recalc.test.ts",
+      "exit": 0,
+      "test_files": 5,
+      "tests_passed": 202
+    },
+    {
+      "command": "node --import tsx scripts/import/generate-standard-template-v2.ts",
+      "exit": 0,
+      "bytes": 96714,
+      "sha256": "d835eaf6779fbe34311d6ab7d00cd95d86d38e2bcde3612a51d57c54fe3f17f3"
+    },
+    {
+      "command": "node --import tsx scripts/import/v2-enum-parity.ts (on disposable mas_radar_f21_enum_verify + DROP DATABASE WITH FORCE)",
+      "exit": 0,
+      "checked_enums": 17,
+      "mismatches": 0,
+      "post_drop_db_count": 0
+    },
+    {
+      "command": "tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "eslint (12 changed/verified files)",
+      "exit": 0,
+      "errors": 0,
+      "warnings": 0
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "assertions": 13,
+      "leaks": 0
+    }
+  ],
+  "residuals": [
+    {
+      "id": "FND-05-DOMAIN-GAPS",
+      "target_cards": ["F2.5", "F2.6", "F2.7", "F5.2"],
+      "detail": "domain-map.ts içindeki 11 pending_resolution (not_persisted) kolonu (özellikle 09_SIPARISLER.siparis_tipi) ve 10_URUNLER/16_MAKINE_ROI domain tüketim bağlantıları F2.5–F2.7 kartlarında ele alınacaktır."
+    },
+    {
+      "id": "FND-03-DOC-DRIFT",
+      "target_cards": ["F2.8", "F9.4"],
+      "detail": "docs/standard-import-v2.md içindeki 16 sekme / 187 kolon ifadeleri 17 sekme / 200 kolon gerçekliği ve ekran kanıtıyla F2 faz kapısı / F9.4 kapsamında güncellenecektir."
+    },
+    {
+      "id": "FND-09-GENERIC-TEST-GATES",
+      "target_cards": ["F8.4"],
+      "detail": "FEATURE_REGISTRY içinde yalnız genel ['test'] kapısına bağlı 11 özellik satırı F8.4 teknik borç kapatma kartında özellik-bazlı kapılara bağlanacaktır."
+    }
+  ]
+}
