@@ -1,10 +1,6 @@
-// Standart Import V2 — asenkron ÖNİZLEME kuyruğu (Wave 0 / R8). Veritabanı YOK: kuyruk motoru,
-// önizleme ve katman geçişi mock'lanır; sahneleme dosyaları işletim sisteminin geçici
-// klasöründe, test başına ayrı bir dizinde yazılır (gerçek data/uploads/staging'e hiç dokunulmaz).
-//
-// İncelenmemiş katmanın (46541d8) koşucusu bu testlerin her birinde kırmızıdır: iş confirmImport
-// ile finansal kayıt yazıyordu, rolü yükten okuyup yoksa 'admin' sayıyordu, aktör yoksa sıfır
-// UUID uyduruyordu, dosya yolunu yükten alıp okuyor/siliyordu ve işin türüne/durumuna bakmıyordu.
+// Standart Import V2 — asenkron ÖNİZLEME kuyruğu (Wave 0 / R8 & F2.2). Veritabanı YOK: kuyruk
+// motoru, önizleme, denetim ve katman geçişi mock'lanır; sahneleme dosyaları işletim sisteminin
+// geçici klasöründe, test başına ayrı bir dizinde yazılır (gerçek data/uploads/staging'e dokunulmaz).
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
@@ -18,18 +14,25 @@ const mocks = vi.hoisted(() => ({
   enqueueJob: vi.fn(),
   completeJob: vi.fn(),
   failJob: vi.fn(),
+  cancelJob: vi.fn(),
   reportProgress: vi.fn(),
   previewImport: vi.fn(),
   confirmImport: vi.fn(),
   runAsUser: vi.fn(),
+  audit: vi.fn(),
 }));
 
 vi.mock("@/lib/jobs/queue", () => ({
   enqueueJob: mocks.enqueueJob,
   completeJob: mocks.completeJob,
   failJob: mocks.failJob,
+  cancelJob: mocks.cancelJob,
   reportProgress: mocks.reportProgress,
   claimNextJob: vi.fn(),
+}));
+
+vi.mock("@/lib/audit", () => ({
+  audit: mocks.audit,
 }));
 
 vi.mock("@/lib/db", () => ({ runAsUser: mocks.runAsUser }));
@@ -42,8 +45,19 @@ vi.mock("./service", async (importOriginal) => ({
 }));
 
 import {
-  ASYNC_PREVIEW_JOB_TYPE, STORED_LIST_LIMIT, compactPreviewReport, enqueueAsyncWorkbookPreview,
-  getAsyncPreviewJobStatus, processAsyncWorkbookPreviewJob, sweepStaleStagedFiles,
+  ASYNC_PREVIEW_JOB_TYPE,
+  IMPORT_QUEUE_WARN_SECONDS,
+  IMPORT_STALE_RUNNING_SECONDS,
+  STORED_LIST_LIMIT,
+  cancelAsyncWorkbookPreviewJob,
+  compactPreviewReport,
+  deriveAsyncWorkerHealth,
+  enqueueAsyncWorkbookPreview,
+  getAsyncPreviewJobStatus,
+  parseStructuredAsyncError,
+  processAsyncWorkbookPreviewJob,
+  reapStuckImportPreviewJobs,
+  sweepStaleStagedFiles,
 } from "./async-runner";
 
 const USER = "11111111-1111-4111-8111-111111111111";
@@ -58,12 +72,11 @@ const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 let dir: string;
 
 beforeEach(async () => {
-  // reset, not clear: a test that makes completeJob/previewImport reject must not leak that
-  // behaviour into the next one.
   vi.resetAllMocks();
   dir = await mkdtemp(path.join(os.tmpdir(), "mas-v2-staging-"));
   mocks.runAsUser.mockImplementation((_u: unknown, fn: () => Promise<unknown>) => fn());
   mocks.failJob.mockResolvedValue({ status: "dead_letter", retryInSeconds: null });
+  mocks.audit.mockResolvedValue("audit-1");
 });
 
 afterEach(async () => {
@@ -72,8 +85,8 @@ afterEach(async () => {
 
 const pool = { query: vi.fn(), connect: vi.fn() } as never;
 
-describe("kuyruğa alma — dosya güvenliği, sahneleme, yük", () => {
-  it("geçersiz uzantıyı, boş dosyayı ve ZIP olmayan baytları diske yazmadan ve kuyruğa almadan reddeder", async () => {
+describe("kuyruğa alma — dosya güvenliği, sahneleme, idempotensi", () => {
+  it("geçersiz uzantıyı, boş dosyayı, 50 MB üstünü ve ZIP olmayan baytları diske yazmadan ve kuyruğa almadan reddeder", async () => {
     const cases: Array<[Buffer, string, string]> = [
       [ZIP, "test.pdf", "BAD_EXTENSION"],
       [Buffer.alloc(0), "test.xlsx", "EMPTY_FILE"],
@@ -85,6 +98,13 @@ describe("kuyruğa alma — dosya güvenliği, sahneleme, yük", () => {
       expect(res.ok, name).toBe(false);
       if (!res.ok) expect(res.rejection.code, name).toBe(code);
     }
+    // 50 MB + 1 bayt sınır testi
+    const over50Mb = Buffer.alloc(50 * 1024 * 1024 + 1, 0);
+    over50Mb.writeUInt32LE(0x04034b50, 0);
+    const overRes = await enqueueAsyncWorkbookPreview(pool, over50Mb, "dev.xlsx", USER, { stagingDir: dir });
+    expect(overRes.ok).toBe(false);
+    if (!overRes.ok) expect(overRes.rejection.code).toBe("TOO_LARGE");
+
     expect(mocks.enqueueJob).not.toHaveBeenCalled();
     expect(await readdir(dir)).toEqual([]);
   });
@@ -104,7 +124,6 @@ describe("kuyruğa alma — dosya güvenliği, sahneleme, yük", () => {
     expect(Object.keys(input.payload).sort()).toEqual(["fileSha256", "filename", "stagedFile"]);
     expect(input.payload.fileSha256).toBe(sha(ZIP));
     expect(input.payload.stagedFile).toMatch(/^[0-9a-f-]{36}$/);
-    // Tekilleştirme kullanıcı başına: aynı dosyayı iki kişi yüklerse ikisinin de kendi işi olur.
     expect(input.dedupeKey).toBe(`v2_preview_${USER}_${sha(ZIP)}`);
     expect(input.maxAttempts).toBe(3);
 
@@ -117,11 +136,54 @@ describe("kuyruğa alma — dosya güvenliği, sahneleme, yük", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  it("aynı kullanıcının aynı dosyası için canlı iş varsa o döner ve yeni kopya silinir", async () => {
+  it("aynı kullanıcının aynı dosyası için canlı iş varsa (yarış durumunda da) o döner ve yeni kopya silinir", async () => {
     mocks.enqueueJob.mockResolvedValue({ job: { id: JOB, status: "running" }, created: false });
     const res = await enqueueAsyncWorkbookPreview(pool, ZIP, "a.xlsx", USER, { stagingDir: dir });
     expect(res.ok && res.result.created).toBe(false);
     expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("idempotensi (F2.2): aynı kullanıcı + aynı SHA için yakın zamanlı 'succeeded' (veya 'queued'/'running') iş varsa diske yazmadan aynı jobId döner", async () => {
+    for (const status of ["queued", "running", "succeeded"] as const) {
+      const p = {
+        query: vi.fn(async () => ({ rowCount: 1, rows: [{ id: JOB, status }] })),
+        connect: vi.fn(),
+      } as never;
+
+      const res = await enqueueAsyncWorkbookPreview(p, ZIP, "tekrar.xlsx", USER, { stagingDir: dir });
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      expect(res.result).toEqual({
+        jobId: JOB,
+        status,
+        sha256: sha(ZIP),
+        filename: "tekrar.xlsx",
+        created: false,
+      });
+      expect(mocks.enqueueJob).not.toHaveBeenCalled();
+      expect(await readdir(dir)).toEqual([]);
+    }
+  });
+
+  it("forceFresh=true verildiğinde yakın zamanlı 'succeeded' önbelleği atlanır ve yeni önizleme işi açılır", async () => {
+    const querySpy = vi.fn(async () => ({ rowCount: 1, rows: [{ id: JOB, status: "succeeded" }] }));
+    const p = {
+      query: querySpy,
+      connect: vi.fn(),
+    } as never;
+    const NEW_JOB = "77777777-7777-4777-8777-777777777777";
+    mocks.enqueueJob.mockResolvedValue({ job: { id: NEW_JOB, status: "queued" }, created: true });
+
+    const res = await enqueueAsyncWorkbookPreview(p, ZIP, "taze.xlsx", USER, {
+      stagingDir: dir,
+      forceFresh: true,
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.result.jobId).toBe(NEW_JOB);
+    expect(res.result.created).toBe(true);
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(mocks.enqueueJob).toHaveBeenCalledOnce();
   });
 });
 
@@ -179,10 +241,8 @@ describe("işleme — YALNIZ önizleme, kimlik işi kuyruğa alandan", () => {
 
     expect(r.outcome).toBe("succeeded");
     expect(r.counters?.create).toBe(3);
-    // İş seçimi tür + durum ile kısıtlı.
     expect(jobQuery.mock.calls[0][0]).toMatch(/job_type = \$2 and status = 'running'/);
     expect(jobQuery.mock.calls[0][1]).toEqual([JOB, ASYNC_PREVIEW_JOB_TYPE]);
-    // Katman: yükten değil, users satırından.
     expect(mocks.runAsUser).toHaveBeenCalledWith({ id: USER, role: "finance_operator" }, expect.any(Function));
     const [cl, , filename, actor, opts] = mocks.previewImport.mock.calls[0];
     expect(cl).toBe(client);
@@ -190,7 +250,6 @@ describe("işleme — YALNIZ önizleme, kimlik işi kuyruğa alandan", () => {
     expect(actor).toBe(USER);
     expect(opts).toEqual({ role: "finance_operator" });
     expect(client.release).toHaveBeenCalledOnce();
-    // Rapor completeJob'a, işçinin (system) aktörüyle; liste kesilmiş, gerçek uzunluk korunmuş.
     const [, jobId, sysActor, stored] = mocks.completeJob.mock.calls[0];
     expect(jobId).toBe(JOB);
     expect(sysActor).toBe(SYSTEM);
@@ -272,13 +331,23 @@ describe("işleme — YALNIZ önizleme, kimlik işi kuyruğa alandan", () => {
     expect(mocks.previewImport).not.toHaveBeenCalled();
   });
 
-  it("dosya reddi (V2 değil) kalıcı hatadır: kod mesajda, dosya silinir", async () => {
-    mocks.previewImport.mockResolvedValue({ ok: false, rejection: { code: "NOT_V2_SCHEMA", message: "V2 değil", detail: "META yok" } });
+  it("dosya reddi (V2 değil veya 100.000 satır sınırı aşımı) kalıcı hatadır: kod mesajda, dosya silinir, sıfır domain yazımı", async () => {
+    mocks.previewImport.mockResolvedValue({
+      ok: false,
+      rejection: { code: "TOO_MANY_ROWS", message: "100.000 satır sınırı aşıldı", detail: "100001 satır" },
+    });
     const { deps, staged } = await setup({});
     const r = await processAsyncWorkbookPreviewJob(deps, JOB);
     expect(r.outcome).toBe("dead_letter");
-    expect(mocks.failJob).toHaveBeenCalledWith(expect.anything(), JOB, "NOT_V2_SCHEMA: V2 değil (META yok)", SYSTEM, true);
+    expect(mocks.failJob).toHaveBeenCalledWith(
+      expect.anything(),
+      JOB,
+      "TOO_MANY_ROWS: 100.000 satır sınırı aşıldı (100001 satır)",
+      SYSTEM,
+      true,
+    );
     expect(mocks.completeJob).not.toHaveBeenCalled();
+    expect(mocks.confirmImport).not.toHaveBeenCalled();
     expect(existsSync(staged)).toBe(false);
   });
 
@@ -302,6 +371,81 @@ describe("işleme — YALNIZ önizleme, kimlik işi kuyruğa alandan", () => {
     expect(mocks.failJob).toHaveBeenCalledWith(expect.anything(), JOB, "commit başarısız", SYSTEM, false);
     expect(mocks.confirmImport).not.toHaveBeenCalled();
     expect(existsSync(staged)).toBe(true);
+  });
+});
+
+describe("işçi çökme kurtarması ve kuyruk iptali (F2.2)", () => {
+  it("reapStuckImportPreviewJobs: deneme hakkı kalan işi 'queued' yapar ve dosyasını korur; hakkı biteni 'dead_letter' yapıp dosyasını siler", async () => {
+    const KEEP_TOKEN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const DROP_TOKEN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const keepFile = path.join(dir, `${KEEP_TOKEN}.xlsx`);
+    const dropFile = path.join(dir, `${DROP_TOKEN}.xlsx`);
+    await writeFile(keepFile, ZIP);
+    await writeFile(dropFile, ZIP);
+
+    const p = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("j.attempts >= j.max_attempts")) {
+          return {
+            rowCount: 1,
+            rows: [{ id: "dead-job-1", attempts: 3, max_attempts: 3, staged_token: DROP_TOKEN }],
+          };
+        }
+        if (sql.includes("j.attempts < j.max_attempts")) {
+          return {
+            rowCount: 1,
+            rows: [{ id: "requeue-job-1", attempts: 1, max_attempts: 3 }],
+          };
+        }
+        return { rowCount: 0, rows: [] };
+      }),
+    } as never;
+
+    const out = await reapStuckImportPreviewJobs(p, SYSTEM, { olderThanSeconds: 120, stagingDir: dir });
+
+    expect(out).toEqual({
+      requeuedJobIds: ["requeue-job-1"],
+      deadLetteredJobIds: ["dead-job-1"],
+    });
+    expect(existsSync(keepFile)).toBe(true);
+    expect(existsSync(dropFile)).toBe(false);
+    expect(mocks.audit).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancelAsyncWorkbookPreviewJob: yalnız 'queued' işi iptal edip sahnelenen dosyayı siler; 'running' işte 409/not_cancelable döner", async () => {
+    const staged = path.join(dir, `${TOKEN}.xlsx`);
+    await writeFile(staged, ZIP);
+    mocks.cancelJob.mockResolvedValue(true);
+
+    const queuedPool = {
+      query: vi.fn(async () => ({
+        rowCount: 1,
+        rows: [{ id: JOB, status: "queued", staged_token: TOKEN }],
+      })),
+    } as never;
+
+    const okRes = await cancelAsyncWorkbookPreviewJob(
+      queuedPool,
+      JOB,
+      { id: USER, canCancelAny: false },
+      { stagingDir: dir },
+    );
+    expect(okRes).toEqual({ ok: true, jobId: JOB, status: "cancelled" });
+    expect(existsSync(staged)).toBe(false);
+
+    const runningPool = {
+      query: vi.fn(async () => ({
+        rowCount: 1,
+        rows: [{ id: JOB, status: "running", staged_token: TOKEN }],
+      })),
+    } as never;
+    const conflictRes = await cancelAsyncWorkbookPreviewJob(
+      runningPool,
+      JOB,
+      { id: USER, canCancelAny: false },
+      { stagingDir: dir },
+    );
+    expect(conflictRes).toEqual({ ok: false, code: "not_cancelable", status: "running" });
   });
 });
 
@@ -335,8 +479,8 @@ describe("sahneleme süpürmesi", () => {
   it("eski ve sahipsiz dosyaları siler; canlı işe bağlı, genç ve tanınmayan dosyalara dokunmaz", async () => {
     const files: Array<[string, Date]> = [
       [`${LIVE}.xlsx`, OLD], [`${ORPHAN}.xlsx`, OLD], [`${YOUNG}.xlsx`, NOW],
-      [`${"a".repeat(64)}.xlsx`, OLD],   // katmanın <sha256>.xlsx adı: yeni kodda hiçbir işe bağlanamaz
-      ["notlar.txt", OLD],               // tanınmayan ad: dokunulmaz
+      [`${"a".repeat(64)}.xlsx`, OLD],
+      ["notlar.txt", OLD],
     ];
     for (const [name, mtime] of files) {
       await writeFile(path.join(dir, name), "x");
@@ -356,10 +500,11 @@ describe("sahneleme süpürmesi", () => {
   });
 });
 
-describe("durum ve rapor", () => {
-  const row = (status: string) => ({
+describe("durum, işçi sağlığı ve rapor", () => {
+  const row = (status: string, extra: Record<string, unknown> = {}) => ({
     id: JOB, job_type: "excel_import", status, progress_done: 2, progress_total: 3, last_error: null,
     created_at: "2026-10-28 10:00:00", finished_at: null, result: { counters: { create: 1 } },
+    ...extra,
   });
 
   it("yalnız excel_import ve yalnız sahibine (seeAll değilse) sorulur; sonuç coalesce(result, payload->'result') ile okunur", async () => {
@@ -372,13 +517,33 @@ describe("durum ve rapor", () => {
     expect(params).toEqual([JOB, "excel_import", USER, false]);
   });
 
-  it("rapor yalnız 'succeeded' iken döner (hem birincil result kolonu hem eski payload.result yedeği); ilerleme bilinmiyorsa null", async () => {
-    const running = await getAsyncPreviewJobStatus({ query: vi.fn(async () => ({ rowCount: 1, rows: [row("running")] })) } as never, JOB, { id: USER, seeAll: false });
+  it("rapor yalnız 'succeeded' iken döner; ilerleme bilinmiyorsa null; workerHealth gecikme ve bayat kilitleri ayırt eder", async () => {
+    const running = await getAsyncPreviewJobStatus(
+      { query: vi.fn(async () => ({ rowCount: 1, rows: [row("running", { stale_running_seconds: 10 })] })) } as never,
+      JOB,
+      { id: USER, seeAll: false },
+    );
     expect(running?.previewReport).toBeNull();
     expect(running?.progressPercent).toBe(66.7);
+    expect(running?.workerHealth).toBe("active");
+
+    const staleRunning = await getAsyncPreviewJobStatus(
+      { query: vi.fn(async () => ({ rowCount: 1, rows: [row("running", { stale_running_seconds: IMPORT_STALE_RUNNING_SECONDS + 5 })] })) } as never,
+      JOB,
+      { id: USER, seeAll: false },
+    );
+    expect(staleRunning?.workerHealth).toBe("stale_running");
+
+    const delayedQueued = await getAsyncPreviewJobStatus(
+      { query: vi.fn(async () => ({ rowCount: 1, rows: [row("queued", { queued_age_seconds: IMPORT_QUEUE_WARN_SECONDS + 3 })] })) } as never,
+      JOB,
+      { id: USER, seeAll: false },
+    );
+    expect(delayedQueued?.workerHealth).toBe("queue_delayed");
 
     const done = await getAsyncPreviewJobStatus({ query: vi.fn(async () => ({ rowCount: 1, rows: [row("succeeded")] })) } as never, JOB, { id: USER, seeAll: false });
     expect(done?.previewReport).toEqual({ counters: { create: 1 } });
+    expect(done?.workerHealth).toBe("terminal_ok");
 
     const legacyDone = await getAsyncPreviewJobStatus(
       {
@@ -409,5 +574,19 @@ describe("durum ve rapor", () => {
     expect(c.lists.formulaErrors).toHaveLength(2);
     expect(c.listTotals.formulaErrors).toBe(3);
     expect(c.listTotals.mergedCells).toBe(0);
+  });
+
+  it("parseStructuredAsyncError ve deriveAsyncWorkerHealth yapılandırılmış kodları ayrıştırır", () => {
+    expect(parseStructuredAsyncError("Kalıcı hata: NOT_V2_SCHEMA: Standart V2 şeması değil (_MAS_META eksik)")).toEqual({
+      code: "NOT_V2_SCHEMA",
+      message: "Standart V2 şeması değil",
+      detail: "_MAS_META eksik",
+    });
+    expect(parseStructuredAsyncError("Sahnelenen dosya bulunamadı.")).toEqual({
+      code: "ASYNC_PREVIEW_FAILED",
+      message: "Sahnelenen dosya bulunamadı.",
+    });
+    expect(deriveAsyncWorkerHealth({ status: "failed", queuedAgeSeconds: 40, staleRunningSeconds: null })).toBe("retry_scheduled");
+    expect(deriveAsyncWorkerHealth({ status: "dead_letter", queuedAgeSeconds: 5, staleRunningSeconds: null })).toBe("terminal_error");
   });
 });

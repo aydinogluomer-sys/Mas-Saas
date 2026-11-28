@@ -1,0 +1,177 @@
+{
+  "metadata": {
+    "feature": "F2.2",
+    "title": "MAS Nakit Radar — Standart Import V2 Tarayıcı Async Önizleme Kuyruğu, Durum Takibi, İşçi Kurtarma ve Parser SLO Kapısı",
+    "generated_at": "2026-11-28T11:18:00+03:00",
+    "base_sha": "f667d2397490212e6813b209bd474f3954807e51",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md#dec-f04-12",
+      "src/lib/importers/v2/service.ts",
+      "next.config.ts"
+    ],
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_target": "mas_radar_f22_async_verify",
+    "disposable_db_dropped_with_force": true,
+    "disposable_db_remaining_pg_database_rows": 0,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "status": "PASS"
+  },
+  "scope_deliverables": {
+    "browser_async_flow": {
+      "files": [
+        "src/components/imports/v2-import-flow.tsx",
+        "src/components/imports/v2-async-status.tsx",
+        "src/app/api/imports/v2/async/route.ts",
+        "tests/interaction/manifest.ts"
+      ],
+      "endpoints": {
+        "enqueue": "POST /api/imports/v2/async (202 Accepted, multipart/form-data, optional forceFresh=1)",
+        "poll": "GET /api/imports/v2/async?jobId=<uuid> (200 OK, queued/running/failed/succeeded/dead_letter/cancelled + workerHealth + StoredPreviewReport)",
+        "cancel": "DELETE /api/imports/v2/async?jobId=<uuid> (200 OK queued->cancelled + staged file cleanup; 409 Conflict if non-queued)"
+      },
+      "ui_guarantees": [
+        "Preserves synchronous ÖNİZLE (previewV2Action) and ONAYLA VE İÇE AKTAR (confirmV2Action) forms, labels, and data-testids without regression",
+        "Adds ARKA PLANDA ÇÖZÜMLE (ASYNC) action and >=5 MB large-workbook recommendation hint without colliding with Playwright getByRole('button', { name: 'ÖNİZLE' }) substring locators",
+        "Displays live queue wait warning (>=15s queue_delayed) and stale running worker recovery alert (>=120s stale_running) while preserving progressPercent NULL !== 0% semantics",
+        "Preserves selected File across delayed queue, worker crash/restart, transient poll failure, cancellation, and dead_letter states so operator can retry async (YENİDEN KUYRUĞA AL (ASYNC)) or switch directly to sync preview (SENKRON ÇÖZÜMLEMEYE GEÇ) without re-selecting the file",
+        "Loads completed StoredPreviewReport (including listTotals true counts above 50-item cap) into the canonical Preview panel and wires report.sha256 into confirmV2Action expectedSha256",
+        "Registers CoverageRule imports-v2/async-preview in tests/interaction/manifest.ts"
+      ]
+    },
+    "idempotency_and_worker_recovery": {
+      "files": [
+        "src/lib/importers/v2/async-runner.ts",
+        "scripts/ops/process-import-jobs.ts"
+      ],
+      "idempotency_contract": "Same actorId + same file SHA-256 reuses any live ('queued', 'running', 'failed') job OR any recent 'succeeded' job within 900s when no newer source_workbooks import committed after job start, returning created=false and the identical jobId without staging duplicate temp files. Post-commit uploads automatically invalidate cached preview counters and open a fresh job.",
+      "worker_crash_recovery_contract": "reapStuckImportPreviewJobs recovers stale 'running' excel_import jobs (>=120s without heartbeat): jobs with attempts < max_attempts return to 'queued' with audit action 'reap_stuck_import_preview' while retaining their staged .xlsx file for completion; exhausted jobs (attempts >= max_attempts) transition directly to 'dead_letter' with audit action 'dead_letter_stuck_import_preview' and immediate staged file deletion to prevent infinite crash loops."
+    },
+    "upload_limits_and_parser_slo_gate": {
+      "files": [
+        "scripts/import/bench-v2-parser.ts",
+        "src/lib/importers/v2/service.ts",
+        "next.config.ts"
+      ],
+      "configured_limits": {
+        "upload_max_bytes": 52428800,
+        "upload_max_megabytes": 50,
+        "upload_max_data_rows": 100000,
+        "next_server_actions_body_size_limit": "52mb"
+      },
+      "benchmark_measurements": {
+        "repeats": 5,
+        "warmup": 1,
+        "rows_10k": {
+          "rows": 10000,
+          "parsed_rows": 10001,
+          "ready": 10001,
+          "rejected": 0,
+          "p50_ms": 736,
+          "p95_ms": 898,
+          "min_ms": 687,
+          "max_ms": 898,
+          "us_per_row": 74,
+          "heap_delta_mb": 34.9,
+          "peak_rss_mb": 175.5
+        },
+        "rows_50k": {
+          "rows": 50000,
+          "parsed_rows": 50001,
+          "ready": 50001,
+          "rejected": 0,
+          "p50_ms": 3812,
+          "p95_ms": 4867,
+          "min_ms": 2740,
+          "max_ms": 4867,
+          "us_per_row": 76,
+          "heap_delta_mb": 131.7,
+          "peak_rss_mb": 326.4
+        },
+        "scale_ratio_50k_over_10k": 1.03,
+        "slo_budgets": {
+          "max_10k_p50_ms": 2500,
+          "max_10k_p95_ms": 4000,
+          "max_50k_p50_ms": 12000,
+          "max_50k_p95_ms": 18000,
+          "target_linear_scale_ratio": 1.5,
+          "max_scale_ratio": 2.5,
+          "max_50k_heap_delta_mb": 512
+        },
+        "slo_gate_pass_exit_code": 0,
+        "slo_gate_negative_breach_probe": {
+          "override_env": "MAS_BENCH_V2_MAX_50K_P95_MS=1",
+          "exit_code": 1,
+          "reported_violation": "50k p95=12534ms > bütçe=1ms"
+        }
+      }
+    }
+  },
+  "disposable_pg16_e2e_verification": {
+    "database": "mas_radar_f22_async_verify",
+    "migrations_applied": 125,
+    "total_assertions": 23,
+    "passed_assertions": 23,
+    "failed_assertions": 0,
+    "verified_invariants": [
+      "Idempotent enqueue replay across 'queued', 'running', and recent 'succeeded' returns identical jobId (created=false) with 0 duplicate staged files",
+      "Real wall-clock queue delay (>=15s) transitions workerHealth to 'queue_delayed' while respecting 0108 immutable envelope trigger",
+      "Stale 'running' job (180s without heartbeat) reports workerHealth='stale_running', is reaped by processPendingImportJobs with audit_logs action='reap_stuck_import_preview', completes on attempt 2, stores StoredPreviewReport, deletes staged .xlsx file, and writes 0 rows to source_workbooks, import_rows, and all 17 V2 domain tables",
+      "Corrupt ZIP, non-V2 schema, >50 MB (52,428,801 bytes), and >100,000 rows (100,001 data rows) leave 0 partial rows across source_workbooks, import_rows, and all 17 domain tables on both async and sync paths, and 0 leftover staged files",
+      "Exhausted stuck running job (attempts=3/3) transitions directly to 'dead_letter' with audit receipt and staged file removal",
+      "Completed async PreviewReport.sha256 hands off cleanly to confirmImport single-transaction commit (43 ready rows mapped), and subsequent upload of the same file invalidates cached succeeded preview to reflect updated DB state",
+      "cancelAsyncWorkbookPreviewJob transitions queued->cancelled and deletes staged .xlsx file",
+      "Disposable DB mas_radar_f22_async_verify dropped WITH (FORCE); pg_database remaining count verified as 0"
+    ]
+  },
+  "verification_runs": {
+    "vitest": {
+      "command": "node ./node_modules/vitest/vitest.mjs run src/lib/importers/v2/async-runner.test.ts src/app/api/imports/v2/async/route.test.ts tests/ops/telegram-and-background-worker.test.ts",
+      "test_files_passed": 3,
+      "tests_passed": 57,
+      "tests_failed": 0,
+      "exit_code": 0
+    },
+    "parser_benchmark_slo": {
+      "command": "node --expose-gc --import tsx scripts/import/bench-v2-parser.ts",
+      "exit_code": 0,
+      "negative_breach_exit_code": 1
+    },
+    "typecheck": {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 0
+    },
+    "eslint": {
+      "command": "pnpm exec eslint src/lib/importers/v2/async-runner.ts src/lib/importers/v2/async-runner.test.ts src/app/api/imports/v2/async/route.ts src/app/api/imports/v2/async/route.test.ts scripts/ops/process-import-jobs.ts scripts/import/bench-v2-parser.ts src/components/imports/v2-async-status.tsx src/components/imports/v2-import-flow.tsx tests/interaction/manifest.ts",
+      "exit_code": 0
+    },
+    "phase17_verify": {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "checks_passed": 9,
+      "exit_code": 0
+    },
+    "phase18_verify": {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "checks_passed": 13,
+      "exit_code": 0
+    },
+    "boundary_verify": {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "checks_passed": 8,
+      "exit_code": 0
+    },
+    "secret_exposure": {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "findings": 0,
+      "exit_code": 0
+    },
+    "testsprite_cloud": {
+      "status": "NOT_RUN",
+      "reason": "CLI 0.3.0 ve .testsprite/config.json mevcut; ancak AGENTS.md gereği --target-url halka açık (non-RFC1918) önizleme adresi gerektirir ve Master Plan §2.6 / DEC-F04-09 gereği yerel host dış test hizmetine açılmaz. Tam tarayıcı etkileşim turu F7.5 faz kapısında yerel harcanabilir üretim sunucusunda koşulacaktır."
+    }
+  }
+}

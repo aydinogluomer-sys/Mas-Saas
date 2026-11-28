@@ -1,4 +1,4 @@
-// Standart Import V2 — asenkron ÖNİZLEME kuyruğu (Wave 0 / R8).
+// Standart Import V2 — asenkron ÖNİZLEME kuyruğu (Wave 0 / R8 & F2.2).
 //
 // NE YAPAR. Büyük bir .xlsx'in önizlemesi (şema tespiti + parse + dry-run sayımı) bir HTTP
 // isteğinin süresini aşabilir. Bu modül dosyayı sahneleme klasörüne yazar, işi
@@ -6,14 +6,7 @@
 // (scripts/ops/process-import-jobs.ts) önizlemeyi koşturur ve RAPORUNU iş satırına yazar.
 // Kullanıcı raporu `GET /api/imports/v2/async?jobId=…` ile okur.
 //
-// NE YAPMAZ — VE NEDEN. İncelenmemiş katman (46541d8) burada service.ts'in onaylı içe aktarma
-// fonksiyonunu çağırıyordu: önizleme yok, kullanıcı onayı yok; finansal kayıtlar işçinin KENDİ
-// hesapladığı SHA ile yazılıyordu (service.ts'teki SHA kapısı bu yüzden anlamsızdı) ve yeniden
-// deneme zaten yazılmış bir import'u ikinci kez yazabilirdi. Bu, ürün akışının tek sözleşmesini —
-// önizle → AÇIK onay → tek transaction (plan §30, service.ts başlığı) — atlıyordu. Kimliği de iş
-// yükünden (operatör katmanının güncelleyebildiği bir jsonb) okuyordu: rol yoksa 'admin', aktör
-// yoksa sıfır UUID; dosya yolunu da yükten alıp okuyor ve siliyordu. Şimdi:
-//
+// NE YAPMAZ — VE NEDEN.
 //   · İş YALNIZ önizler. Bu modülden eşleyicinin yazan yoluna (dryRun: false) giden bir yol
 //     yoktur; yazma, mevcut senkron onay akışında kalır (data/imports/v2/actions.ts →
 //     confirmV2Action): dosya yeniden yüklenir ve önizlemede gösterilen SHA ile eşleşmek
@@ -28,17 +21,18 @@
 //   · Dosya yolu yükten okunmaz. Yük yalnız rastgele bir sahneleme belirteci (uuid) taşır; yol
 //     sahneleme klasörünün İÇİNDE yeniden kurulur ve içeriğin SHA'sı yükteki SHA ile eşleşmek
 //     zorundadır.
-//   · Sahnelenmiş dosya gerçek finansal veri taşır: her TERMİNAL sonuçta (başarı, ölü mektup)
-//     silinir, geçici hatada yeniden deneme için kalır; sahipsiz kalanları 24 saat sonra
+//   · Sahnelenmiş dosya gerçek finansal veri taşır: her TERMİNAL sonuçta (başarı, ölü mektup,
+//     iptal) silinir, geçici hatada yeniden deneme için kalır; sahipsiz kalanları 24 saat sonra
 //     `sweepStaleStagedFiles` temizler.
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Pool } from "pg";
 import { z } from "zod";
+import { audit } from "@/lib/audit";
 import { APP_ROLES, ROLE_LABEL, canPerform, type AppRole } from "@/lib/authz/matrix";
 import { runAsUser } from "@/lib/db";
-import { completeJob, enqueueJob, failJob, reportProgress } from "@/lib/jobs/queue";
+import { cancelJob, completeJob, enqueueJob, failJob, reportProgress } from "@/lib/jobs/queue";
 import { progressPercent } from "@/lib/jobs/rules";
 import {
   UPLOAD_LIMITS, previewImport, sha256Hex, validateUploadMeta,
@@ -62,10 +56,25 @@ export const STORED_LIST_LIMIT = 50;
 export const STAGED_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Aynı kullanıcı + aynı SHA-256 için yakın zamanda başarıyla tamamlanmış (ve ardından hiçbir yeni
+ * çalışma kitabı içe aktarılmamış) önizleme işinin yeniden kullanılacağı pencere (saniye).
+ */
+export const RECENT_SUCCEEDED_REUSE_SECONDS = 15 * 60;
+
+/** Kuyrukta bu süreden uzun bekleyen iş için UI'da "işçi bekliyor / durmuş olabilir" uyarısı gösterilir. */
+export const IMPORT_QUEUE_WARN_SECONDS = 15;
+
+/**
+ * `running` durumundaki bir `excel_import` işi bu süreden uzun kalp atışı üretmediyse işçi süreci
+ * yarıda kesilmiş sayılır: UI kurtarma bilgisini gösterir ve `reapStuckImportPreviewJobs` işi kurtarır.
+ */
+export const IMPORT_STALE_RUNNING_SECONDS = 120;
+
+/**
  * Yeniden deneme hakkı. Önizlemenin yan etkisi yoktur — yeniden denemek hiçbir kaydı ikinci kez
  * yazamaz; dosyanın kendisinden kaynaklanan hatalar zaten kalıcı sayılır ve deneme harcamaz.
  */
-const PREVIEW_MAX_ATTEMPTS = 3;
+export const PREVIEW_MAX_ATTEMPTS = 3;
 
 const STAGED_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** İncelenmemiş katmanın adlandırması (`<sha256>.xlsx`). Yeni kod bu adı hiç üretmez. */
@@ -75,9 +84,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 /**
  * İş yükü — sınırda Zod ile doğrulanır. 0108 ile `background_jobs` zarfı (`payload`, `created_by`,
  * `job_type`, `dedupe_key`, `created_at`) veritabanında değişmezlik bekçisiyle kilitlenmiştir;
- * savunma derinliği olarak yine de içindeki hiçbir şey kimlik ya da yol olarak kullanılmaz. Rol ve
- * aktör anahtarları BİLEREK yok; katmanın eski biçimli işleri (`filePath`, `role`, `actorId`)
- * burada reddedilir.
+ * savunma derinliği olarak yine de içindeki hiçbir şey kimlik ya da yol olarak kullanılmaz.
  */
 const payloadSchema = z.object({
   filename: z.string().trim().min(1).max(UPLOAD_LIMITS.maxFilenameLength),
@@ -90,26 +97,79 @@ function stagedPath(stagingDir: string, token: string): string {
   if (!STAGED_TOKEN.test(token)) throw new Error("Geçersiz sahneleme belirteci");
   const dir = path.resolve(stagingDir);
   const p = path.resolve(dir, `${token}.xlsx`);
-  // Belirteç yalnız [0-9a-f-] taşıdığı için klasör dışına çıkamaz; yine de iddia edilir.
   if (path.dirname(p) !== dir) throw new Error("Sahneleme yolu klasörün dışına çıkıyor");
   return p;
 }
 
 async function removeStaged(p: string | null): Promise<void> {
   if (!p) return;
-  // Silinemeyen (kilitli) dosyayı süpürme sonra temizler; sonucu iş durumunu değiştirmez.
   await unlink(p).catch(() => undefined);
 }
 
-/* ── Kuyruğa alma ─────────────────────────────────────────────────────────────────────── */
+/* ── Kuyruğa alma ve idempotensi ──────────────────────────────────────────────────────── */
 
 export interface EnqueueAsyncPreviewResult {
   jobId: string;
   status: string;
   sha256: string;
   filename: string;
-  /** false: bu kullanıcının aynı dosya için canlı bir önizleme işi zaten vardı; o döndü. */
+  /** false: bu kullanıcının aynı dosya için canlı veya güncel tamamlanmış bir önizleme işi zaten vardı; o döndü. */
   created: boolean;
+}
+
+export interface EnqueueAsyncPreviewOptions {
+  stagingDir?: string;
+  /** true ise yakın zamanlı `succeeded` önbelleği atlanır (canlı `queued`/`running`/`failed` tekilleştirmesi korunur). */
+  forceFresh?: boolean;
+  reuseSucceededWindowSeconds?: number;
+}
+
+type MinimalQueryPool = {
+  query?: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ rowCount?: number | null; rows?: Array<{ id: string; status: string }> } | undefined>;
+};
+
+async function findReusablePreviewJob(
+  pool: Pool,
+  dedupeKey: string,
+  actorId: string,
+  reuseWindowSeconds: number,
+): Promise<{ id: string; status: string } | null> {
+  const queryFn = (pool as unknown as MinimalQueryPool | null | undefined)?.query;
+  if (typeof queryFn !== "function") return null;
+  const res = await queryFn.call(
+    pool,
+    `select j.id::text as id, j.status
+       from public.background_jobs j
+      where j.dedupe_key = $1
+        and j.job_type = $2
+        and j.created_by = $3::uuid
+        and (
+          j.status in ('queued', 'running', 'failed')
+          or (
+            j.status = 'succeeded'
+            and j.result is not null
+            and j.finished_at >= now() - ($4 || ' seconds')::interval
+            and not exists (
+              select 1
+                from public.source_workbooks w
+               where w.imported_at >= coalesce(j.started_at, j.created_at)
+            )
+          )
+        )
+      order by
+        case when j.status in ('queued', 'running', 'failed') then 0 else 1 end,
+        j.created_at desc
+      limit 1`,
+    [dedupeKey, ASYNC_PREVIEW_JOB_TYPE, actorId, String(Math.max(1, Math.floor(reuseWindowSeconds)))],
+  );
+  if (!res || typeof res.rowCount !== "number" || res.rowCount < 1 || !res.rows?.[0]) {
+    return null;
+  }
+  const row = res.rows[0];
+  return { id: row.id, status: row.status };
 }
 
 export async function enqueueAsyncWorkbookPreview(
@@ -117,7 +177,7 @@ export async function enqueueAsyncWorkbookPreview(
   buf: Buffer,
   filename: string,
   actorId: string,
-  opts: { stagingDir?: string } = {},
+  opts: EnqueueAsyncPreviewOptions = {},
 ): Promise<{ ok: true; result: EnqueueAsyncPreviewResult } | { ok: false; rejection: Rejection }> {
   const name = filename.trim();
   const meta = validateUploadMeta({ name, size: buf.length });
@@ -133,6 +193,25 @@ export async function enqueueAsyncWorkbookPreview(
   }
 
   const sha256 = sha256Hex(buf);
+  const dedupeKey = `v2_preview_${actorId}_${sha256}`;
+  const reuseWindow = opts.reuseSucceededWindowSeconds ?? RECENT_SUCCEEDED_REUSE_SECONDS;
+
+  if (!opts.forceFresh) {
+    const reusable = await findReusablePreviewJob(pool, dedupeKey, actorId, reuseWindow);
+    if (reusable) {
+      return {
+        ok: true,
+        result: {
+          jobId: reusable.id,
+          status: reusable.status,
+          sha256,
+          filename: name,
+          created: false,
+        },
+      };
+    }
+  }
+
   const stagingDir = opts.stagingDir ?? DEFAULT_STAGING_DIR;
   await mkdir(stagingDir, { recursive: true });
   const stagedFile = randomUUID();
@@ -149,7 +228,7 @@ export async function enqueueAsyncWorkbookPreview(
       priority: 50,
       // Kullanıcı başına: aynı dosyayı iki kişi yüklerse ikisinin de kendi işi ve raporu olur
       // (rapor yalnız sahibine gösterilir; başkasının işini döndürmek onu okunamaz kılardı).
-      dedupeKey: `v2_preview_${actorId}_${sha256}`,
+      dedupeKey,
       maxAttempts: PREVIEW_MAX_ATTEMPTS,
     }, actorId);
   } catch (e) {
@@ -185,7 +264,7 @@ export function compactPreviewReport(report: PreviewReport, limit = STORED_LIST_
       missingRequired: cap(l.missingRequired),
       formulaErrors: cap(l.formulaErrors),
       mergedCells: cap(l.mergedCells),
-      // En çok veri sayfası kadar (16); onay kararı için tamamı gerekir, kesilmez.
+      // En çok veri sayfası kadar (17); onay kararı için tamamı gerekir, kesilmez.
       forbiddenSheets: [...l.forbiddenSheets],
     },
     listTotals: {
@@ -256,7 +335,7 @@ async function resolveEnqueuer(identityPool: Pick<Pool, "query">, createdBy: str
  * Kuyruktan alınmış ('running') TEK bir önizleme işini işler.
  *
  * Fırlatmaz — yalnız kuyruğun kendisi (failJob) başarısız olursa hata yukarı çıkar; o durumda
- * iş 'running' kalır ve bayat işleri toplayan süpürme (reapStuckJobs) onu kuyruğa döndürür.
+ * iş 'running' kalır ve bayat işleri toplayan süpürme (reapStuckImportPreviewJobs) onu kurtarır.
  */
 export async function processAsyncWorkbookPreviewJob(
   deps: AsyncPreviewWorkerDeps,
@@ -265,9 +344,6 @@ export async function processAsyncWorkbookPreviewJob(
   const { pool, systemActorId } = deps;
   const stagingDir = deps.stagingDir ?? DEFAULT_STAGING_DIR;
 
-  // Bu işçiye ait olmayan bir iş (başka tür, ya da henüz/artık 'running' değil) İŞLENMEZ ve
-  // durumu DEĞİŞTİRİLMEZ: completeJob/failJob yalnız 'running' işe dokunur, 'queued' bir işi
-  // işlemek onu iki kez çalıştırmak olurdu.
   const jobRes = await pool.query<{ id: string; created_by: string | null; payload: unknown }>(
     `select id, created_by, payload from public.background_jobs
       where id = $1 and job_type = $2 and status = 'running'`,
@@ -280,14 +356,12 @@ export async function processAsyncWorkbookPreviewJob(
   let stagedFilePath: string | null = null;
   const fail = async (message: string, permanent: boolean): Promise<AsyncPreviewOutcome> => {
     const decision = await failJob(pool, jobId, message, systemActorId, permanent);
-    // Terminal sonuçta dosya silinir; yeniden denenecekse kalır.
     if (decision?.status === "dead_letter") await removeStaged(stagedFilePath);
     return { jobId, outcome: decision?.status ?? "skipped", error: message };
   };
 
   const payload = payloadSchema.safeParse(job.payload);
   if (!payload.success) {
-    // Yol kurulamaz → silinecek dosya da yok; varsa sahipsizdir ve süpürülür.
     return fail(
       "İş yükü geçersiz (eski biçimli ya da düzenlenmiş bir iş: dosya adı, SHA ve sahneleme belirteci " +
         "zorunlu). Dosyayı yeniden yükleyin.",
@@ -311,8 +385,6 @@ export async function processAsyncWorkbookPreviewJob(
       }
       throw e;
     }
-    // İş satırı ile dosya ayrı yerlerde duruyor; ikisinin AYNI baytları söylediği kanıtlanmadan
-    // önizlenmez.
     if (sha256Hex(buf) !== p.fileSha256) {
       return await fail("Sahnelenen dosyanın SHA256 özeti iş kaydındakiyle uyuşmuyor; önizlenmedi.", true);
     }
@@ -328,32 +400,182 @@ export async function processAsyncWorkbookPreviewJob(
       }
     });
     if (!preview.ok) {
-      // Dosyanın kendisinden kaynaklanan red (V2 değil, bozuk, satır sınırı…): 30 saniye sonra da
-      // aynı olur. Kalıcı — rules.ts nextAfterFailure'ın tam olarak bu durum için yazılmış dalı.
       const r = preview.rejection;
       return await fail(`${r.code}: ${r.message}${r.detail ? ` (${r.detail})` : ""}`, true);
     }
     await reportProgress(pool, jobId, 2, 3);
 
-    // Rapor, işi 'succeeded' yapan AYNI güncellemede ayrı `result` kolonuna yazılır (0108 / queue.ts).
     await completeJob(pool, jobId, systemActorId, compactPreviewReport(preview.report));
     await removeStaged(stagedFilePath);
     return { jobId, outcome: "succeeded", counters: preview.report.counters };
   } catch (e) {
-    // Beklenmeyen hata (veritabanı, disk): geçici sayılır. Yeniden denemek güvenli — önizleme
-    // hiçbir şey yazmaz; ikinci deneme yalnız aynı raporu yeniden hesaplar.
     return fail(e instanceof Error ? e.message : String(e), false);
   }
 }
 
-/* ── Sahneleme süpürmesi ──────────────────────────────────────────────────────────────── */
+/* ── İşçi Çökme / Yeniden Başlatma Kurtarması ve İptal ────────────────────────────────── */
+
+export interface ReapStuckImportPreviewResult {
+  requeuedJobIds: string[];
+  deadLetteredJobIds: string[];
+}
 
 /**
- * Sahipsiz sahneleme dosyalarını siler: `maxAgeMs`'den eski ve CANLI (queued/running/failed)
- * bir önizleme işine bağlı olmayan her dosya. Katmanın `<sha256>.xlsx` adlı dosyaları yeni kodda
- * hiçbir işe bağlanamaz (yeni yük yalnız uuid belirteç taşır), yaşları dolunca onlar da silinir.
- * Tanınmayan adlara dokunulmaz.
+ * İşçi çalışırken süreç yarıda kesildiğinde (`status = 'running'` ve `heartbeat_at`/`started_at`
+ * bayatlamışsa) `excel_import` önizleme işlerini güvenle kurtarır:
+ *   · Deneme hakkı kalanlar (`attempts < max_attempts`) `queued` durumuna döndürülür; sahnelenen
+ *     dosya korunur ki sonraki işçi turu kaldığı yerden önizlemeyi tamamlasın.
+ *   · Deneme hakkını tüketmiş olanlar (`attempts >= max_attempts` — ör. süreci her seferinde OOM
+ *     ile düşüren bozuk bir girdi) sonsuz çökme döngüsüne girmemesi için `dead_letter` durumuna
+ *     alınır ve sahnelenen geçici dosyaları anında temizlenir.
  */
+export async function reapStuckImportPreviewJobs(
+  pool: Pool,
+  systemActorId: string | null,
+  opts: { olderThanSeconds?: number; stagingDir?: string } = {},
+): Promise<ReapStuckImportPreviewResult> {
+  const secs = String(Math.max(1, Math.floor(opts.olderThanSeconds ?? IMPORT_STALE_RUNNING_SECONDS)));
+  const stagingDir = opts.stagingDir ?? DEFAULT_STAGING_DIR;
+
+  const exhaustedMsg = "İşçi süreç kesintisi sonrası deneme hakkı doldu; iş ölü mektup kuyruğuna alındı.";
+  const exhaustedRes = await pool.query<{
+    id: string;
+    attempts: number | string;
+    max_attempts: number | string;
+    staged_token: string | null;
+  }>(
+    `update public.background_jobs j
+        set status = 'dead_letter',
+            finished_at = now(),
+            dead_lettered_at = now(),
+            last_error = $3,
+            dead_letter_reason = $4
+      where j.job_type = $1
+        and j.status = 'running'
+        and j.attempts >= j.max_attempts
+        and coalesce(j.heartbeat_at, j.started_at, j.created_at) < now() - ($2 || ' seconds')::interval
+      returning j.id::text as id, j.attempts, j.max_attempts, j.payload->>'stagedFile' as staged_token`,
+    [
+      ASYNC_PREVIEW_JOB_TYPE,
+      secs,
+      exhaustedMsg,
+      `Deneme hakkı bitti (çöken işçi kurtarması): ${exhaustedMsg}`,
+    ],
+  );
+
+  const deadLetteredJobIds: string[] = [];
+  for (const row of exhaustedRes.rows ?? []) {
+    deadLetteredJobIds.push(row.id);
+    if (row.staged_token && STAGED_TOKEN.test(row.staged_token)) {
+      await removeStaged(stagedPath(stagingDir, row.staged_token));
+    }
+    await audit(pool, {
+      actor: systemActorId,
+      action: "dead_letter_stuck_import_preview",
+      entityTable: "background_jobs",
+      entityId: row.id,
+      before: { status: "running", attempts: Number(row.attempts) },
+      after: {
+        status: "dead_letter",
+        attempts: Number(row.attempts),
+        maxAttempts: Number(row.max_attempts),
+        olderThanSeconds: Number(secs),
+        stagedRemoved: true,
+        automated: true,
+      },
+    });
+  }
+
+  const requeueMsg = "İşçi yanıt vermedi (bayat kilit/heartbeat), önizleme işi yeniden kuyruğa alındı";
+  const requeuedRes = await pool.query<{
+    id: string;
+    attempts: number | string;
+    max_attempts: number | string;
+  }>(
+    `update public.background_jobs j
+        set status = 'queued',
+            next_run_at = now(),
+            last_error = $3
+      where j.job_type = $1
+        and j.status = 'running'
+        and j.attempts < j.max_attempts
+        and coalesce(j.heartbeat_at, j.started_at, j.created_at) < now() - ($2 || ' seconds')::interval
+      returning j.id::text as id, j.attempts, j.max_attempts`,
+    [ASYNC_PREVIEW_JOB_TYPE, secs, requeueMsg],
+  );
+
+  const requeuedJobIds: string[] = [];
+  for (const row of requeuedRes.rows ?? []) {
+    requeuedJobIds.push(row.id);
+    await audit(pool, {
+      actor: systemActorId,
+      action: "reap_stuck_import_preview",
+      entityTable: "background_jobs",
+      entityId: row.id,
+      before: { status: "running", attempts: Number(row.attempts) },
+      after: {
+        status: "queued",
+        attempts: Number(row.attempts),
+        maxAttempts: Number(row.max_attempts),
+        olderThanSeconds: Number(secs),
+        automated: true,
+      },
+    });
+  }
+
+  return { requeuedJobIds, deadLetteredJobIds };
+}
+
+export type CancelAsyncPreviewOutcome =
+  | { ok: true; jobId: string; status: "cancelled" }
+  | { ok: false; code: "not_found" }
+  | { ok: false; code: "not_cancelable"; status: string };
+
+/**
+ * Henüz işçi tarafından alınmamış (`queued`) bir önizleme işini iptal eder ve sahnelenen geçici
+ * dosyasını temizler. İş zaten `running` veya terminal durumdaysa 409 (`not_cancelable`) döner.
+ */
+export async function cancelAsyncWorkbookPreviewJob(
+  pool: Pool,
+  jobId: string,
+  actor: { id: string; canCancelAny: boolean },
+  opts: { stagingDir?: string } = {},
+): Promise<CancelAsyncPreviewOutcome> {
+  const stagingDir = opts.stagingDir ?? DEFAULT_STAGING_DIR;
+  const lookup = await pool.query<{ id: string; status: string; staged_token: string | null }>(
+    `select id::text as id, status, payload->>'stagedFile' as staged_token
+       from public.background_jobs
+      where id = $1 and job_type = $2 and ($4::boolean or created_by = $3::uuid)`,
+    [jobId, ASYNC_PREVIEW_JOB_TYPE, actor.id, actor.canCancelAny],
+  );
+  if (lookup.rowCount !== 1) return { ok: false, code: "not_found" };
+  const row = lookup.rows[0];
+  if (row.status !== "queued") {
+    return { ok: false, code: "not_cancelable", status: row.status };
+  }
+
+  const cancelled = await cancelJob(
+    pool,
+    jobId,
+    actor.id,
+    "Kullanıcı tarafından önizleme kuyruğundan iptal edildi.",
+  );
+  if (!cancelled) {
+    const fresh = await pool.query<{ status: string }>(
+      `select status from public.background_jobs where id = $1 and job_type = $2`,
+      [jobId, ASYNC_PREVIEW_JOB_TYPE],
+    );
+    return { ok: false, code: "not_cancelable", status: fresh.rows?.[0]?.status ?? "running" };
+  }
+
+  if (row.staged_token && STAGED_TOKEN.test(row.staged_token)) {
+    await removeStaged(stagedPath(stagingDir, row.staged_token));
+  }
+  return { ok: true, jobId, status: "cancelled" };
+}
+
+/* ── Sahneleme süpürmesi ──────────────────────────────────────────────────────────────── */
+
 export async function sweepStaleStagedFiles(
   pool: Pool,
   opts: { stagingDir?: string; now?: Date; maxAgeMs?: number } = {},
@@ -392,28 +614,88 @@ export async function sweepStaleStagedFiles(
   return { removed, kept };
 }
 
-/* ── Durum ve rapor (GET) ─────────────────────────────────────────────────────────────── */
+/* ── Durum, işçi sağlığı ve rapor (GET) ───────────────────────────────────────────────── */
+
+export type AsyncWorkerHealthHint =
+  | "active"
+  | "queue_delayed"
+  | "retry_scheduled"
+  | "stale_running"
+  | "terminal_ok"
+  | "terminal_error";
 
 export interface AsyncPreviewJobStatus {
   id: string;
   jobType: string;
   status: string;
+  attempts: number;
+  maxAttempts: number;
   progressDone: number;
   /** Adım sayısı; bilinmiyorsa null (0 değil). */
   progressTotal: number | null;
   progressPercent: number | null;
   lastError: string | null;
+  deadLetterReason: string | null;
   createdAt: string;
+  startedAt: string | null;
+  heartbeatAt: string | null;
   finishedAt: string | null;
+  queuedAgeSeconds: number | null;
+  staleRunningSeconds: number | null;
+  retryInSeconds: number | null;
+  workerHealth: AsyncWorkerHealthHint;
   /** Yalnız iş 'succeeded' iken dolu. */
   previewReport: StoredPreviewReport | null;
 }
 
+export function deriveAsyncWorkerHealth(input: {
+  status: string;
+  queuedAgeSeconds: number | null;
+  staleRunningSeconds: number | null;
+}): AsyncWorkerHealthHint {
+  if (input.status === "succeeded") return "terminal_ok";
+  if (input.status === "dead_letter" || input.status === "cancelled") return "terminal_error";
+  if (input.status === "failed") return "retry_scheduled";
+  if (input.status === "running") {
+    if (input.staleRunningSeconds != null && input.staleRunningSeconds >= IMPORT_STALE_RUNNING_SECONDS) {
+      return "stale_running";
+    }
+    return "active";
+  }
+  if (input.status === "queued") {
+    if (input.queuedAgeSeconds != null && input.queuedAgeSeconds >= IMPORT_QUEUE_WARN_SECONDS) {
+      return "queue_delayed";
+    }
+    return "active";
+  }
+  return "active";
+}
+
+/**
+ * İşçinin `CODE: mesaj (detay)` biçiminde kaydettiği kalıcı red nedenini UI'da `v2-rejection`
+ * kutusuna dönüştürebilmek için ayrıştırır.
+ */
+export function parseStructuredAsyncError(
+  raw: string | null | undefined,
+): { code: string; message: string; detail?: string } | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/^Kalıcı hata:\s*/i, "").trim();
+  if (!cleaned) return null;
+  const match = /^([A-Z][A-Z0-9_]{2,40}):\s*(.+)$/.exec(cleaned);
+  if (!match) {
+    return { code: "ASYNC_PREVIEW_FAILED", message: cleaned };
+  }
+  const code = match[1];
+  const rest = match[2].trim();
+  const detailMatch = /^(.*)\s+\(([^()]+)\)$/.exec(rest);
+  if (detailMatch) {
+    return { code, message: detailMatch[1].trim(), detail: detailMatch[2].trim() };
+  }
+  return { code, message: rest };
+}
+
 /**
  * Bir önizleme işinin durumu ve raporu — yalnız işin SAHİBİNE ya da `seeAll` verilen katmana.
- *
- * Başka birinin işi ile var olmayan iş aynı cevabı (null → 404) verir: kimlik numarası ile başka
- * kullanıcıların içe aktarma geçmişi yoklanamasın. Yalnız `excel_import` türü okunur.
  */
 export async function getAsyncPreviewJobStatus(
   pool: Pool,
@@ -421,14 +703,38 @@ export async function getAsyncPreviewJobStatus(
   viewer: { id: string; seeAll: boolean },
 ): Promise<AsyncPreviewJobStatus | null> {
   const res = await pool.query<{
-    id: string; job_type: string; status: string; progress_done: number | string;
-    progress_total: number | string | null; last_error: string | null;
-    created_at: string; finished_at: string | null;
-    result: StoredPreviewReport | null; payload?: Record<string, unknown> | null;
+    id: string;
+    job_type: string;
+    status: string;
+    attempts?: number | string;
+    max_attempts?: number | string;
+    progress_done: number | string;
+    progress_total: number | string | null;
+    last_error: string | null;
+    dead_letter_reason?: string | null;
+    created_at: string;
+    started_at?: string | null;
+    heartbeat_at?: string | null;
+    finished_at: string | null;
+    queued_age_seconds?: number | string | null;
+    stale_running_seconds?: number | string | null;
+    retry_in_seconds?: number | string | null;
+    result: StoredPreviewReport | null;
+    payload?: Record<string, unknown> | null;
   }>(
-    `select id, job_type, status, progress_done, progress_total, last_error,
+    `select id, job_type, status, attempts, max_attempts, progress_done, progress_total,
+            last_error, dead_letter_reason,
             to_char(created_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as created_at,
+            to_char(started_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as started_at,
+            to_char(heartbeat_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as heartbeat_at,
             to_char(finished_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as finished_at,
+            greatest(0, floor(extract(epoch from (now() - created_at))))::int as queued_age_seconds,
+            case when status = 'running'
+                 then greatest(0, floor(extract(epoch from (now() - coalesce(heartbeat_at, started_at, created_at)))))::int
+                 else null end as stale_running_seconds,
+            case when status in ('queued', 'failed') and next_run_at > now()
+                 then ceil(extract(epoch from (next_run_at - now())))::int
+                 else 0 end as retry_in_seconds,
             coalesce(result, payload -> 'result') as result
        from public.background_jobs
       where id = $1 and job_type = $2 and ($4::boolean or created_by = $3::uuid)`,
@@ -439,20 +745,37 @@ export async function getAsyncPreviewJobStatus(
 
   const done = Number(row.progress_done);
   const total = row.progress_total == null ? null : Number(row.progress_total);
+  const queuedAgeSeconds = row.queued_age_seconds == null ? null : Number(row.queued_age_seconds);
+  const staleRunningSeconds = row.stale_running_seconds == null ? null : Number(row.stale_running_seconds);
+  const retryInSeconds = row.retry_in_seconds == null ? null : Number(row.retry_in_seconds);
   const resolvedResult =
     row.result ??
     ((row.payload as Record<string, unknown> | null | undefined)?.result as StoredPreviewReport | undefined) ??
     null;
+
   return {
     id: row.id,
     jobType: row.job_type,
     status: row.status,
+    attempts: Number(row.attempts ?? 0),
+    maxAttempts: Number(row.max_attempts ?? PREVIEW_MAX_ATTEMPTS),
     progressDone: done,
     progressTotal: total,
     progressPercent: progressPercent(done, total),
     lastError: row.last_error ?? null,
+    deadLetterReason: row.dead_letter_reason ?? null,
     createdAt: row.created_at,
+    startedAt: row.started_at ?? null,
+    heartbeatAt: row.heartbeat_at ?? null,
     finishedAt: row.finished_at ?? null,
+    queuedAgeSeconds,
+    staleRunningSeconds,
+    retryInSeconds,
+    workerHealth: deriveAsyncWorkerHealth({
+      status: row.status,
+      queuedAgeSeconds,
+      staleRunningSeconds,
+    }),
     previewReport: row.status === "succeeded" ? resolvedResult : null,
   };
 }

@@ -1,13 +1,15 @@
 /**
- * Standart Import V2 — asenkron ÖNİZLEME işçisi (Wave 0 / R8 & Faz 42 B2).
+ * Standart Import V2 — asenkron ÖNİZLEME işçisi (Wave 0 / R8, Faz 42 B2 & F2.2).
  *
  * `POST /api/imports/v2/async` ile kuyruğa alınmış `excel_import` işlerini alır, her biri için
  * önizlemeyi (dry-run) koşturur ve raporu iş satırına yazar. HİÇBİR finansal kaydı yazmaz.
  *
- * Faz 42 (B2 — backlog #7): Her döngü başında `requeueDueFailures` ve `reapStuckJobs` çağrılarak
- * geçici G/Ç veya veritabanı hatası almış `failed` önizleme işleri ve yarım kalmış `running` işleri
- * bekleme süresi dolduğunda yeniden `'queued'` durumuna döndürülür; ayrıca `background-worker.ts`
- * içinden çağrılabilir `processPendingImportJobs` fonksiyonu dışa aktarılır.
+ * Her döngü başında:
+ *   1. `requeueDueFailures`: bekleme süresi dolmuş geçici `failed` işleri `queued` durumuna alır.
+ *   2. `reapStuckImportPreviewJobs`: işçi çökmesi nedeniyle `running` durumunda bayatlamış
+ *      `excel_import` işlerini deneme hakkı varsa `queued` durumuna döndürür, deneme hakkı
+ *      tükenmişse `dead_letter` durumuna alıp sahnelenen dosyayı siler.
+ *   3. `reapStuckJobs`: diğer genel `background_jobs` türlerinde bayatlamış işleri kurtarır.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +21,7 @@ export const MAX_JOBS_PER_RUN = 25;
 export interface ImportJobsCycleSummary {
   requeued: number;
   reaped: number;
+  deadLetteredStuck: number;
   processed: number;
   outcomes: AsyncPreviewOutcome[];
   sweptRemoved: number;
@@ -28,6 +31,7 @@ export interface ImportJobsCycleSummary {
 export interface ImportJobsCycleOptions {
   maxJobs?: number;
   stuckAfterMinutes?: number;
+  stuckImportAfterSeconds?: number;
   sweepStaging?: boolean;
   quiet?: boolean;
 }
@@ -46,17 +50,34 @@ export async function processPendingImportJobs(
 
   const maxJobs = Math.max(1, opts.maxJobs ?? MAX_JOBS_PER_RUN);
   const stuckAfterMinutes = Math.max(1, opts.stuckAfterMinutes ?? 30);
+  const stuckImportAfterSeconds = Math.max(
+    1,
+    opts.stuckImportAfterSeconds ??
+      (opts.stuckAfterMinutes !== undefined
+        ? opts.stuckAfterMinutes * 60
+        : runner.IMPORT_STALE_RUNNING_SECONDS),
+  );
   const quiet = opts.quiet ?? false;
   const shouldSweep = opts.sweepStaging ?? true;
 
-  // Faz 42 (B2 — backlog #7): Return backoff-elapsed transient failures & dead-worker jobs to 'queued'.
+  // 1) Backoff süresi dolan geçici hataları kuyruğa döndür.
   const requeued = await requeueDueFailures(deps.pool);
-  const reaped = await reapStuckJobs(deps.pool, stuckAfterMinutes);
+  // 2) Çöken/yeniden başlatılan işçiden kalan bayat `excel_import` işlerini denetim kaydıyla kurtar.
+  const importRecovery = await runner.reapStuckImportPreviewJobs(deps.pool, deps.systemActorId, {
+    olderThanSeconds: stuckImportAfterSeconds,
+    stagingDir: deps.stagingDir,
+  });
+  // 3) Genel kuyruktaki diğer bayat işleri kurtar.
+  const genericReaped = await reapStuckJobs(deps.pool, stuckAfterMinutes);
+  const reaped = importRecovery.requeuedJobIds.length + genericReaped;
+  const deadLetteredStuck = importRecovery.deadLetteredJobIds.length;
 
   if (!quiet) {
     console.log("=== Standart Import V2 — asenkron önizleme işçisi ===");
-    if (requeued > 0 || reaped > 0) {
-      console.log(`Kurtarılan işler: yeniden_kuyruk=${requeued} takılı_kurtarılan=${reaped}`);
+    if (requeued > 0 || reaped > 0 || deadLetteredStuck > 0) {
+      console.log(
+        `Kurtarılan işler: yeniden_kuyruk=${requeued} takılı_kurtarılan=${reaped} ölü_mektup=${deadLetteredStuck}`,
+      );
     }
   }
 
@@ -69,7 +90,6 @@ export async function processPendingImportJobs(
     const r = await runner.processAsyncWorkbookPreviewJob(deps, job.id);
     outcomes.push(r);
     if (!quiet) {
-      // Yalnız sayaçlar ve durum yazılır; tutar, karşı taraf ya da dosya içeriği konsola düşmez.
       if (r.outcome === "succeeded" && r.counters) {
         const c = r.counters;
         console.log(
@@ -101,6 +121,7 @@ export async function processPendingImportJobs(
   return {
     requeued,
     reaped,
+    deadLetteredStuck,
     processed,
     outcomes,
     sweptRemoved,

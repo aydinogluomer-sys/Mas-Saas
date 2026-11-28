@@ -1,18 +1,43 @@
 "use client";
-// PHASE 4 — Standart Import V2 kullanıcı akışı (plan §4.1):
-//   1 şablon indir → 2 dosya seç → 3-5 ÖNİZLE (şema+parse+dryRun) → 6 sorunlar → 7 ONAYLA
-//   → 8 tek transaction → 9 sonuç + provenance
+// PHASE 4 & F2.2 — Standart Import V2 kullanıcı akışı (plan §4.1 & F2.2):
+//   1 şablon indir → 2 dosya seç → 3-5 ÖNİZLE (senkron veya ARKA PLANDA ÇÖZÜMLE / async kuyruk)
+//   → 6 sorunlar → 7 ONAYLA → 8 tek transaction → 9 sonuç + provenance
 //
-// Aynı <input type="file"> iki eylemde de kullanılır; onay isteği önizlemenin sha256'sını gizli
-// alanla taşır. Kullanıcı önizlemeden sonra başka bir dosya seçerse sunucu SHA_MISMATCH ile
-// durur — istemci tarafı "değişti mi" tahmini yapılmaz, sunucu ölçer.
-import { useActionState, useState } from "react";
+// Aynı <input type="file"> hem senkron hem async önizlemede ve onay adımında korunur; onay isteği
+// önizlemenin sha256'sını gizli alanla taşır. Kullanıcı önizlemeden sonra başka bir dosya seçerse
+// sunucu SHA_MISMATCH ile durur — istemci tarafı "değişti mi" tahmini yapılmaz, sunucu ölçer.
+import { useActionState, useCallback, useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
-import { confirmV2Action, previewV2Action, type V2FlowState } from "@/app/(dashboard)/data/imports/v2/actions";
+import { confirmV2Action, previewV2Action, type V2FlowState, type V2Rejection } from "@/app/(dashboard)/data/imports/v2/actions";
+import {
+  parseStructuredAsyncError,
+  type AsyncPreviewJobStatus,
+  type StoredPreviewReport,
+} from "@/lib/importers/v2/async-runner";
 import type { PreviewReport } from "@/lib/importers/v2/service";
+import { V2AsyncStatusCard, type AsyncJobSessionMeta } from "@/components/imports/v2-async-status";
 import { Badge, type Tone } from "@/components/ui/badge";
 
 const IDLE: V2FlowState = { phase: "idle" };
+/** 5 MB ve üzeri dosyalarda arka plan kuyruğu önerilir. */
+const LARGE_FILE_RECOMMEND_BYTES = 5 * 1024 * 1024;
+const POLL_INTERVAL_MS = 1_500;
+
+type AnyPreviewReport = PreviewReport & {
+  listTotals?: StoredPreviewReport["listTotals"];
+};
+
+interface AsyncFlowSlice {
+  at: string;
+  meta: AsyncJobSessionMeta;
+  job: AsyncPreviewJobStatus | null;
+  pollError: string | null;
+}
+
+interface AsyncRejectionSlice {
+  at: string;
+  rejection: V2Rejection;
+}
 
 function Submit({ label, pending: pendingLabel, className }: { label: string; pending: string; className: string }) {
   const { pending } = useFormStatus();
@@ -35,25 +60,38 @@ function Counter({ k, v, tone }: { k: string; v: number; tone?: Tone }) {
   );
 }
 
-function IssueList({ title, rows, hint }: { title: string; rows: Array<{ sheet: string; row: number | null; column: string | null; message: string }>; hint: string }) {
+function IssueList({
+  title,
+  rows,
+  totalCount,
+  hint,
+}: {
+  title: string;
+  rows: Array<{ sheet: string; row: number | null; column: string | null; message: string }>;
+  totalCount?: number;
+  hint: string;
+}) {
+  const total = totalCount ?? rows.length;
+  const shown = rows.slice(0, 50);
+  const hiddenCount = Math.max(0, total - shown.length);
   return (
     <div className="border p-2" style={{ borderColor: "var(--line)", borderRadius: "var(--radius)" }}>
       <div className="mb-1 flex items-center justify-between">
         <div className="font-mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text-3)" }}>{title}</div>
-        <Badge tone={rows.length > 0 ? "amber" : "green"}>{rows.length}</Badge>
+        <Badge tone={total > 0 ? "amber" : "green"}>{total}</Badge>
       </div>
-      {rows.length === 0 ? (
+      {total === 0 ? (
         <p className="text-xs" style={{ color: "var(--text-3)" }}>yok</p>
       ) : (
         <>
           <p className="mb-1 text-[11px]" style={{ color: "var(--text-2)" }}>{hint}</p>
           <ul className="max-h-40 space-y-0.5 overflow-auto font-mono text-[11px]">
-            {rows.slice(0, 50).map((r, i) => (
+            {shown.map((r, i) => (
               <li key={i}>
                 <span style={{ color: "var(--text-3)" }}>{r.sheet}{r.row != null ? `:${r.row}` : ""}{r.column ? ` · ${r.column}` : ""}</span>{" — "}{r.message}
               </li>
             ))}
-            {rows.length > 50 ? <li style={{ color: "var(--text-3)" }}>… ve {rows.length - 50} satır daha</li> : null}
+            {hiddenCount > 0 ? <li style={{ color: "var(--text-3)" }}>… ve {hiddenCount} satır daha</li> : null}
           </ul>
         </>
       )}
@@ -61,11 +99,15 @@ function IssueList({ title, rows, hint }: { title: string; rows: Array<{ sheet: 
   );
 }
 
-function Preview({ report }: { report: PreviewReport }) {
+function Preview({ report }: { report: AnyPreviewReport }) {
   const c = report.counters;
+  const totals = report.listTotals;
+  const unsupportedTotal =
+    (totals?.unsupportedFields ?? report.lists.unsupportedFields.length) +
+    (totals?.unknownSheets ?? report.lists.unknownSheets.length);
   const nothingToWrite = c.create + c.update + c.undetermined === 0;
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-testid="v2-preview-report">
       <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]" style={{ color: "var(--text-2)" }}>
         <span>{report.filename}</span>
         <span>· {(report.bytes / 1024).toFixed(0)} KB</span>
@@ -92,11 +134,11 @@ function Preview({ report }: { report: PreviewReport }) {
         <div className="border p-2" style={{ borderColor: "var(--line)", borderRadius: "var(--radius)" }}>
           <div className="mb-1 flex items-center justify-between">
             <div className="font-mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text-3)" }}>DESTEKLENMEYEN ALANLAR</div>
-            <Badge tone={report.lists.unsupportedFields.length + report.lists.unknownSheets.length > 0 ? "amber" : "green"}>
-              {report.lists.unsupportedFields.length + report.lists.unknownSheets.length}
+            <Badge tone={unsupportedTotal > 0 ? "amber" : "green"}>
+              {unsupportedTotal}
             </Badge>
           </div>
-          {report.lists.unsupportedFields.length === 0 && report.lists.unknownSheets.length === 0 ? (
+          {unsupportedTotal === 0 ? (
             <p className="text-xs" style={{ color: "var(--text-3)" }}>yok</p>
           ) : (
             <ul className="font-mono text-[11px]">
@@ -105,19 +147,36 @@ function Preview({ report }: { report: PreviewReport }) {
             </ul>
           )}
         </div>
-        <IssueList title="TRY-DIŞI FİNANS KAYITLARI" rows={report.lists.nonTryFinance}
-          hint="Bu sürüm çek/kredi toplamlarını yalnız TRY için hesaplar. Kayıt kaynakta korunur, finans KPI'larına girmez; kur çevrilmez." />
-        <IssueList title="MÜKERRER ŞÜPHELİLER" rows={report.lists.duplicateSuspects}
-          hint="Benzer kayıtlar otomatik birleştirilmez veya silinmez; incelemeye düşer." />
-        <IssueList title="ZORUNLU ALAN EKSİK" rows={report.lists.missingRequired}
-          hint="Zorunlu alanı boş satırlar yazılmaz. Boş = bilinmiyor; 0 yazmak farklı bir beyandır." />
-        {/* Wave 0: iki yeni veri kalitesi sorunu onaydan ÖNCE görünür (yazdıktan sonra yalnız
-            inceleme kuyruğunda değil). Formül hatası satırı reddeder; birleştirilmiş hücre
-            satırı incelemeye düşürür. */}
-        <IssueList title="FORMÜL HATALARI" rows={report.lists.formulaErrors}
-          hint="Değer bilinmiyor; 0 sayılmadı. Kaynak hücredeki formülü düzeltip dosyayı yeniden yükleyin." />
-        <IssueList title="BİRLEŞTİRİLMİŞ HÜCRELER" rows={report.lists.mergedCells}
-          hint="Değer yalnız aralığın ilk hücresinden okunur; diğer hücrelere kopyalanmaz. Birleştirmeyi kaldırıp her hücreye kendi değerini yazın." />
+        <IssueList
+          title="TRY-DIŞI FİNANS KAYITLARI"
+          rows={report.lists.nonTryFinance}
+          totalCount={totals?.nonTryFinance}
+          hint="Bu sürüm çek/kredi toplamlarını yalnız TRY için hesaplar. Kayıt kaynakta korunur, finans KPI'larına girmez; kur çevrilmez."
+        />
+        <IssueList
+          title="MÜKERRER ŞÜPHELİLER"
+          rows={report.lists.duplicateSuspects}
+          totalCount={totals?.duplicateSuspects}
+          hint="Benzer kayıtlar otomatik birleştirilmez veya silinmez; incelemeye düşer."
+        />
+        <IssueList
+          title="ZORUNLU ALAN EKSİK"
+          rows={report.lists.missingRequired}
+          totalCount={totals?.missingRequired}
+          hint="Zorunlu alanı boş satırlar yazılmaz. Boş = bilinmiyor; 0 yazmak farklı bir beyandır."
+        />
+        <IssueList
+          title="FORMÜL HATALARI"
+          rows={report.lists.formulaErrors}
+          totalCount={totals?.formulaErrors}
+          hint="Değer bilinmiyor; 0 sayılmadı. Kaynak hücredeki formülü düzeltip dosyayı yeniden yükleyin."
+        />
+        <IssueList
+          title="BİRLEŞTİRİLMİŞ HÜCRELER"
+          rows={report.lists.mergedCells}
+          totalCount={totals?.mergedCells}
+          hint="Değer yalnız aralığın ilk hücresinden okunur; diğer hücrelere kopyalanmaz. Birleştirmeyi kaldırıp her hücreye kendi değerini yazın."
+        />
       </div>
 
       {report.lists.forbiddenSheets.length > 0 ? (
@@ -170,11 +229,16 @@ export function V2ImportFlow() {
   const [preview, previewAction] = useActionState(previewV2Action, IDLE);
   const [confirm, confirmAction] = useActionState(confirmV2Action, IDLE);
   // Seçili dosya React durumunda tutulur — <input type=file> bir formun İÇİNDE olsaydı React 19
-  // eylem bittiğinde formu sıfırlar ve ikinci adımda (onay) dosya kaybolurdu. (Etkileşim kapısı
-  // bunu birebir yakaladı: ONAYLA tıklanıyor, hiçbir şey olmuyordu.) Girdi formların dışında;
-  // her form gönderilirken dosya kendi gizli alanına takılır.
+  // eylem bittiğinde formu sıfırlar ve ikinci adımda (onay) dosya kaybolurdu.
   const [file, setFile] = useState<File | null>(null);
   const [noFileMsg, setNoFileMsg] = useState<string | null>(null);
+
+  // F2.2 — gerçek tarayıcı async önizleme kuyruğu ve durum takibi.
+  const [asyncSlice, setAsyncSlice] = useState<AsyncFlowSlice | null>(null);
+  const [asyncRej, setAsyncRej] = useState<AsyncRejectionSlice | null>(null);
+  const [asyncBusy, setAsyncBusy] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const previewFormRef = useRef<HTMLFormElement | null>(null);
 
   const attach = (e: React.FormEvent<HTMLFormElement>) => {
     if (!file) { e.preventDefault(); setNoFileMsg("Önce bir .xlsx dosyası seçin."); return; }
@@ -184,35 +248,306 @@ export function V2ImportFlow() {
     if (hidden) hidden.files = dt.files;
   };
 
-  // En son hangi eylem konuştuysa o gösterilir (zaman damgasına göre).
-  const latest: V2FlowState = (() => {
-    const p = preview.phase === "idle" ? null : preview;
-    const c = confirm.phase === "idle" ? null : confirm;
-    if (p && c) return (c as { at: string }).at >= (p as { at: string }).at ? c : p;
-    return p ?? c ?? IDLE;
-  })();
-  // Önizleme başka bir dosyaya aitse onay düğmesi anlamsız: sunucu zaten SHA ile durur, ama
-  // kullanıcıya da söylenir.
-  const previewedName = preview.phase === "previewed" ? preview.report.filename : null;
+  const pollJobOnce = useCallback(async (jobId: string, signal?: AbortSignal) => {
+    try {
+      const res = await fetch(`/api/imports/v2/async?jobId=${encodeURIComponent(jobId)}`, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+      });
+      const body = (await res.json().catch(() => null)) as
+        | { ok?: boolean; job?: AsyncPreviewJobStatus; error?: { code?: string; message?: string } }
+        | null;
+      if (signal?.aborted) return;
+
+      if (!res.ok || !body?.ok || !body.job) {
+        const msg = body?.error?.message ?? `HTTP ${res.status}`;
+        setAsyncSlice((prev) => (prev && prev.meta.jobId === jobId ? { ...prev, pollError: msg } : prev));
+        return;
+      }
+
+      const job = body.job;
+      const nowIso = new Date().toISOString();
+      setAsyncSlice((prev) =>
+        prev && prev.meta.jobId === jobId ? { ...prev, at: nowIso, job, pollError: null } : prev,
+      );
+
+      if (job.status === "dead_letter") {
+        const parsed = parseStructuredAsyncError(job.lastError ?? job.deadLetterReason);
+        if (parsed) {
+          setAsyncRej({
+            at: nowIso,
+            rejection: {
+              code: parsed.code as V2Rejection["code"],
+              message: parsed.message,
+              detail: parsed.detail,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      if (signal?.aborted) return;
+      const msg = err instanceof Error ? err.message : "Ağ bağlantısı kesildi";
+      setAsyncSlice((prev) => (prev && prev.meta.jobId === jobId ? { ...prev, pollError: msg } : prev));
+    }
+  }, []);
+
+  const activeJobId = asyncSlice?.meta.jobId ?? null;
+  const activeJobStatus = asyncSlice?.job?.status ?? (asyncSlice ? "queued" : null);
+  const shouldPoll =
+    activeJobId !== null &&
+    (activeJobStatus === "queued" || activeJobStatus === "running" || activeJobStatus === "failed");
+
+  useEffect(() => {
+    if (!activeJobId || !shouldPoll) return;
+    const ctrl = new AbortController();
+    void pollJobOnce(activeJobId, ctrl.signal);
+    const timer = setInterval(() => {
+      void pollJobOnce(activeJobId, ctrl.signal);
+    }, POLL_INTERVAL_MS);
+    return () => {
+      ctrl.abort();
+      clearInterval(timer);
+    };
+  }, [activeJobId, shouldPoll, pollJobOnce]);
+
+  const enqueuedAtMs = asyncSlice?.meta.enqueuedAtMs ?? null;
+  useEffect(() => {
+    if (enqueuedAtMs == null || !shouldPoll) return;
+    const update = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - enqueuedAtMs) / 1000)));
+    update();
+    const timer = setInterval(update, 1_000);
+    return () => clearInterval(timer);
+  }, [enqueuedAtMs, shouldPoll]);
+
+  const startAsyncPreview = async (forceFresh: boolean) => {
+    if (!file) {
+      setNoFileMsg("Önce bir .xlsx dosyası seçin.");
+      return;
+    }
+    setNoFileMsg(null);
+    setAsyncRej(null);
+    setAsyncBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      if (forceFresh) fd.append("forceFresh", "1");
+
+      const res = await fetch("/api/imports/v2/async", {
+        method: "POST",
+        body: fd,
+        credentials: "same-origin",
+      });
+      const body = (await res.json().catch(() => null)) as
+        | {
+            ok?: boolean;
+            job?: { jobId: string; status: string; sha256: string; filename: string; created: boolean };
+            error?: { code?: string; message?: string };
+          }
+        | null;
+
+      const nowIso = new Date().toISOString();
+      if (!res.ok || !body?.ok || !body.job) {
+        const code = (body?.error?.code ?? "WRITE_FAILED") as V2Rejection["code"];
+        const message = body?.error?.message ?? `Arka plan önizleme kuyruğa alınamadı (HTTP ${res.status}).`;
+        setAsyncSlice(null);
+        setAsyncRej({ at: nowIso, rejection: { code, message } });
+        return;
+      }
+
+      const enqAt = Date.now();
+      setElapsedSeconds(0);
+      setAsyncSlice({
+        at: nowIso,
+        meta: {
+          jobId: body.job.jobId,
+          sha256: body.job.sha256,
+          filename: body.job.filename,
+          created: body.job.created,
+          enqueuedAtMs: enqAt,
+        },
+        job: null,
+        pollError: null,
+      });
+      // İş zaten 'succeeded' döndüyse (idempotent tekrar) ilk sorguyu hemen yap.
+      if (body.job.status === "succeeded") {
+        await pollJobOnce(body.job.jobId);
+      }
+    } catch (err) {
+      const nowIso = new Date().toISOString();
+      const overLimit = file.size > 50 * 1024 * 1024;
+      setAsyncSlice(null);
+      setAsyncRej({
+        at: nowIso,
+        rejection: overLimit
+          ? {
+              code: "TOO_LARGE",
+              message: "Dosya 50 MB sınırını aşıyor. Dosyayı bölüp parça parça yükleyin.",
+              detail: `${file.size} bayt`,
+            }
+          : {
+              code: "WRITE_FAILED",
+              message: "Arka plan önizleme isteği gönderilemedi. Ağ bağlantısını kontrol edip tekrar deneyin.",
+              detail: err instanceof Error ? err.message : undefined,
+            },
+      });
+    } finally {
+      setAsyncBusy(false);
+    }
+  };
+
+  const handleCancelQueued = async () => {
+    if (!asyncSlice) return;
+    const targetId = asyncSlice.meta.jobId;
+    setAsyncBusy(true);
+    try {
+      const res = await fetch(`/api/imports/v2/async?jobId=${encodeURIComponent(targetId)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      if (res.ok) {
+        const nowIso = new Date().toISOString();
+        setAsyncSlice((prev) =>
+          prev && prev.meta.jobId === targetId
+            ? {
+                ...prev,
+                at: nowIso,
+                pollError: null,
+                job: {
+                  id: targetId,
+                  jobType: "excel_import",
+                  status: "cancelled",
+                  attempts: prev.job?.attempts ?? 0,
+                  maxAttempts: prev.job?.maxAttempts ?? 3,
+                  progressDone: prev.job?.progressDone ?? 0,
+                  progressTotal: prev.job?.progressTotal ?? null,
+                  progressPercent: prev.job?.progressPercent ?? null,
+                  lastError: "Kullanıcı tarafından önizleme kuyruğundan iptal edildi.",
+                  deadLetterReason: null,
+                  createdAt: prev.job?.createdAt ?? nowIso,
+                  startedAt: prev.job?.startedAt ?? null,
+                  heartbeatAt: prev.job?.heartbeatAt ?? null,
+                  finishedAt: nowIso,
+                  queuedAgeSeconds: prev.job?.queuedAgeSeconds ?? elapsedSeconds,
+                  staleRunningSeconds: null,
+                  retryInSeconds: 0,
+                  workerHealth: "terminal_error",
+                  previewReport: null,
+                },
+              }
+            : prev,
+        );
+      } else {
+        await pollJobOnce(targetId);
+      }
+    } finally {
+      setAsyncBusy(false);
+    }
+  };
+
+  const handleSwitchToSync = () => {
+    if (!file) {
+      setNoFileMsg("Önce bir .xlsx dosyası seçin.");
+      return;
+    }
+    setAsyncRej(null);
+    previewFormRef.current?.requestSubmit();
+  };
+
+  // En son hangi eylem (senkron preview, senkron confirm, async ret, async rapor) konuştuysa o geçerli olur.
+  const candidates: Array<{ at: string; state: V2FlowState; report?: AnyPreviewReport }> = [];
+  if (preview.phase !== "idle") {
+    candidates.push({
+      at: preview.at,
+      state: preview,
+      report: preview.phase === "previewed" ? preview.report : undefined,
+    });
+  }
+  if (confirm.phase !== "idle") {
+    candidates.push({ at: confirm.at, state: confirm });
+  }
+  if (asyncRej) {
+    candidates.push({
+      at: asyncRej.at,
+      state: { phase: "rejected", rejection: asyncRej.rejection, at: asyncRej.at },
+    });
+  }
+  if (asyncSlice?.job?.status === "succeeded" && asyncSlice.job.previewReport) {
+    candidates.push({
+      at: asyncSlice.at,
+      state: { phase: "previewed", report: asyncSlice.job.previewReport, at: asyncSlice.at },
+      report: asyncSlice.job.previewReport,
+    });
+  }
+  candidates.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const latestEntry = candidates.length > 0 ? candidates[candidates.length - 1] : null;
+  const latest: V2FlowState = latestEntry?.state ?? IDLE;
+
+  // En güncel geçerli önizleme raporu (senkron veya async tamamlanmış rapor).
+  const latestPreviewEntry = [...candidates].reverse().find((x) => x.report !== undefined);
+  const activeReport: AnyPreviewReport | null = latestPreviewEntry?.report ?? null;
+
+  const previewedName = activeReport?.filename ?? null;
   const fileChangedSincePreview = previewedName != null && file != null && file.name !== previewedName;
+  const showAsyncCard =
+    asyncSlice !== null &&
+    latest.phase !== "imported" &&
+    !(preview.phase !== "idle" && preview.at > asyncSlice.at);
+  const isLargeFile = file !== null && file.size >= LARGE_FILE_RECOMMEND_BYTES;
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2" id="v2-file-picker">
         <input
           type="file" accept=".xlsx" data-testid="v2-file"
-          onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          onChange={(e) => {
+            const picked = e.target.files?.[0] ?? null;
+            setFile(picked);
+            setNoFileMsg(null);
+          }}
           className="border border-line bg-surface-2 p-2 font-mono text-xs text-tone-1 file:mr-3 file:border-0 file:bg-surface-3 file:px-2 file:py-1 file:font-mono file:text-xs file:text-tone-1"
         />
-        <form action={previewAction} onSubmit={attach} id="v2-preview-form" className="contents">
+        <form ref={previewFormRef} action={previewAction} onSubmit={attach} id="v2-preview-form" className="contents">
           <input type="file" name="file" className="hidden" tabIndex={-1} aria-hidden="true" />
           <Submit label="ÖNİZLE" pending="ÇÖZÜMLENİYOR…" className="button-ghost" />
         </form>
+        <button
+          type="button"
+          data-testid="v2-async-preview-btn"
+          disabled={asyncBusy}
+          onClick={() => void startAsyncPreview(false)}
+          className="button-ghost px-3 py-2 text-xs disabled:opacity-50"
+        >
+          {asyncBusy ? "KUYRUĞA ALINIYOR…" : "ARKA PLANDA ÇÖZÜMLE (ASYNC)"}
+        </button>
         <span className="font-mono text-[10px] text-tone-3">
           {file ? `${file.name} · ${(file.size / 1024).toFixed(0)} KB · ` : ""}yalnız .xlsx · en çok 50 MB · 100.000 satır · önizleme hiçbir şey yazmaz
         </span>
       </div>
+
+      {isLargeFile && !showAsyncCard ? (
+        <p className="font-mono text-[11px]" style={{ color: "var(--accent)" }} data-testid="v2-large-file-hint">
+          Büyük çalışma kitabı seçildi ({(file.size / 1048576).toFixed(1)} MB) — HTTP zaman aşımına takılmamak için{" "}
+          <strong>ARKA PLANDA ÇÖZÜMLE (ASYNC)</strong> seçeneği önerilir.
+        </p>
+      ) : null}
+
       {noFileMsg ? <p className="font-mono text-[11px]" style={{ color: "var(--warn)" }}>{noFileMsg}</p> : null}
+
+      {showAsyncCard && asyncSlice ? (
+        <V2AsyncStatusCard
+          meta={asyncSlice.meta}
+          job={asyncSlice.job}
+          elapsedSeconds={elapsedSeconds}
+          pollError={asyncSlice.pollError}
+          busy={asyncBusy}
+          onRefresh={() => void pollJobOnce(asyncSlice.meta.jobId)}
+          onRetryAsync={() => void startAsyncPreview(true)}
+          onSwitchToSync={handleSwitchToSync}
+          onCancelQueued={() => void handleCancelQueued()}
+        />
+      ) : null}
 
       {latest.phase === "rejected" ? (
         <div role="alert" data-testid="v2-rejection" className="border px-3 py-2" style={{ borderColor: "var(--neg)", background: "color-mix(in srgb, var(--neg) 8%, transparent)", borderRadius: "var(--radius)" }}>
@@ -222,13 +557,13 @@ export function V2ImportFlow() {
         </div>
       ) : null}
 
-      {preview.phase === "previewed" && latest.phase !== "imported" ? (
+      {activeReport && latest.phase !== "imported" ? (
         <div className="space-y-3 border-t pt-3" style={{ borderColor: "var(--line)" }}>
-          <Preview report={preview.report} />
+          <Preview report={activeReport} />
           {/* 7. adım — kullanıcı onayı. Aynı dosya, önizlemenin sha256'sı gizli alanda. */}
           <form action={confirmAction} onSubmit={attach} className="flex flex-wrap items-center gap-2" id="v2-confirm-form">
             <input type="file" name="file" className="hidden" tabIndex={-1} aria-hidden="true" />
-            <input type="hidden" name="expectedSha256" value={preview.report.sha256} />
+            <input type="hidden" name="expectedSha256" value={activeReport.sha256} />
             <Submit label="ONAYLA VE İÇE AKTAR" pending="YAZILIYOR — TEK İŞLEM…" className="button-primary" />
             <span className="font-mono text-[10px] text-tone-3">
               {fileChangedSincePreview
