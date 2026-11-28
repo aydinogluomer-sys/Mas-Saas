@@ -216,6 +216,7 @@ export interface WriteContext {
   sheetId: string;
   importRowId: string;
   actorId: string;
+  legalEntityId?: string | null;
   seenBankFingerprints?: Map<string, number>;
 }
 
@@ -328,6 +329,127 @@ const lineage = (ctx: WriteContext, withRow = true): Record<string, unknown> => 
   ...(withRow ? { source_row_id: ctx.importRowId } : {}),
 });
 
+/**
+ * 0116 & 0122 (CSG-04): Aktif tüzel kişilik kapsamını (`app.current_legal_entity_id`) veya
+ * konsolide/CLI modunda varsayılan merkez tüzel kişiliği (`is_default = true`) çözer.
+ * İkincil bir tüzel kişilik (`is_default = false`) aktifken `payments`, `checks`, `loans`,
+ * `credit_facilities` tablolarına `NULL` yazılması RESTRICTIVE RLS (`matches_active_legal_entity`)
+ * tarafından reddedileceği için yeni domain satırları aktif `legal_entity_id` ile bağlanır.
+ */
+async function resolveActiveLegalEntityId(client: PoolClient): Promise<string | null> {
+  try {
+    const r = await client.query<{ legal_entity_id: string | null }>(
+      `select coalesce(
+         public.current_legal_entity_id(),
+         (select id from public.legal_entities where is_default = true limit 1)
+       )::text as legal_entity_id`,
+    );
+    return r.rows[0]?.legal_entity_id ?? null;
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === "42883" || code === "42P01" || code === "42703") return null;
+    throw err;
+  }
+}
+
+const PROGRESSED_CHECK_STATUSES = new Set([
+  "paid",
+  "collected",
+  "cleared",
+  "endorsed",
+  "discounted",
+  "in_portfolio",
+  "endorsed_to_vendor",
+  "in_bank_collection",
+  "in_bank_collateral",
+  "issued_to_vendor",
+  "bounced",
+  "returned",
+  "cancelled",
+]);
+
+/**
+ * DEC-F04-06 (`Flag, Never Mutate`): Kaynak kredi ve taksit bileşen mutabakat farkları
+ * sessizce düzeltilmez; kaynak değerler domain'e olduğu gibi yazılır ve fark için
+ * `reconciliation_mismatch` incelemesi açılır. Hem `dryRun` hem gerçek yazma aynı kontrolü
+ * yürüttüğü için önizleme ve yazma sayaçları birebir eşleşir.
+ */
+function reconciliationIssuesForReadyRow(
+  sheetName: string,
+  family: string,
+  row: ParsedRow,
+): Issue[] {
+  if (row.status !== "ready") return [];
+  const v = row.values;
+  const out: Issue[] = [];
+
+  if (family === "loan_installments") {
+    const total = num(v.toplam_tutar);
+    const principal = num(v.anapara_bileseni);
+    const interest = num(v.faiz_bileseni);
+    const tax = num(v.vergi_bileseni);
+
+    if (total !== null && principal !== null && interest !== null) {
+      if (tax !== null) {
+        const compSum = toDecimal(principal).round(2)
+          .plus(toDecimal(interest).round(2))
+          .plus(toDecimal(tax).round(2));
+        const totalDec = toDecimal(total).round(2);
+        const diff = compSum.minus(totalDec);
+        if (diff.abs().gt(toDecimal("0.01"))) {
+          out.push({
+            type: "reconciliation_mismatch",
+            severity: "medium",
+            sheet: sheetName,
+            row: row.rowIndex,
+            column: "Toplam Tutar",
+            message:
+              `Taksit bileşenleri toplamı (${compSum.toFixed(2)}) ≠ toplam tutar (${totalDec.toFixed(2)}), ` +
+              `fark ${diff.toFixed(2)}. Kaynak değerler değiştirilmedi; mutabakat için inceleyin.`,
+          });
+        }
+      } else {
+        const partialSum = toDecimal(principal).round(2).plus(toDecimal(interest).round(2));
+        const totalDec = toDecimal(total).round(2);
+        if (partialSum.minus(totalDec).gt(toDecimal("0.01"))) {
+          out.push({
+            type: "reconciliation_mismatch",
+            severity: "medium",
+            sheet: sheetName,
+            row: row.rowIndex,
+            column: "Toplam Tutar",
+            message:
+              `Anapara + faiz bileşeni (${partialSum.toFixed(2)}) toplam taksit tutarını (${totalDec.toFixed(2)}) aşıyor. ` +
+              "Kaynak değerler değiştirilmedi; mutabakat için inceleyin.",
+          });
+        }
+      }
+    }
+  } else if (family === "loans") {
+    const principal = num(v.anapara);
+    const totalPayment = num(v.toplam_odeme);
+    const financeCost = num(v.finansman_maliyeti);
+    if (principal !== null && totalPayment !== null && financeCost !== null) {
+      const diff = toDecimal(totalPayment).minus(toDecimal(principal)).minus(toDecimal(financeCost));
+      if (diff.abs().gt(1)) {
+        out.push({
+          type: "reconciliation_mismatch",
+          severity: "medium",
+          sheet: sheetName,
+          row: row.rowIndex,
+          column: "Finansman Maliyeti",
+          message:
+            `Toplam ödeme (${toDecimal(totalPayment).toFixed(2)}) − anapara (${toDecimal(principal).toFixed(2)}) ` +
+            `≠ finansman maliyeti (${toDecimal(financeCost).toFixed(2)}), sapma ${diff.round(2).toFixed(2)}. ` +
+            "Kaynak değerler değiştirilmedi; mutabakat için inceleyin.",
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
 /* ── 01 · Ödemeler ───────────────────────────────────────────────────────────────────── */
 
 const writePayment: FamilyWriter = async (ctx, row, entityId) => {
@@ -335,6 +457,18 @@ const writePayment: FamilyWriter = async (ctx, row, entityId) => {
   // Tutar boşsa `amount_confidence = 'unknown'`. 0 YAZILMAZ: sıfır "bu ödeme bedelsiz"
   // demektir, oysa burada bilinmeyen bir tutar var.
   const amount = num(v.tutar);
+  let preservedStatus = str(v.durum) ?? "active";
+  if (entityId && !str(v.durum)) {
+    const prevPay = await ctx.client.query<{ status: string }>(
+      "select status from public.payments where id = $1",
+      [entityId],
+    );
+    const prevStatus = prevPay.rows[0]?.status;
+    if (prevStatus && (prevStatus === "paused" || prevStatus === "archived")) {
+      preservedStatus = prevStatus;
+    }
+  }
+
   return upsertRow(ctx.client, "payments", entityId, {
     name: str(v.aciklama) ?? "(adsız ödeme)",
     description: str(v.notlar),
@@ -346,7 +480,8 @@ const writePayment: FamilyWriter = async (ctx, row, entityId) => {
     default_amount: amount,
     currency: str(v.para_birimi) ?? "TRY",
     amount_confidence: amount === null ? "unknown" : "known",
-    status: str(v.durum) ?? "active",
+    status: preservedStatus,
+    ...(entityId === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
     ...lineage(ctx),
   }, true);
 };
@@ -370,7 +505,7 @@ const writeCheck: FamilyWriter = async (ctx, row, entityId) => {
       [entityId],
     );
     const prevStatus = prevCheck.rows[0]?.status;
-    if (prevStatus && ["paid", "collected", "cleared", "endorsed", "discounted"].includes(prevStatus)) {
+    if (prevStatus && PROGRESSED_CHECK_STATUSES.has(prevStatus)) {
       preservedStatus = prevStatus;
     }
   }
@@ -381,12 +516,14 @@ const writeCheck: FamilyWriter = async (ctx, row, entityId) => {
     payee_party_id: await resolveParty(ctx.client, v.kime, "company"),
     payer_party_id: await resolveParty(ctx.client, v.kimden, "company"),
     bank_party_id: await resolveParty(ctx.client, v.banka, "bank"),
+    counterparty_label: str(v.kime) ?? str(v.kimden),
     amount: signed === null ? null : Math.abs(signed),
     signed_amount: signed,
     direction,
     currency: str(v.para_birimi) ?? "TRY",
     status: preservedStatus,
     notes: str(v.notlar),
+    ...(entityId === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
     ...lineage(ctx),
   }, true);
 };
@@ -425,6 +562,7 @@ const writeLoan: FamilyWriter = async (ctx, row, entityId) => {
     total_finance_cost: num(v.finansman_maliyeti),
     status: str(v.durum) ?? "active",
     notes: str(v.notlar),
+    ...(entityId === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
     ...lineage(ctx, true),
   }, true);
 };
@@ -470,7 +608,7 @@ const writeLoanInstallment: FamilyWriter = async (ctx, row, entityId) => {
       [existing],
     );
     const prev = prevInst.rows[0];
-    if (prev && (prev.status === "paid" || prev.status === "partial")) {
+    if (prev && (prev.status === "paid" || prev.status === "partial" || prev.status === "cancelled")) {
       preservedStatus = prev.status;
       preservedPaidAt = v.odeme_tarihi ?? prev.paid_at ?? null;
     }
@@ -1080,6 +1218,7 @@ const writeCreditFacility: FamilyWriter = async (ctx, row, entityId) => {
     expiry_date: v.bitis_tarihi ?? null,
     status: needsDeferredStatus ? "active" : targetStatus,
     notes: str(v.notlar),
+    ...(entityId === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
   }, true);
 
   if (drawnTarget !== null) {
@@ -1441,8 +1580,11 @@ export async function mapWorkbook(
         result.rowsMapped++;
       }
       // Gerçek yazmayla AYNI sayım: satır sorunları satırlarıyla, sayfa düzeyi sorunlar
-      // bir kez. Önizleme farklı sayarsa kullanıcıya yanlış sayı gösterirdi.
-      result.reviewsOpened += sheet.rows.reduce((n, r) => n + r.issues.length, 0);
+      // bir kez, mutabakat farkları (Flag, Never Mutate) her hazır satır için.
+      result.reviewsOpened += sheet.rows.reduce(
+        (n, r) => n + r.issues.length + reconciliationIssuesForReadyRow(sheet.sheet, sheet.family, r).length,
+        0,
+      );
       result.reviewsOpened += sheetLevelIssues(sheet).length;
     }
     result.reviewsOpened += parsed.issues.filter((i) => i.type === "unknown_sheet").length;
@@ -1450,6 +1592,7 @@ export async function mapWorkbook(
     return result;
   }
 
+  const legalEntityId = await resolveActiveLegalEntityId(client);
   const workbookId = await stageWorkbook(client, opts, parsed);
   result.workbookId = workbookId;
 
@@ -1490,6 +1633,10 @@ export async function mapWorkbook(
         await openReview(client, workbookId, sheetId, importRowId, issue);
         result.reviewsOpened++;
       }
+      for (const reconIssue of reconciliationIssuesForReadyRow(sheet.sheet, sheet.family, row)) {
+        await openReview(client, workbookId, sheetId, importRowId, reconIssue);
+        result.reviewsOpened++;
+      }
 
       let entityId: string | null = null;
       let wroteDomain = false;
@@ -1527,7 +1674,7 @@ export async function mapWorkbook(
           }
         }
 
-        const outcome = await writer({ client, workbookId, sheetId, importRowId, actorId: opts.actorId, seenBankFingerprints }, row, existing);
+        const outcome = await writer({ client, workbookId, sheetId, importRowId, actorId: opts.actorId, legalEntityId, seenBankFingerprints }, row, existing);
         entityId = outcome.id;
         bump(table, outcome.created ? "inserted" : "updated");
         wroteDomain = true;

@@ -192,3 +192,135 @@ describe("debtServiceByMonth", () => {
     expect(months[1].missingCount).toBe(1);
   });
 });
+
+describe("DEC-F04-01 & DEC-F04-02 · Çoklu para birimi yalıtımı (ASLA 1:1 döviz+TRY toplanmaz)", () => {
+  const mixedItems: MaturityItem[] = [
+    item({ id: "try-chk", dueDate: "2026-12-05", amount: 10000, currency: "TRY", direction: "outflow" }),
+    item({ id: "usd-chk", dueDate: "2026-12-18", amount: 1000, currency: "USD", direction: "outflow" }),
+  ];
+
+  it("groupMaturities: kur yokken 10.000 TRY + 1.000 USD ASLA 11.000 üretmez; USD ayrı kovada tutulur", () => {
+    const withoutFx = groupMaturities(mixedItems, "month");
+    expect(withoutFx).toHaveLength(1);
+    const dec = withoutFx[0];
+    expect(dec.knownOutflow).toBe(10000);
+    expect(dec.knownOutflow).not.toBe(11000);
+    expect(dec.pureTryOutflow).toBe(10000);
+    expect(dec.unconvertedForeignCount).toBe(1);
+    expect(dec.missingFxCurrencies).toEqual(["USD"]);
+    expect(dec.byCurrency).toEqual([
+      {
+        currency: "TRY",
+        count: 1,
+        knownOutflow: 10000,
+        knownInflow: 0,
+        missingCount: 0,
+        fxRate: 1,
+        tryOutflowEquivalent: 10000,
+        tryInflowEquivalent: 0,
+      },
+      {
+        currency: "USD",
+        count: 1,
+        knownOutflow: 1000,
+        knownInflow: 0,
+        missingCount: 0,
+        fxRate: null,
+        tryOutflowEquivalent: null,
+        tryInflowEquivalent: null,
+      },
+    ]);
+
+    const withFx = groupMaturities(mixedItems, "month", { USD: "30.0000" });
+    expect(withFx[0].knownOutflow).toBe(40000);
+    expect(withFx[0].pureTryOutflow).toBe(10000);
+    expect(withFx[0].unconvertedForeignCount).toBe(0);
+    expect(withFx[0].missingFxCurrencies).toEqual([]);
+    expect(withFx[0].byCurrency.find((c) => c.currency === "USD")?.tryOutflowEquivalent).toBe(30000);
+  });
+
+  it("maturityWindows (G06): 200 TRY + 100 USD -> kur varken 3.200 TRY, kur yokken 200 TRY + missingFx=['USD']", () => {
+    const g06Items: MaturityItem[] = [
+      item({ id: "g06-try", dueDate: "2026-11-30", amount: 200, currency: "TRY", direction: "outflow" }),
+      item({ id: "g06-usd", dueDate: "2026-12-02", amount: 100, currency: "USD", direction: "outflow" }),
+    ];
+
+    const [w7NoRate] = maturityWindows(g06Items, "2026-11-28", [7]);
+    expect(w7NoRate.knownOutflow).toBe(200);
+    expect(w7NoRate.knownOutflow).not.toBe(300);
+    expect(w7NoRate.unconvertedForeignCount).toBe(1);
+    expect(w7NoRate.missingFxCurrencies).toEqual(["USD"]);
+
+    const [w7WithRate] = maturityWindows(g06Items, "2026-11-28", [7], { USD: 30 });
+    expect(w7WithRate.knownOutflow).toBe(3200);
+    expect(w7WithRate.pureTryOutflow).toBe(200);
+    expect(w7WithRate.unconvertedForeignCount).toBe(0);
+    expect(w7WithRate.missingFxCurrencies).toEqual([]);
+  });
+
+  it("exposureBy (>0.40 eşiği): kursuz USD 1:1 TRY paydasına girmez; USD=30 verildiğinde gerçek yoğunlaşma bayraklanır", () => {
+    // HALK: 100.000 TRY, DENİZ: 10.000 USD (@ 30 = 300.000 TRY -> %75 yoğunlaşma!)
+    // Eski 1:1 hatasında 100.000 / 110.000 = %90,9 HALK bayraklanıp DENİZ (%9,1) gizleniyordu!
+    const rawItems = [
+      { key: "HALK", amount: 100000, currency: "TRY", direction: "outflow" as const },
+      { key: "DENİZ", amount: 10000, currency: "USD", direction: "outflow" as const },
+    ];
+
+    const noFx = exposureBy(rawItems, 0.4);
+    expect(noFx.knownTotal).toBe(100000);
+    expect(noFx.knownTotal).not.toBe(110000);
+    expect(noFx.unconvertedForeignCount).toBe(1);
+    expect(noFx.missingFxCurrencies).toEqual(["USD"]);
+    expect(noFx.byCurrency.USD).toMatchObject({
+      knownTotal: 10000,
+      entries: [{ key: "DENİZ", total: 10000, ratio: 1, flagged: true }],
+    });
+
+    const withFx = exposureBy(rawItems, 0.4, { USD: 30 });
+    expect(withFx.knownTotal).toBe(400000);
+    expect(withFx.unconvertedForeignCount).toBe(0);
+    expect(withFx.missingFxCurrencies).toEqual([]);
+    expect(withFx.entries[0]).toMatchObject({
+      key: "DENİZ",
+      outflowSum: 300000,
+      total: 300000,
+      ratio: 0.75,
+      flagged: true,
+    });
+    expect(withFx.entries[1]).toMatchObject({
+      key: "HALK",
+      outflowSum: 100000,
+      total: 100000,
+      ratio: 0.25,
+      flagged: false,
+    });
+  });
+
+  it("debtServiceByMonth: kısmi kurlarda (USD var, EUR yok) EUR kalemini 1:1 eklemez ve eksik kur olarak işaretler", () => {
+    const items: MaturityItem[] = [
+      item({ id: "t1", dueDate: "2026-12-15", amount: 36000, currency: "TRY", kind: "loan_installment" }),
+      item({ id: "u1", dueDate: "2026-12-18", amount: 1000, currency: "USD", kind: "check" }),
+      item({ id: "e1", dueDate: "2026-12-15", amount: 1700, currency: "EUR", kind: "loan_installment" }),
+    ];
+
+    const partialFx = debtServiceByMonth(items, { USD: 30, EUR: null });
+    expect(partialFx).toHaveLength(1);
+    expect(partialFx[0]).toMatchObject({
+      monthStart: "2026-12-01",
+      count: 3,
+      pureTryOutflow: 36000,
+      knownOutflow: 66000, // 36.000 TRY + (1.000 USD * 30), EUR 1.700 ASLA 1:1 eklenmez!
+      unconvertedForeignCount: 1,
+      missingFxCurrencies: ["EUR"],
+    });
+
+    const fullFx = debtServiceByMonth(items, { USD: 30, EUR: 33 });
+    expect(fullFx[0]).toMatchObject({
+      monthStart: "2026-12-01",
+      pureTryOutflow: 36000,
+      knownOutflow: 122100, // 36.000 + 30.000 + (1.700 * 33 = 56.100)
+      unconvertedForeignCount: 0,
+      missingFxCurrencies: [],
+    });
+  });
+});

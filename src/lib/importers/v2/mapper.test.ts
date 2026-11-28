@@ -270,3 +270,114 @@ describe("V2 olmayan dosya", () => {
     expect(fake.queries).toEqual([]);
   });
 });
+
+describe("F2.4 · 01-04 & 17 kredi/taksit mutabakatı, 0102 çek statü monotonluğu ve 0116 legal_entity_id", () => {
+  const ACTOR = "00000000-0000-0000-0000-000000000001";
+
+  it("04_KREDI_TAKSITLERI: anapara + faiz + vergi ≠ toplam_tutar farkını düzeltmeden (Flag, Never Mutate) incelemeye açar ve dryRun=write korur", async () => {
+    const wb = await buildFixtureWorkbook();
+    const ws = wb.getWorksheet("04_KREDI_TAKSITLERI")!;
+    const spec = sheetByName("04_KREDI_TAKSITLERI")!;
+    const badReconRow: Record<string, unknown> = {
+      loan_external_id: "KREDI-VAKIF-01",
+      taksit_no: 3,
+      vade_tarihi: "2024-12-18",
+      anapara_bileseni: 30000,
+      faiz_bileseni: 5000,
+      vergi_bileseni: 1000, // toplam bileşen = 36.000,00
+      toplam_tutar: 37500,  // 1.500,00 fark!
+      durum: "planned",
+    };
+    ws.addRow(spec.columns.map((c) => (c.key in badReconRow ? badReconRow[c.key] : null)));
+    const p = parseWorkbook(wb);
+
+    const preview = await mapWorkbook(asClient(new ReadOnlyFakeClient()), p, {
+      filename: "recon.xlsx",
+      actorId: ACTOR,
+      dryRun: true,
+    });
+    const fakeWrite = new RecordingFakeClient();
+    const written = await mapWorkbook(asWriter(fakeWrite), p, {
+      filename: "recon.xlsx",
+      actorId: ACTOR,
+    });
+
+    expect(preview.reviewsOpened).toBe(written.reviewsOpened);
+    expect(preview.rowsMapped).toBe(written.rowsMapped);
+
+    const reconReviews = fakeWrite.inserts("mapping_reviews").filter((v) => v[3] === "reconciliation_mismatch");
+    expect(reconReviews).toHaveLength(1);
+    expect(String(reconReviews[0]![5])).toContain("36000.00");
+    expect(String(reconReviews[0]![5])).toContain("37500.00");
+
+    // Kaynak değerler ASLA sessizce düzeltilmez (37500 olduğu gibi yazılır)
+    const instInserts = fakeWrite.inserts("loan_installments");
+    const row3 = instInserts.find((vals) => vals[1] === 3);
+    expect(row3).toBeDefined();
+    expect(row3![3]).toBe(37500);
+    expect(row3![4]).toBe(30000);
+    expect(row3![5]).toBe(5000);
+    expect(row3![6]).toBe(1000);
+  });
+
+  it("02_CEKLER: counterparty_label korur ve 0102 bordro statülerini (endorsed_to_vendor) yeniden importta ezmez", async () => {
+    class EndorsedCheckClient extends RecordingFakeClient {
+      override async query<T>(text: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+        if (text.trim().toLowerCase().startsWith("select status from public.checks where id = $1")) {
+          this.queries.push({ text, values });
+          return { rows: [{ status: "endorsed_to_vendor" } as T], rowCount: 1 };
+        }
+        return super.query<T>(text, values);
+      }
+    }
+
+    const fake = new EndorsedCheckClient({ "checks/CEK-001": "chk-existing-001" });
+    await mapWorkbook(asWriter(fake), parsed, { filename: "reimport.xlsx", actorId: ACTOR });
+
+    const checkUpdates = fake.queries.filter((q) =>
+      q.text.trim().toLowerCase().startsWith("update public.checks set"),
+    );
+    expect(checkUpdates).toHaveLength(1);
+    expect(checkUpdates[0]!.text).toContain("counterparty_label");
+    expect(checkUpdates[0]!.values).toContain("AKR");
+    expect(checkUpdates[0]!.values).toContain("endorsed_to_vendor");
+  });
+
+  it("0116 & CSG-04: aktif legal_entity_id çözüldüğünde payments, checks, loans ve credit_facilities kayıtlarına bağlanır", async () => {
+    const ENTITY_B = "22222222-2222-4222-8222-222222222222";
+
+    class ActiveEntityClient extends RecordingFakeClient {
+      override async query<T>(text: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+        if (text.toLowerCase().includes("public.current_legal_entity_id()")) {
+          this.queries.push({ text, values });
+          return { rows: [{ legal_entity_id: ENTITY_B } as T], rowCount: 1 };
+        }
+        return super.query<T>(text, values);
+      }
+    }
+
+    const fake = new ActiveEntityClient();
+    await mapWorkbook(asWriter(fake), parsed, { filename: "entity-b.xlsx", actorId: ACTOR });
+
+    for (const table of ["payments", "checks", "loans", "credit_facilities"]) {
+      const rows = fake.queries
+        .map((q) => {
+          const sql = q.text.trim().replace(/\s+/g, " ");
+          const m = /^insert into public\.([a-z0-9_]+)\s*\(([^)]+)\)/i.exec(sql);
+          if (!m || m[1]!.toLowerCase() !== table) return null;
+          return {
+            cols: m[2]!.split(",").map((c) => c.trim()),
+            values: q.values,
+          };
+        })
+        .filter((x): x is { cols: string[]; values: unknown[] } => x !== null);
+
+      expect(rows.length, `${table} insert sayısı`).toBeGreaterThan(0);
+      for (const r of rows) {
+        const idx = r.cols.indexOf("legal_entity_id");
+        expect(idx, `${table}.legal_entity_id kolonu`).toBeGreaterThanOrEqual(0);
+        expect(r.values[idx], `${table}.legal_entity_id değeri`).toBe(ENTITY_B);
+      }
+    }
+  });
+});

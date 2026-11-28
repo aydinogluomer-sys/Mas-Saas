@@ -580,7 +580,9 @@ export async function loadMaturityItems(pool: Pool | PoolClient): Promise<Maturi
       left join public.parties pb on pb.id=c.bank_party_id
       where c.status in ('planned','unknown','in_portfolio','in_bank_collection','in_bank_collateral','issued_to_vendor') and c.archived_at is null`);
     inst = await pool.query(`
-      select li.id, to_char(li.due_date,'YYYY-MM-DD') as due, li.amount, coalesce(l.currency, 'TRY') as currency, l.name
+      select li.id, to_char(li.due_date,'YYYY-MM-DD') as due,
+             (case when li.amount is null then null else greatest(li.amount - coalesce(li.paid_amount, 0), 0) end) as amount,
+             coalesce(l.currency, 'TRY') as currency, l.name
       from public.loan_installments li join public.loans l on l.id=li.loan_id
       where li.status in ('planned','unpaid','partial','late') and l.archived_at is null`);
   } catch (err) {

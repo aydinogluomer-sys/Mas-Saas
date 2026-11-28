@@ -1,0 +1,281 @@
+{
+  "schema_version": "mas-f2.4-payments-checks-loans-mapping-evidence-v1",
+  "metadata": {
+    "phase": "F2",
+    "feature": "F2.4",
+    "title": "Ödeme, Çek ve Kredi Eşleme (01_ODEMELER, 02_CEKLER, 03_KREDILER, 04_KREDI_TAKSITLERI, 17_KREDI_LIMITLERI), İlk Dashboard/Finansman Çoklu Döviz İzolasyonu ve GOLDEN_PR_ORACLE Paritesi",
+    "executed_at": "2026-11-28T17:16:30+03:00",
+    "base_sha": "7ee06cbfdbec74acd3871efbc4715fec703729b5",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.json",
+      "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.json"
+    ],
+    "authorized_write_paths": [
+      "src/lib/importers/v2/mapper.ts",
+      "src/lib/importers/v2/mapper.test.ts",
+      "src/lib/financing/rules.ts",
+      "src/lib/financing/rules.test.ts",
+      "src/lib/financing/engine.ts",
+      "src/lib/home/overview-snapshot.ts",
+      "src/lib/home/overview-snapshot.test.ts",
+      "scripts/import/v2-currency-safety.ts",
+      "tests/importers/f24-payments-checks-loans-oracle.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.json",
+      "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_financing_rules_and_engine_multi_currency_isolation": {
+      "decisions_enforced": ["DEC-F04-01", "DEC-F04-02"],
+      "files": [
+        "src/lib/financing/rules.ts",
+        "src/lib/financing/rules.test.ts",
+        "src/lib/financing/engine.ts"
+      ],
+      "functions_hardened": [
+        "summarizeMaturityCurrencies",
+        "groupMaturities",
+        "maturityWindows",
+        "exposureBy",
+        "debtServiceByMonth",
+        "loadMaturityItems"
+      ],
+      "verified_invariants": {
+        "mixed_10000_try_plus_1000_usd_without_fx": {
+          "known_outflow_try": 10000,
+          "forbidden_naive_sum_11000_prevented": true,
+          "unconverted_foreign_count": 1,
+          "missing_fx_currencies": ["USD"],
+          "by_currency": [
+            { "currency": "TRY", "knownOutflow": 10000, "tryOutflow": 10000, "fxRate": 1 },
+            { "currency": "USD", "knownOutflow": 1000, "tryOutflow": null, "fxRate": null }
+          ]
+        },
+        "mixed_10000_try_plus_1000_usd_with_usd_30": {
+          "pure_try_due30": 10000,
+          "consolidated_try_outflow": 40000,
+          "unconverted_foreign_count": 0,
+          "missing_fx_currencies": []
+        },
+        "golden_case_G06_200_try_plus_100_usd": {
+          "without_fx_known_try": 200,
+          "without_fx_missing_currencies": ["USD"],
+          "with_usd_30_consolidated_try": 3200
+        },
+        "concentration_threshold_0_40_guard": {
+          "without_fx_try_share_preserved": 1,
+          "with_usd_30_foreign_party_share": 0.9615384615384616,
+          "exceeds_0_40_threshold_only_via_valid_fx": true
+        },
+        "loan_installment_remaining_amount_sql": "greatest(li.amount - coalesce(li.paid_amount, 0), 0)"
+      }
+    },
+    "2_overview_snapshot_and_dual_cash_runway_fx_safety": {
+      "decisions_enforced": ["DEC-F04-01", "DEC-F04-02"],
+      "files": [
+        "src/lib/home/overview-snapshot.ts",
+        "src/lib/home/overview-snapshot.test.ts"
+      ],
+      "sql_cte_columns_added": [
+        "coalesce(c.currency, 'TRY') as currency",
+        "coalesce(l.currency, 'TRY') as currency",
+        "greatest(li.amount - coalesce(li.paid_amount, 0), 0)::text as amount"
+      ],
+      "verified_surfaces": [
+        "computeOverviewPrimary -> debtServiceByMonth(maturities, fxRateMap) -> debtPressureMonths",
+        "computeOverviewPrimary -> computeDualCashRunway (unrated FX excluded from 1:1 TRY cashflow; rated FX converted via big.js)",
+        "OverviewPrimarySnapshot.maturityMissingFxCurrencies & unconvertedForeignMaturityCount",
+        "computeOverviewSecondary -> check_maturity_30d & loan_service_30d (confidence='needs_review' when unrated FX maturities exist)"
+      ]
+    },
+    "3_v2_mappers_01_04_and_17_and_csg04_legal_entity": {
+      "files": [
+        "src/lib/importers/v2/mapper.ts",
+        "src/lib/importers/v2/mapper.test.ts"
+      ],
+      "sheets_covered": [
+        "01_ODEMELER",
+        "02_CEKLER",
+        "03_KREDILER",
+        "04_KREDI_TAKSITLERI",
+        "17_KREDI_LIMITLERI"
+      ],
+      "capabilities_verified": {
+        "01_ODEMELER": {
+          "instance_generation": "ensureWindow + generateInstancesForMonth",
+          "eom_day_clamping": {
+            "due_day": 31,
+            "2026_02": { "due_date": "2026-02-28", "note": "short_month_adjustment" },
+            "2026_03": { "due_date": "2026-03-31", "note": null },
+            "2028_02_leap": { "due_date": "2028-02-29", "note": "short_month_adjustment" }
+          },
+          "golden_G02_blank_vs_zero": {
+            "PR-ODM-G02-NULL": { "amount": null, "amount_status": "missing" },
+            "PR-ODM-G02-ZERO": { "amount": "0.00", "amount_status": "known" }
+          },
+          "golden_G03_partial_reversal_cancel": {
+            "principal_try": 30000,
+            "partial_paid_try": 12000,
+            "remaining_after_partial_try": 18000,
+            "remaining_after_reversal_try": 30000,
+            "remaining_after_cancel_try": 0,
+            "audit_actions_verified": [
+              "payment_instance.mark_partial",
+              "payment_instance.mark_unpaid",
+              "payment_instance.cancel"
+            ]
+          },
+          "status_monotonicity": ["paused", "archived"]
+        },
+        "02_CEKLER": {
+          "sign_contract": "signed_tutar < 0 => outflow, > 0 => inflow, amount = abs(signed_tutar)",
+          "counterparty_label_persisted": true,
+          "duplicate_check_review_opened": 2,
+          "bordro_0102_status_monotonicity": [
+            "in_portfolio",
+            "endorsed_to_vendor",
+            "in_bank_collection",
+            "in_bank_collateral",
+            "issued_to_vendor",
+            "cleared",
+            "bounced",
+            "returned",
+            "cancelled"
+          ]
+        },
+        "03_KREDILER_04_KREDI_TAKSITLERI_17_KREDI_LIMITLERI": {
+          "parent_child_link": "loan_installments.loan_id via import_external_keys('loans', loan_external_id)",
+          "orphan_parent_protection": "blocked_by_parent (0 domain rows written when parent loan is rejected or needs_review)",
+          "flag_never_mutate_reconciliation": {
+            "installment_component_rule": "|(anapara_bileseni + faiz_bileseni + vergi_bileseni) - toplam_tutar| > 0.01 => mapping_reviews(reconciliation_mismatch), source amount preserved verbatim",
+            "loan_cost_rule": "|(toplam_odeme - anapara) - finansman_maliyeti| > 1.00 => mapping_reviews(reconciliation_mismatch)",
+            "dry_run_write_counter_parity": true
+          },
+          "credit_facility_utilization_verified": [
+            { "currency": "TRY", "limit_amount": "500000.00", "drawn_amount": "150000.00", "available_amount": "350000.00" },
+            { "currency": "EUR", "limit_amount": "50000.00", "drawn_amount": "10000.00", "available_amount": "40000.00" }
+          ]
+        },
+        "csg04_multi_entity_rls_binding": {
+          "migrations": ["0116_group_entities_and_period_authority.sql", "0122_audit_hardening_schema_outbox_controls_entity_rls.sql"],
+          "tables_bound": ["payments", "checks", "loans", "credit_facilities"],
+          "secondary_entity_test": {
+            "entity_code": "MAS-SUB-F24",
+            "is_default": false,
+            "db_role": "mas_radar_finance_manager",
+            "rows_mapped": 16,
+            "rls_violations": 0
+          }
+        }
+      }
+    },
+    "4_disposable_db_and_golden_oracle_verification": {
+      "disposable_db_name": "mas_radar_f24_verify",
+      "live_db_name_untouched": "mas_radar_dev",
+      "migrations_applied": 125,
+      "latest_migration": "0125",
+      "golden_cutoff_date_istanbul": "2026-11-28",
+      "golden_due30_without_fx": {
+        "pure_try_due30": 81000,
+        "consolidated_try_due30": 81000,
+        "naive_mixed_sum_83700_prevented": true,
+        "missing_fx_currencies": ["EUR", "USD"],
+        "unconverted_foreign_maturity_count": 3
+      },
+      "golden_due30_with_tcmb_fx": {
+        "rates": { "USD": "30.0000", "EUR": "33.0000", "GBP": "38.0000" },
+        "pure_try_due30": 81000,
+        "consolidated_try_due30": 167100,
+        "facility_available_try": 1670000,
+        "missing_fx_currencies": [],
+        "unconverted_foreign_maturity_count": 0
+      },
+      "dropped_with_force": true,
+      "post_drop_pg_database_count": 0
+    }
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run src/lib/financing/rules.test.ts src/lib/financing/facilities.test.ts src/lib/home/overview-snapshot.test.ts src/lib/home/cockpit.test.ts src/lib/importers/v2/mapper.test.ts src/lib/importers/v2/domain-map.test.ts tests/contracts/source-authority-contract.test.ts tests/importers/f24-payments-checks-loans-oracle.test.ts",
+      "exit": 0,
+      "test_files": 8,
+      "tests_passed": 94,
+      "tests_skipped_without_db_env": 2
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f24_verify> DATABASE_URL=<swapped:mas_radar_f24_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f24_verify> DATABASE_URL=<swapped:mas_radar_f24_verify> node --import tsx scripts/import/v2-currency-safety.ts",
+      "exit": 0,
+      "assertions": 15
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f24_verify> DATABASE_URL=<swapped:mas_radar_f24_verify> node --import tsx scripts/import/v2-import-e2e.ts",
+      "exit": 0,
+      "assertions": 86
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f24_verify> DATABASE_URL=<swapped:mas_radar_f24_verify> node .\\node_modules\\vitest\\vitest.mjs run tests/importers/f24-payments-checks-loans-oracle.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 5,
+      "tests_skipped": 0
+    },
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "cmd /c .\\node_modules\\.bin\\eslint.cmd src/lib/financing/rules.ts src/lib/financing/rules.test.ts src/lib/financing/engine.ts src/lib/home/overview-snapshot.ts src/lib/home/overview-snapshot.test.ts src/lib/importers/v2/mapper.ts src/lib/importers/v2/mapper.test.ts scripts/import/v2-currency-safety.ts tests/importers/f24-payments-checks-loans-oracle.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu worktree'deki F2.4 değişiklikleri kamuya açık bir staging hedefine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F2.5",
+        "summary": "0116 / CSG-04 ikincil tüzel kişilik (legal_entity_id) bağlamasının 06_BANKA_HESAPLARI (cash_accounts), 08_FATURALAR (invoices), 11_PROJELER (projects) ve 12_BUTCE (budgets) yazıcılarına genişletilmesi."
+      },
+      {
+        "target_card": "F3.5 / F5.4 / F6.1-F6.3",
+        "summary": "DEC-F04-02 kapsamında F2.4 write_paths dışında kalan diğer okuma/rapor yüzeylerinde (facts/engine.ts#computeFinancingSnapshot, reports/engine.ts, reports/cfo-pack.ts, analytics/snapshots.ts, scenarios/engine.ts, production/engine.ts) kursuz 1:1 döviz toplamlarının kapatılması."
+      }
+    ]
+  }
+}

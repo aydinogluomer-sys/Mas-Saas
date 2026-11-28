@@ -14,7 +14,14 @@ import type ExcelJS from "exceljs";
 import { buildFixtureWorkbook } from "../../src/lib/importers/v2/fixture";
 import { parseWorkbook } from "../../src/lib/importers/v2/parser";
 import { mapWorkbook } from "../../src/lib/importers/v2/mapper";
-import { loadFinanceDashboard } from "../../src/lib/financing/engine";
+import { loadFinanceDashboard, loadMaturityItems } from "../../src/lib/financing/engine";
+import {
+  debtServiceByMonth,
+  exposureBy,
+  groupMaturities,
+  maturityWindows,
+} from "../../src/lib/financing/rules";
+import { loadOverviewPrimary } from "../../src/lib/home/overview-snapshot";
 import { requireDisposableOwnerDatabaseUrl } from "../db/owner-url";
 
 interface Check { ad: string; beklenen: unknown; gelen: unknown; gecti: boolean }
@@ -88,6 +95,39 @@ async function main(): Promise<void> {
     assert("saf TRY due30 toplamı USD tutarıyla kirlenmedi (10000)", 10000, izole.summary.due30);
     assert("iki çek de açık çek sayısında görünüyor", 2, izole.summary.openChecks);
     assert("kur yokken USD eksik kur listesinde dürüstçe raporlandı", ["USD"], izole.summary.missingFxCurrencies);
+
+    // F2.4 (DEC-F04-02): rules.ts ve overview-snapshot.ts yüzeylerinde 1:1 karışık döviz yasağı
+    const matItemsNoFx = await loadMaturityItems(pool);
+    const groupedNoFx = groupMaturities(matItemsNoFx, "month");
+    const winNoFx = maturityWindows(matItemsNoFx, TODAY, [30]);
+    const expNoFx = exposureBy(
+      matItemsNoFx.map((m) => ({ key: m.label, amount: m.amount, currency: m.currency, direction: m.direction })),
+    );
+    const debtNoFx = debtServiceByMonth(matItemsNoFx);
+    const ovPrimaryNoFx = await loadOverviewPrimary(pool, TODAY);
+
+    assert("groupMaturities kursuz 10.000 TRY + 1.000 USD için 10.000 TRY döner (11.000 DEĞİL)", 10000, groupedNoFx[0]?.knownOutflow);
+    assert("maturityWindows(30d) kursuz USD'yi missingFxCurrencies içinde raporlar", ["USD"], winNoFx[0]?.missingFxCurrencies);
+    assert("exposureBy kursuz USD'yi TRY paydasına 1:1 katmaz (10.000)", 10000, expNoFx.knownTotal);
+    assert("debtServiceByMonth kursuz 10.000 TRY döner", 10000, debtNoFx[0]?.knownOutflow);
+    assert("loadOverviewPrimary kursuz döviz vadelerini işaretler", ["USD"], ovPrimaryNoFx.maturityMissingFxCurrencies);
+
+    await client.query(
+      `insert into public.fx_rate_snapshots (base_currency, quote_currency, rate, rate_date, source, source_ref)
+       values ('USD', 'TRY', 30.0000, $1::date, 'tcmb', 'TCMB_EVDS_SYNTHETIC')
+       on conflict (base_currency, quote_currency, rate_date, source) do nothing`,
+      [TODAY],
+    );
+    const dashWithFx = await loadFinanceDashboard(pool, TODAY);
+    const debtWithFx = debtServiceByMonth(matItemsNoFx, { USD: "30.0000" });
+    const ovPrimaryWithFx = await loadOverviewPrimary(pool, TODAY);
+    assert("USD=30 kuru varken loadFinanceDashboard konsolide due30 = 40.000 TRY", 40000, dashWithFx.summary.due30ConsolidatedTry);
+    assert("USD=30 kuru varken saf TRY due30 yine 10.000 TRY kalır", 10000, dashWithFx.summary.due30);
+    assert("USD=30 kuru varken debtServiceByMonth = 40.000 TRY", 40000, debtWithFx[0]?.knownOutflow);
+    assert("USD=30 kuru varken loadOverviewPrimary eksik kur listesi boşalır", [], ovPrimaryWithFx.maturityMissingFxCurrencies);
+    await client.query("alter table public.fx_rate_snapshots disable trigger user");
+    await client.query("truncate public.fx_rate_snapshots");
+    await client.query("alter table public.fx_rate_snapshots enable trigger user");
 
     /* ── B · V2 ÇOKLU DÖVİZ IMPORT SÖZLEŞMESİ ───────────────────────────────────────── */
     console.log("\n── B · V2 ÇOKLU DÖVİZ IMPORT SÖZLEŞMESİ ──");

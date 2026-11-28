@@ -2,8 +2,29 @@
 // sources: docs/calculation-rules.md §Loan/§Checks + .claude/skills/mas-loan-check-analyst.
 // Invariants: null amount stays null (never zero); validators FLAG, never fix.
 
-import { decimal, money, ratioOrNull, zero, type Decimal } from "@/lib/money";
+import { decimal, money, rate, ratioOrNull, toDecimalOrNull, zero, type Decimal } from "@/lib/money";
 import { addMonths, dueDateFor, monthStartOf } from "@/lib/radar/rules";
+
+export type FxRateLookup = Record<string, string | number | null | undefined>;
+
+function normalizeCurrencyCode(raw?: string | null): string {
+  if (typeof raw !== "string") return "TRY";
+  const trimmed = raw.trim().toUpperCase();
+  return trimmed === "" ? "TRY" : trimmed;
+}
+
+function resolvePositiveFxRate(currency: string, fxRates?: FxRateLookup): Decimal | null {
+  if (currency === "TRY") return decimal(1);
+  if (!fxRates) return null;
+  const raw = fxRates[currency];
+  if (raw == null || raw === "") return null;
+  try {
+    const parsed = toDecimalOrNull(raw);
+    return parsed !== null && parsed.gt(0) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 /* ── signed amount semantics (calculation-rules §Checks) ── */
 
@@ -35,6 +56,17 @@ export interface MaturityItem {
   label: string;
 }
 
+export interface MaturityCurrencySlice {
+  currency: string;
+  count: number;
+  knownOutflow: number;
+  knownInflow: number;
+  missingCount: number;
+  fxRate: number | null;
+  tryOutflowEquivalent: number | null;
+  tryInflowEquivalent: number | null;
+}
+
 export interface MaturityBucket {
   key: string; // '2026-W28' (week) | '2026-07' (month)
   from: string;
@@ -42,9 +74,114 @@ export interface MaturityBucket {
   count: number;
   knownOutflow: number;
   knownInflow: number;
+  pureTryOutflow: number;
+  pureTryInflow: number;
   missingCount: number; // unknown amounts — counted & disclosed, never summed as 0
   unknownDirectionCount: number;
+  byCurrency: MaturityCurrencySlice[];
+  unconvertedForeignCount: number;
+  missingFxCurrencies: string[];
   items: MaturityItem[];
+}
+
+function summarizeMaturityCurrencies(
+  items: ReadonlyArray<MaturityItem>,
+  fxRates?: FxRateLookup,
+): {
+  knownOutflow: number;
+  knownInflow: number;
+  pureTryOutflow: number;
+  pureTryInflow: number;
+  byCurrency: MaturityCurrencySlice[];
+  unconvertedForeignCount: number;
+  missingFxCurrencies: string[];
+} {
+  const perCcy = new Map<
+    string,
+    { count: number; out: Decimal; inn: Decimal; missingCount: number; knownAmountCount: number }
+  >();
+
+  for (const it of items) {
+    const ccy = normalizeCurrencyCode(it.currency);
+    let entry = perCcy.get(ccy);
+    if (!entry) {
+      entry = { count: 0, out: zero(), inn: zero(), missingCount: 0, knownAmountCount: 0 };
+      perCcy.set(ccy, entry);
+    }
+    entry.count++;
+    if (it.amount == null) {
+      entry.missingCount++;
+    } else {
+      entry.knownAmountCount++;
+      if (it.direction === "outflow") entry.out = entry.out.plus(decimal(it.amount));
+      else if (it.direction === "inflow") entry.inn = entry.inn.plus(decimal(it.amount));
+    }
+  }
+
+  const sortedCurrencies = [...perCcy.keys()].sort((a, b) => {
+    if (a === "TRY") return -1;
+    if (b === "TRY") return 1;
+    return a.localeCompare(b);
+  });
+
+  let consolidatedOut = zero();
+  let consolidatedIn = zero();
+  let pureTryOut = zero();
+  let pureTryIn = zero();
+  let unconvertedForeignCount = 0;
+  const missingFxCurrencies: string[] = [];
+  const byCurrency: MaturityCurrencySlice[] = [];
+
+  for (const ccy of sortedCurrencies) {
+    const b = perCcy.get(ccy)!;
+    const nativeOut = money(b.out);
+    const nativeIn = money(b.inn);
+    if (ccy === "TRY") {
+      pureTryOut = b.out;
+      pureTryIn = b.inn;
+    }
+
+    const rateDec = resolvePositiveFxRate(ccy, fxRates);
+    if (rateDec !== null) {
+      const tryOutDec = decimal(money(b.out.times(rateDec)));
+      const tryInDec = decimal(money(b.inn.times(rateDec)));
+      consolidatedOut = consolidatedOut.plus(tryOutDec);
+      consolidatedIn = consolidatedIn.plus(tryInDec);
+      byCurrency.push({
+        currency: ccy,
+        count: b.count,
+        knownOutflow: nativeOut,
+        knownInflow: nativeIn,
+        missingCount: b.missingCount,
+        fxRate: rate(rateDec),
+        tryOutflowEquivalent: money(tryOutDec),
+        tryInflowEquivalent: money(tryInDec),
+      });
+    } else {
+      unconvertedForeignCount += b.knownAmountCount;
+      missingFxCurrencies.push(ccy);
+      byCurrency.push({
+        currency: ccy,
+        count: b.count,
+        knownOutflow: nativeOut,
+        knownInflow: nativeIn,
+        missingCount: b.missingCount,
+        fxRate: null,
+        tryOutflowEquivalent: null,
+        tryInflowEquivalent: null,
+      });
+    }
+  }
+
+  return {
+    knownOutflow: money(consolidatedOut),
+    knownInflow: money(consolidatedIn),
+    pureTryOutflow: money(pureTryOut),
+    pureTryInflow: money(pureTryIn),
+    byCurrency,
+    unconvertedForeignCount,
+    missingFxCurrencies,
+  };
 }
 
 export function addDaysISO(iso: string, days: number): string {
@@ -68,19 +205,18 @@ export function isoWeekOf(iso: string): { key: string; from: string; to: string 
 }
 
 /**
- * QA-F2: toplamlar ondalık birikir, yayımlanan tip değişmez.
- *
- * Buradaki `knownOutflow`/`knownInflow` yalnız GÖSTERİLEN toplamlardır — hiçbir eşik
- * karşılaştırması bunlara dayanmaz (kardeş `exposureBy`'ın aksine, orada `ratio > flagRatio`
- * cevabı çevirebiliyordu). Yine de `+=` float birikimini ondalığa çevirdik: gösterilen rakam
- * ile Postgres `sum()` arasında kuruş altı bir fark bırakmanın savunulur bir gerekçesi yok.
+ * DEC-F04-01 & DEC-F04-02: Farklı para birimleri asla kur çevrimi olmadan 1:1 toplanmaz.
+ * - `currency` belirtilmemiş veya `'TRY'` olanlar TRY kovasına girer.
+ * - `'USD' | 'EUR' | 'GBP'` kalemler `fxRates` verilmişse resmi kurla TRY'ye çevrilir;
+ *   kur verilmemişse veya eksikse `knownOutflow`/`knownInflow` toplamına 1:1 EKLENMEZ,
+ *   ayrı döviz kovalarında (`byCurrency`, `unconvertedForeignCount`, `missingFxCurrencies`) tutulur.
  */
 export function groupMaturities(
   items: MaturityItem[],
   granularity: "week" | "month",
+  fxRates?: FxRateLookup,
 ): MaturityBucket[] {
   const map = new Map<string, MaturityBucket>();
-  const sums = new Map<string, { out: Decimal; inn: Decimal }>();
   for (const it of [...items].sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))) {
     const g =
       granularity === "week"
@@ -93,25 +229,37 @@ export function groupMaturities(
     let b = map.get(g.key);
     if (!b) {
       b = {
-        key: g.key, from: g.from, to: g.to,
-        count: 0, knownOutflow: 0, knownInflow: 0,
-        missingCount: 0, unknownDirectionCount: 0, items: [],
+        key: g.key,
+        from: g.from,
+        to: g.to,
+        count: 0,
+        knownOutflow: 0,
+        knownInflow: 0,
+        pureTryOutflow: 0,
+        pureTryInflow: 0,
+        missingCount: 0,
+        unknownDirectionCount: 0,
+        byCurrency: [],
+        unconvertedForeignCount: 0,
+        missingFxCurrencies: [],
+        items: [],
       };
       map.set(g.key, b);
-      sums.set(g.key, { out: zero(), inn: zero() });
     }
-    const s = sums.get(g.key)!;
     b.count++;
     b.items.push(it);
     if (it.amount == null) b.missingCount++;
-    else if (it.direction === "outflow") s.out = s.out.plus(decimal(it.amount));
-    else if (it.direction === "inflow") s.inn = s.inn.plus(decimal(it.amount));
-    else b.unknownDirectionCount++;
+    else if (it.direction !== "outflow" && it.direction !== "inflow") b.unknownDirectionCount++;
   }
-  for (const [key, b] of map) {
-    const s = sums.get(key)!;
-    b.knownOutflow = money(s.out);
-    b.knownInflow = money(s.inn);
+  for (const b of map.values()) {
+    const summary = summarizeMaturityCurrencies(b.items, fxRates);
+    b.knownOutflow = summary.knownOutflow;
+    b.knownInflow = summary.knownInflow;
+    b.pureTryOutflow = summary.pureTryOutflow;
+    b.pureTryInflow = summary.pureTryInflow;
+    b.byCurrency = summary.byCurrency;
+    b.unconvertedForeignCount = summary.unconvertedForeignCount;
+    b.missingFxCurrencies = summary.missingFxCurrencies;
   }
   return [...map.values()].sort((a, b) => (a.from < b.from ? -1 : 1));
 }
@@ -123,33 +271,42 @@ export interface MaturityWindow {
   count: number;
   knownOutflow: number;
   knownInflow: number;
+  pureTryOutflow: number;
+  pureTryInflow: number;
   missingCount: number;
+  byCurrency: MaturityCurrencySlice[];
+  unconvertedForeignCount: number;
+  missingFxCurrencies: string[];
 }
 
 /**
  * Forward-looking windows [today, today+days). Overdue items are NOT window members.
- *
- * QA-F2: `groupMaturities` ile aynı gerekçe — pencere toplamları GÖSTERİM içindir, hiçbir
- * eşiği tetiklemez, ama yine de ondalık birikir ki ekrandaki rakam veritabanının toplamıyla
- * kuruşu kuruşuna aynı olsun.
+ * DEC-F04-01 & DEC-F04-02: Never mixes foreign currency 1:1 into TRY `knownOutflow`/`knownInflow`.
  */
 export function maturityWindows(
   items: MaturityItem[],
   todayISO: string,
   windows: number[] = [7, 14, 30],
+  fxRates?: FxRateLookup,
 ): MaturityWindow[] {
   return windows.map((days) => {
     const toExclusive = addDaysISO(todayISO, days);
     const win = items.filter((i) => i.dueDate >= todayISO && i.dueDate < toExclusive);
-    let outflow = zero(), inflow = zero(), missingCount = 0;
-    for (const i of win) {
-      if (i.amount == null) missingCount++;
-      else if (i.direction === "outflow") outflow = outflow.plus(decimal(i.amount));
-      else if (i.direction === "inflow") inflow = inflow.plus(decimal(i.amount));
-    }
+    const missingCount = win.reduce((n, i) => (i.amount == null ? n + 1 : n), 0);
+    const summary = summarizeMaturityCurrencies(win, fxRates);
     return {
-      days, from: todayISO, toExclusive, count: win.length,
-      knownOutflow: money(outflow), knownInflow: money(inflow), missingCount,
+      days,
+      from: todayISO,
+      toExclusive,
+      count: win.length,
+      knownOutflow: summary.knownOutflow,
+      knownInflow: summary.knownInflow,
+      pureTryOutflow: summary.pureTryOutflow,
+      pureTryInflow: summary.pureTryInflow,
+      missingCount,
+      byCurrency: summary.byCurrency,
+      unconvertedForeignCount: summary.unconvertedForeignCount,
+      missingFxCurrencies: summary.missingFxCurrencies,
     };
   });
 }
@@ -165,44 +322,18 @@ export interface ExposureEntry {
   flagged: boolean;
 }
 
-/**
- * QA-F2: birikim tam, yayımlanan şekil değişmedi.
- *
- * Bu fonksiyon `radar/rules.ts`'teki `concentration()` ile AYNI algoritmayı aynı 0,40 eşiğiyle
- * koşturur; ikisinden yalnız biri (concentration) Faz 17'de ondalığa çevrilmişti, bu ise
- * float `+=` ve float bölme üzerinde kalmıştı. Tek bir eşik karşılaştırması — `e.ratio >
- * flagRatio` — bir yuvarlama hatasının GÖSTERİLEN bir haneyi değil, CEVABIN KENDİSİNİ
- * çevirebildiği yerdir: ölçülen örnek, kuruşu kuruşuna 400.000,00 eden üç satırın float ile
- * 400.000,00000000006 vermesi ve 1.000.000,00 bilinen toplam karşısında oranı 0,4000000000000001
- * yapıp tam sınırdaki bir bankayı HAKSIZ YERE bayraklamasıdır. Ondalık birikimle oran tam 0,4
- * çıkar ve karşılaştırma `>` olduğu için sınırdaki kayıt bayraklanmaz.
- *
- * Çağıranlar ve testler yine düz sayı alır — sınır tipleri kımıldamadı; `concentration()`
- * bunu nasıl yaptıysa aynen öyle.
- */
-export function exposureBy(
-  items: Array<{ key: string | null; amount: number | null; direction: CheckDirection }>,
-  flagRatio = 0.4,
-): { entries: ExposureEntry[]; knownTotal: number; unknownCount: number } {
-  const acc = new Map<string, { out: Decimal; inn: Decimal }>();
-  let knownTotal = zero();
-  let unknownCount = 0;
-  for (const it of items) {
-    if (it.amount == null) {
-      unknownCount++;
-      continue;
-    }
-    // maruziyet iki yönü de mutlak değeriyle sayar (işaretli tutar semantiği yukarıda);
-    // açık sıfır ise hiçbir yoğunlaşmaya katkı vermez.
-    const v = decimal(it.amount).abs();
-    if (v.eq(0)) continue;
-    knownTotal = knownTotal.plus(v);
-    const k = it.key ?? "(atanmadı)";
-    const e = acc.get(k) ?? { out: zero(), inn: zero() };
-    if (it.direction === "outflow") e.out = e.out.plus(v);
-    else if (it.direction === "inflow") e.inn = e.inn.plus(v);
-    acc.set(k, e); // yönü bilinmeyen kayıt da anahtarı görünür kılar — gizlenmez
-  }
+export interface CurrencyExposureSummary {
+  entries: ExposureEntry[];
+  knownTotal: number;
+  unknownCount: number;
+}
+
+function finalizeExposureMap(
+  acc: Map<string, { out: Decimal; inn: Decimal }>,
+  knownTotal: Decimal,
+  unknownCount: number,
+  flagRatio: number,
+): CurrencyExposureSummary {
   const entries = [...acc.entries()]
     .map(([key, e]) => {
       const total = e.out.plus(e.inn);
@@ -211,9 +342,6 @@ export function exposureBy(
         outflowSum: money(e.out),
         inflowSum: money(e.inn),
         total: money(total),
-        // ratioOrNull payda bilinmiyorsa null döner; "bilinen toplam yok" ile "%0 yoğunlaşma"
-        // aynı cümle değildir, ama yayımlanan şekil sayı olduğu için null burada — sözleşmeyi
-        // değiştirmemek adına — eskisi gibi 0'a çöker.
         ratio: ratioOrNull(total, knownTotal) ?? 0,
         flagged: false,
       };
@@ -221,6 +349,109 @@ export function exposureBy(
     .sort((a, b) => b.total - a.total)
     .map((e) => ({ ...e, flagged: e.ratio > flagRatio }));
   return { entries, knownTotal: money(knownTotal), unknownCount };
+}
+
+/**
+ * QA-F2 & DEC-F04-02: Ondalık birikim + çoklu döviz yalıtımı (`> 0.40` yoğunlaşma eşiği dahil).
+ * - `currency` belirtilmemiş veya `'TRY'` olanlar doğrudan TRY kovasına girer.
+ * - Yabancı para kalemleri `fxRates` verilmişse resmi kurla TRY'ye çevrilerek konsolide yoğunlaşmaya
+ *   katılır; kur verilmemişse asla `1:1` TRY yoğunlaşmasına eklenmez, `byCurrency`,
+ *   `unconvertedForeignCount` ve `missingFxCurrencies` altında ayrı raporlanır.
+ */
+export function exposureBy(
+  items: Array<{
+    key: string | null;
+    amount: number | null;
+    currency?: string | null;
+    direction: CheckDirection;
+  }>,
+  flagRatio = 0.4,
+  fxRates?: FxRateLookup,
+): {
+  entries: ExposureEntry[];
+  knownTotal: number;
+  unknownCount: number;
+  byCurrency: Record<string, CurrencyExposureSummary>;
+  unconvertedForeignCount: number;
+  missingFxCurrencies: string[];
+} {
+  const perCcyAcc = new Map<
+    string,
+    { acc: Map<string, { out: Decimal; inn: Decimal }>; knownTotal: Decimal; unknownCount: number; knownItemCount: number }
+  >();
+  let totalUnknownCount = 0;
+
+  for (const it of items) {
+    const ccy = normalizeCurrencyCode(it.currency);
+    let bucket = perCcyAcc.get(ccy);
+    if (!bucket) {
+      bucket = { acc: new Map(), knownTotal: zero(), unknownCount: 0, knownItemCount: 0 };
+      perCcyAcc.set(ccy, bucket);
+    }
+
+    if (it.amount == null) {
+      totalUnknownCount++;
+      bucket.unknownCount++;
+      continue;
+    }
+
+    const v = decimal(it.amount).abs();
+    if (v.eq(0)) continue;
+
+    bucket.knownItemCount++;
+    bucket.knownTotal = bucket.knownTotal.plus(v);
+    const k = it.key ?? "(atanmadı)";
+    const e = bucket.acc.get(k) ?? { out: zero(), inn: zero() };
+    if (it.direction === "outflow") e.out = e.out.plus(v);
+    else if (it.direction === "inflow") e.inn = e.inn.plus(v);
+    bucket.acc.set(k, e);
+  }
+
+  const sortedCurrencies = [...perCcyAcc.keys()].sort((a, b) => {
+    if (a === "TRY") return -1;
+    if (b === "TRY") return 1;
+    return a.localeCompare(b);
+  });
+
+  const byCurrency: Record<string, CurrencyExposureSummary> = {};
+  const consolidatedAcc = new Map<string, { out: Decimal; inn: Decimal }>();
+  let consolidatedKnownTotal = zero();
+  let unconvertedForeignCount = 0;
+  const missingFxCurrencies: string[] = [];
+
+  for (const ccy of sortedCurrencies) {
+    const b = perCcyAcc.get(ccy)!;
+    byCurrency[ccy] = finalizeExposureMap(b.acc, b.knownTotal, b.unknownCount, flagRatio);
+
+    const rateDec = resolvePositiveFxRate(ccy, fxRates);
+    if (rateDec !== null) {
+      for (const [key, native] of b.acc.entries()) {
+        const tryOut = ccy === "TRY" ? native.out : decimal(money(native.out.times(rateDec)));
+        const tryIn = ccy === "TRY" ? native.inn : decimal(money(native.inn.times(rateDec)));
+        const cur = consolidatedAcc.get(key) ?? { out: zero(), inn: zero() };
+        cur.out = cur.out.plus(tryOut);
+        cur.inn = cur.inn.plus(tryIn);
+        consolidatedAcc.set(key, cur);
+        consolidatedKnownTotal = consolidatedKnownTotal.plus(tryOut).plus(tryIn);
+      }
+    } else if (b.knownItemCount > 0 || b.unknownCount > 0) {
+      unconvertedForeignCount += b.knownItemCount;
+      missingFxCurrencies.push(ccy);
+    }
+  }
+
+  const consolidated = finalizeExposureMap(
+    consolidatedAcc,
+    consolidatedKnownTotal,
+    totalUnknownCount,
+    flagRatio,
+  );
+  return {
+    ...consolidated,
+    byCurrency,
+    unconvertedForeignCount,
+    missingFxCurrencies,
+  };
 }
 
 /* ── loan installment schedule (derived due dates; amounts always from source) ── */
@@ -323,15 +554,28 @@ export interface DebtServiceMonth {
   count: number;
   knownOutflow: number;
   knownInflow: number;
+  pureTryOutflow: number;
+  pureTryInflow: number;
   missingCount: number;
+  byCurrency: MaturityCurrencySlice[];
+  unconvertedForeignCount: number;
+  missingFxCurrencies: string[];
 }
 
-export function debtServiceByMonth(items: MaturityItem[]): DebtServiceMonth[] {
-  return groupMaturities(items, "month").map((b) => ({
+export function debtServiceByMonth(
+  items: MaturityItem[],
+  fxRates?: FxRateLookup,
+): DebtServiceMonth[] {
+  return groupMaturities(items, "month", fxRates).map((b) => ({
     monthStart: b.from,
     count: b.count,
     knownOutflow: b.knownOutflow,
     knownInflow: b.knownInflow,
+    pureTryOutflow: b.pureTryOutflow,
+    pureTryInflow: b.pureTryInflow,
     missingCount: b.missingCount,
+    byCurrency: b.byCurrency,
+    unconvertedForeignCount: b.unconvertedForeignCount,
+    missingFxCurrencies: b.missingFxCurrencies,
   }));
 }

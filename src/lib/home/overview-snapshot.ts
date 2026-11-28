@@ -39,7 +39,7 @@ import {
   type CockpitFacts,
   type ExecutiveCockpitCard,
 } from "@/lib/home/cockpit";
-import { intOrNull, moneyOrNull, rate, rateOrNull, sumMoney } from "@/lib/money";
+import { decimal, intOrNull, money, moneyOrNull, rate, rateOrNull, sumMoney } from "@/lib/money";
 import {
   loadCanonicalKpis,
   loadCanonicalOutflow7dKpi,
@@ -132,6 +132,7 @@ export interface OverviewRawPrimary {
     id: string;
     due: string;
     amount: string | null;
+    currency?: string | null;
     direction: "inflow" | "outflow" | "unknown";
     kind: "check" | "loan_installment";
     label: string;
@@ -308,6 +309,8 @@ export interface OverviewPrimarySnapshot {
   closingSeries: { values: number[]; unknownCount: number };
   debtPressureMonths: number;
   maturities: MaturityItem[];
+  maturityMissingFxCurrencies?: string[];
+  unconvertedForeignMaturityCount?: number;
   heroPrimary: OverviewHeroPrimary;
   chartsByCurrency: Record<OverviewChartCurrency, OverviewCurrencyChartBundle>;
 }
@@ -715,16 +718,47 @@ export function computeOverviewPrimary(
   const weekTrendOmitted = weekRows.length - weekTrendValues.length;
   const closingSeries = closingTrend(months);
 
+  // FX Rate Map (TCMB) — DEC-F04-01 & DEC-F04-02: kur varken çevir, kur yoksa asla 1:1 TRY toplama!
+  const fxRateMap: Record<string, number> = { TRY: 1 };
+  const fxSummaryParts: string[] = [];
+  for (const fx of fxRates) {
+    const r = rateOrNull(fx.rate);
+    if (r != null && r > 0) {
+      const baseCcy = String(fx.base_currency).trim().toUpperCase();
+      fxRateMap[baseCcy] = r;
+      if (baseCcy === "USD" || baseCcy === "EUR") {
+        fxSummaryParts.push(
+          `${baseCcy} ${new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(r)}`,
+        );
+      }
+    }
+  }
+  const toTry = (amt: number, ccy: string): number | null => {
+    const normCcy = (ccy || "TRY").trim().toUpperCase() || "TRY";
+    if (normCcy === "TRY") return money(decimal(amt));
+    const r = fxRateMap[normCcy];
+    return r && r > 0 ? money(decimal(amt).times(decimal(r))) : null;
+  };
+
   const maturities: MaturityItem[] = raw.maturities.map((m) => ({
     id: m.id,
     dueDate: m.due,
     amount: moneyOrNull(m.amount),
+    currency: (m.currency ?? "TRY").trim().toUpperCase() || "TRY",
     direction: m.direction,
     kind: m.kind,
     label: m.label,
   }));
 
-  const debt = debtServiceByMonth(maturities);
+  const debt = debtServiceByMonth(maturities, fxRateMap);
+  const maturityMissingFxSet = new Set<string>();
+  let unconvertedForeignMaturityCount = 0;
+  for (const d of debt) {
+    unconvertedForeignMaturityCount += d.unconvertedForeignCount;
+    for (const ccy of d.missingFxCurrencies) maturityMissingFxSet.add(ccy);
+  }
+  const maturityMissingFxCurrencies = [...maturityMissingFxSet].sort();
+
   const overlay = overlayDebtService(
     months.map((m) => ({ monthStart: m.monthStart, closing: m.closing })),
     debt.map((d) => ({
@@ -736,6 +770,28 @@ export function computeOverviewPrimary(
   );
   const debtPressureMonths = overlay.filter((o) => o.pressure === "high").length;
 
+  const datedFlows: Array<{ dateISO: string; signedAmount: number }> = [];
+  for (const r of decodedInstances) {
+    if (!OPEN_STATUSES.has(r.status)) continue;
+    const rem = remainingOpenAmount(r.amount, r.paidAmount ?? null, r.status);
+    if (rem == null) continue;
+    const ccy = isReportingCurrency(r.currency)
+      ? "TRY"
+      : (r.currency ?? "TRY").trim().toUpperCase() || "TRY";
+    const conv = toTry(rem, ccy);
+    if (conv == null) continue;
+    datedFlows.push({ dateISO: r.due_date, signedAmount: -conv });
+  }
+  for (const m of maturities) {
+    if (m.amount == null || m.direction === "unknown") continue;
+    const conv = toTry(m.amount, m.currency ?? "TRY");
+    if (conv == null) continue;
+    datedFlows.push({
+      dateISO: m.dueDate,
+      signedAmount: m.direction === "inflow" ? conv : -conv,
+    });
+  }
+
   const projection = buildProjection(months);
   const runway = computeForwardCashRunway(months, monthStart);
   const currentMonthRow = months.find((m) => m.monthStart >= monthStart) ?? months[0] ?? null;
@@ -745,20 +801,7 @@ export function computeOverviewPrimary(
     todayISO,
     openingCash: currentMonthRow?.opening ?? currentMonthRow?.closing ?? null,
     minCashFloor: 0,
-    datedFlows: [
-      ...decodedInstances
-        .filter((r) => OPEN_STATUSES.has(r.status) && isReportingCurrency(r.currency))
-        .map((r) => ({
-          dateISO: r.due_date,
-          signedAmount: -(remainingOpenAmount(r.amount, r.paidAmount ?? null, r.status) ?? 0),
-        })),
-      ...maturities
-        .filter((m) => m.amount != null)
-        .map((m) => ({
-          dateISO: m.dueDate,
-          signedAmount: m.direction === "inflow" ? (m.amount ?? 0) : -(m.amount ?? 0),
-        })),
-    ],
+    datedFlows,
   });
   const runwayFact = {
     value: runway.value,
@@ -766,26 +809,6 @@ export function computeOverviewPrimary(
     explanation: runway.firstForwardNegativeMonth
       ? `Mevcut projeksiyonda kasa yaklaşık ${runway.runwayMonths} ay sonra negatif bölgeye geçiyor (${ym(runway.firstForwardNegativeMonth)}).`
       : `Mevcut ileri projeksiyon ufkunda (${runway.runwayMonths} ay) negatif kasa görünmüyor.`,
-  };
-
-  // FX Rate Map (TCMB)
-  const fxRateMap: Record<string, number> = { TRY: 1 };
-  const fxSummaryParts: string[] = [];
-  for (const fx of fxRates) {
-    const r = rateOrNull(fx.rate);
-    if (r != null && r > 0) {
-      fxRateMap[fx.base_currency] = r;
-      if (fx.base_currency === "USD" || fx.base_currency === "EUR") {
-        fxSummaryParts.push(
-          `${fx.base_currency} ${new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(r)}`,
-        );
-      }
-    }
-  }
-  const toTry = (amt: number, ccy: string): number | null => {
-    if (ccy === "TRY") return amt;
-    const r = fxRateMap[ccy];
-    return r && r > 0 ? round2(amt * r) : null;
   };
 
   // Treasury Position Summary (FIN-03 + TCMB Consolidated)
@@ -986,6 +1009,8 @@ export function computeOverviewPrimary(
     closingSeries,
     debtPressureMonths,
     maturities,
+    maturityMissingFxCurrencies,
+    unconvertedForeignMaturityCount,
     heroPrimary,
     chartsByCurrency,
   };
@@ -997,6 +1022,13 @@ export function computeOverviewSecondary(
 ): OverviewSecondarySnapshot {
   const todayISO = primary.today;
   const next30 = addDays(todayISO, 30);
+  const fxMap = primary.heroPrimary.fxRateMap;
+  const toTry = (amt: number, ccy: string): number | null => {
+    const normCcy = (ccy || "TRY").trim().toUpperCase() || "TRY";
+    if (normCcy === "TRY") return money(decimal(amt));
+    const r = fxMap[normCcy];
+    return r && r > 0 ? money(decimal(amt).times(decimal(r))) : null;
+  };
 
   const costs = raw.costModels.map((c) => ({
     breakEven: rateOrNull(c.break_even),
@@ -1046,12 +1078,24 @@ export function computeOverviewSecondary(
   const next30Maturities = primary.maturities.filter(
     (m) => m.dueDate >= todayISO && m.dueDate <= next30 && m.direction === "outflow",
   );
-  const checkLoad30 = sumMoney(
-    next30Maturities.filter((m) => m.kind === "check").map((m) => m.amount),
-  );
-  const loanLoad30 = sumMoney(
-    next30Maturities.filter((m) => m.kind === "loan_installment").map((m) => m.amount),
-  );
+  const missingCheckFx30 = new Set<string>();
+  const missingLoanFx30 = new Set<string>();
+  const checkConverted30: number[] = [];
+  const loanConverted30: number[] = [];
+  for (const m of next30Maturities) {
+    if (m.amount == null) continue;
+    const ccy = (m.currency ?? "TRY").trim().toUpperCase() || "TRY";
+    const conv = toTry(m.amount, ccy);
+    if (m.kind === "check") {
+      if (conv != null) checkConverted30.push(conv);
+      else missingCheckFx30.add(ccy);
+    } else {
+      if (conv != null) loanConverted30.push(conv);
+      else missingLoanFx30.add(ccy);
+    }
+  }
+  const checkLoad30 = sumMoney(checkConverted30);
+  const loanLoad30 = sumMoney(loanConverted30);
 
   const baseFacts: DecisionFact[] = [
     {
@@ -1123,9 +1167,12 @@ export function computeOverviewSecondary(
       key: "check_maturity_30d",
       title: "30 gün çek yükü",
       value: `${fmt0(checkLoad30)} TL`,
-      severity: hasRiskSeverity(checkLoad30 > 0, "medium"),
-      explanation: "Önümüzdeki 30 gün içindeki açık çek çıkışları.",
-      confidence: "source",
+      severity: hasRiskSeverity(checkLoad30 > 0 || missingCheckFx30.size > 0, "medium"),
+      explanation:
+        missingCheckFx30.size > 0
+          ? `Önümüzdeki 30 gün içindeki açık çek çıkışları (eksik kur nedeniyle 1:1 eklenmeyen döviz: ${[...missingCheckFx30].sort().join(", ")}).`
+          : "Önümüzdeki 30 gün içindeki açık çek çıkışları.",
+      confidence: missingCheckFx30.size > 0 ? "needs_review" : "source",
       freshness: todayISO,
       sourceHref: "/finance",
     },
@@ -1133,9 +1180,12 @@ export function computeOverviewSecondary(
       key: "loan_service_30d",
       title: "30 gün kredi taksiti",
       value: `${fmt0(loanLoad30)} TL`,
-      severity: hasRiskSeverity(loanLoad30 > 0, "medium"),
-      explanation: "Önümüzdeki 30 gün içindeki kredi taksit yükü.",
-      confidence: "source",
+      severity: hasRiskSeverity(loanLoad30 > 0 || missingLoanFx30.size > 0, "medium"),
+      explanation:
+        missingLoanFx30.size > 0
+          ? `Önümüzdeki 30 gün içindeki kredi taksit yükü (eksik kur nedeniyle 1:1 eklenmeyen döviz: ${[...missingLoanFx30].sort().join(", ")}).`
+          : "Önümüzdeki 30 gün içindeki kredi taksit yükü.",
+      confidence: missingLoanFx30.size > 0 ? "needs_review" : "source",
       freshness: todayISO,
       sourceHref: "/finance",
     },
@@ -1226,12 +1276,6 @@ export function computeOverviewSecondary(
   }
 
   // Decode Working Capital, AR/AP, Credit Facilities, Covenants, Budget, FX Exposure & Exceptions
-  const fxMap = primary.heroPrimary.fxRateMap;
-  const toTry = (amt: number, ccy: string): number | null => {
-    if (ccy === "TRY") return amt;
-    const r = fxMap[ccy];
-    return r && r > 0 ? round2(amt * r) : null;
-  };
 
   const wc = raw.wcRow ?? null;
   const dsoDays = wc ? rateOrNull(wc.dso_days as string | number | null) : null;
@@ -1484,6 +1528,7 @@ async function fetchOverviewPrimaryUncached(
          'chk:' || c.id::text as id,
          to_char(c.maturity_date, 'YYYY-MM-DD') as due,
          c.amount::text as amount,
+         coalesce(c.currency, 'TRY') as currency,
          c.direction::text as direction,
          'check'::text as kind,
          coalesce(c.counterparty_label, 'çek') as label
@@ -1494,7 +1539,8 @@ async function fetchOverviewPrimaryUncached(
        select
          'ins:' || li.id::text as id,
          to_char(li.due_date, 'YYYY-MM-DD') as due,
-         li.amount::text as amount,
+         (case when li.amount is null then null else greatest(li.amount - coalesce(li.paid_amount, 0), 0) end)::text as amount,
+         coalesce(l.currency, 'TRY') as currency,
          'outflow'::text as direction,
          'loan_installment'::text as kind,
          l.name as label
@@ -1616,6 +1662,7 @@ async function fetchOverviewPrimaryUncached(
          'chk:' || c.id::text as id,
          to_char(c.maturity_date, 'YYYY-MM-DD') as due,
          c.amount::text as amount,
+         'TRY'::text as currency,
          c.direction::text as direction,
          'check'::text as kind,
          coalesce(c.counterparty_label, 'çek') as label
@@ -1626,6 +1673,7 @@ async function fetchOverviewPrimaryUncached(
          'ins:' || li.id::text as id,
          to_char(li.due_date, 'YYYY-MM-DD') as due,
          li.amount::text as amount,
+         'TRY'::text as currency,
          'outflow'::text as direction,
          'loan_installment'::text as kind,
          l.name as label
