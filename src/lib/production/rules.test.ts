@@ -96,6 +96,30 @@ describe("partProfitability", () => {
     expect(p.estimatedTornaCost).toBeNull();
     expect(p.estimatedFrezeCost).toBeCloseTo(300 * 55 * 20.128, 0);
     expect(p.missingOperationTime).toBe(false);
+    expect(p.confidence).toBe("estimated");
+  });
+  it("NULL sale price (revenue: null) → needs_review and null revenue/margin (never 0)", () => {
+    const p = partProfitability(
+      { code: "Z-NULL", name: "null-price", quantity: 30, tornaMinutesPerUnit: 6, frezeMinutesPerUnit: 4, revenue: null },
+      15, 15,
+    );
+    expect(p.missingOperationTime).toBe(false);
+    expect(p.estimatedTotalCost).toBe(4500);
+    expect(p.estimatedRevenue).toBeNull();
+    expect(p.estimatedMargin).toBeNull();
+    expect(p.marginRate).toBeNull();
+    expect(p.confidence).toBe("needs_review");
+  });
+  it("explicit ZERO sale price (revenue: 0) → real negative margin, distinct from NULL", () => {
+    const p = partProfitability(
+      { code: "Z-ZERO", name: "warranty-free", quantity: 10, tornaMinutesPerUnit: 4, frezeMinutesPerUnit: 0, revenue: 0 },
+      15, 15,
+    );
+    expect(p.estimatedTotalCost).toBe(600);
+    expect(p.estimatedRevenue).toBe(0);
+    expect(p.estimatedMargin).toBe(-600);
+    expect(p.marginRate).toBeNull();
+    expect(p.confidence).toBe("estimated");
   });
 });
 

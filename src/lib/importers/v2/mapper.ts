@@ -25,7 +25,15 @@ import {
   computeCrossChannelDedupeHash,
   normalizeRefToken,
 } from "../../integrations/parasut/mappers";
-import { recomputeCostModelRollup } from "../../production/engine";
+import {
+  recomputeCostModelRollup,
+  syncV2ProductionModelsWithClient,
+} from "../../production/engine";
+import {
+  loadLatestSpotRatesToTry,
+  normalizeCurrency,
+  type SpotRateMap,
+} from "../../production/fx-rates";
 import { toDecimal } from "../../money";
 import { sheetByName } from "./contract";
 import type { WorkbookParseResult, SheetResult, ParsedRow, Issue, Severity } from "./parser";
@@ -145,7 +153,11 @@ export interface MapperResult {
 const REVIEW_SEVERITY: Record<Severity, string> = { low: "low", medium: "medium", high: "high" };
 
 export type MapperIssue = Omit<Issue, "type"> & {
-  type: Issue["type"] | "cross_source_invoice_conflict";
+  type:
+    | Issue["type"]
+    | "cross_source_invoice_conflict"
+    | "unknown_cost_category"
+    | "unrated_foreign_cost_item";
 };
 
 /**
@@ -231,6 +243,8 @@ export interface WriteContext {
   legalEntityId?: string | null;
   seenBankFingerprints?: Map<string, number>;
   seenCrossChannelBankIds?: Set<string>;
+  seenPartCodes?: Set<string>;
+  seenCostItemKeys?: Set<string>;
 }
 
 /**
@@ -1696,9 +1710,29 @@ function normRatio(raw: unknown): number | null {
 
 const writeProductionPart: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
-  return upsertRow(ctx.client, "production_parts", entityId, {
-    part_code: str(v.parca_kodu),
-    part_name: str(v.parca_adi) ?? str(v.parca_kodu) ?? "(adsız parça)",
+  const partCode = str(v.parca_kodu);
+  let resolvedEntityId = entityId;
+  if (!resolvedEntityId && partCode) {
+    const codeKey = partCode.toLocaleUpperCase("tr-TR");
+    const collisionInSameSheet = ctx.seenPartCodes?.has(codeKey) ?? false;
+    ctx.seenPartCodes?.add(codeKey);
+    if (!collisionInSameSheet) {
+      const byCode = await ctx.client.query<{ id: string }>(
+        `select id from public.production_parts
+          where lower(part_code) = lower($1)
+          order by created_at asc
+          limit 1`,
+        [partCode],
+      );
+      resolvedEntityId = byCode.rows[0]?.id ?? null;
+    }
+  } else if (partCode) {
+    ctx.seenPartCodes?.add(partCode.toLocaleUpperCase("tr-TR"));
+  }
+
+  return upsertRow(ctx.client, "production_parts", resolvedEntityId, {
+    part_code: partCode,
+    part_name: str(v.parca_adi) ?? partCode ?? "(adsız parça)",
     quantity: num(v.adet),
     // BOŞ ≠ SIFIR burada da geçerli: ölçülmemiş süre null kalır, "0 dakika" yazılmaz.
     torna_minutes: num(v.torna_dk),
@@ -1740,20 +1774,319 @@ const writeMachineAsset: FamilyWriter = async (ctx, row, entityId) => {
   }, false);
 };
 
-/**
- * Aile → domain yazıcısı.
- *
- * `cost` (15_MALIYET) BİLEREK YOK ve bu bir gecikme değil, bir karar. Şablon UZUN biçimde
- * (her satır bir maliyet kalemi), `cost_models` ise GENİŞ biçimde (ayda tek satır, her
- * kalem ayrı kolon). Uzunu genişe çevirmek `maliyet_kategorisi` serbest metnini kolon adına
- * eşlemeyi gerektirir; "Yemek", "yemek gideri", "YEMEK" hepsi gelir ve yanlış tahmin
- * maliyeti yanlış kolona yazıp başabaş fiyatını sessizce bozar. Gerekçe `domain-map.ts`
- * içinde kolon kolon yazılı.
- *
- * Yazıcısı olmayan aile kaybolmaz: satırları hazırlık katmanına yazılır ve sonuçta
- * `stagedOnlyFamilies` altında ADIYLA raporlanır.
- */
-/* ── 15 · Sabit maliyet kalemleri (0103 cost_model_items + cost_models toplamı) ──────── */
+/* ── 15 · Sabit maliyet kalemleri & kanonik kategori sözlüğü (DEC-F04-04 / F2.6) ────── */
+
+export interface CanonicalCostCategorySpec {
+  readonly code: string;
+  readonly label: string;
+  readonly aliases: readonly string[];
+}
+
+export const CANONICAL_V2_COST_CATEGORIES: readonly CanonicalCostCategorySpec[] = Object.freeze([
+  {
+    code: "labor",
+    label: "İşçilik ve Personel",
+    aliases: [
+      "iscilik",
+      "atolye iscilik",
+      "atolye iscilik ve enerji",
+      "iscilik ve enerji",
+      "iscilik ve personel",
+      "personel",
+      "personel gideri",
+      "personel giderleri",
+      "maas",
+      "maas ve sgk",
+      "ucret",
+      "sgk",
+      "direkt iscilik",
+      "endirekt iscilik",
+      "fazla mesai",
+      "mesai",
+      "mesai iscilik",
+    ],
+  },
+  {
+    code: "food",
+    label: "Yemek ve İaşe",
+    aliases: ["yemek", "yemek gideri", "personel yemek", "iase", "yemek ve iase"],
+  },
+  {
+    code: "shuttle",
+    label: "Servis ve Ulaşım",
+    aliases: ["servis", "servis gideri", "personel servis", "ulasim", "servis ve ulasim", "nakliye"],
+  },
+  {
+    code: "insurance",
+    label: "Sigorta ve İSG",
+    aliases: [
+      "sigorta",
+      "saglik sigortasi",
+      "makine sigortasi",
+      "isyeri sigortasi",
+      "kasko",
+      "isg",
+      "is sagligi ve guvenligi",
+      "sigorta ve isg",
+    ],
+  },
+  {
+    code: "rent",
+    label: "Kira",
+    aliases: ["kira", "kira gideri", "fabrika kirasi", "atolye kirasi", "isyeri kirasi", "depo kirasi", "stopaj"],
+  },
+  {
+    code: "energy",
+    label: "Elektrik ve Enerji",
+    aliases: [
+      "elektrik",
+      "enerji",
+      "elektrik ve enerji",
+      "elektrik enerji",
+      "dogalgaz",
+      "su",
+      "yakit",
+      "endustriyel enerji",
+    ],
+  },
+  {
+    code: "maintenance",
+    label: "Bakım ve Onarım",
+    aliases: [
+      "bakim",
+      "onarim",
+      "bakim onarim",
+      "bakim ve onarim",
+      "makine bakim",
+      "makine bakim onarim",
+      "periyodik bakim",
+      "kalibrasyon",
+    ],
+  },
+  {
+    code: "depreciation",
+    label: "Amortisman",
+    aliases: ["amortisman", "makine amortismani", "ekipman amortismani", "yipranma"],
+  },
+  {
+    code: "manufacturing_overhead",
+    label: "Sabit Genel Üretim",
+    aliases: [
+      "genel uretim",
+      "sabit genel uretim",
+      "genel uretim gideri",
+      "genel uretim giderleri",
+      "mesaili toplam uretim gideri",
+      "toplam uretim gideri",
+      "uretim genel gider",
+      "atolye genel gider",
+    ],
+  },
+  {
+    code: "admin_overhead",
+    label: "Genel Yönetim",
+    aliases: [
+      "genel yonetim",
+      "genel yonetim gideri",
+      "genel yonetim giderleri",
+      "idari gider",
+      "idari giderler",
+      "muhasebe",
+      "musavirlik",
+      "iletisim",
+      "internet",
+      "ofis giderleri",
+      "vergi resim harc",
+    ],
+  },
+  {
+    code: "consumables",
+    label: "Malzeme ve Sarf",
+    aliases: [
+      "malzeme",
+      "sarf",
+      "malzeme sarf",
+      "malzeme ve sarf",
+      "sarf malzeme",
+      "sarf malzemesi",
+      "kesici takim",
+      "takim",
+      "sogutma sivisi",
+      "yag",
+      "ambalaj",
+      "yardimci malzeme",
+    ],
+  },
+  {
+    code: "financing",
+    label: "Finansman",
+    aliases: [
+      "finansman",
+      "finansman gideri",
+      "finansman giderleri",
+      "kredi faizi",
+      "leasing",
+      "banka komisyonu",
+    ],
+  },
+  {
+    code: "other_fixed",
+    label: "Diğer Sabit",
+    aliases: [
+      "diger sabit",
+      "diger sabit gider",
+      "diger sabit giderler",
+      "diger sabit maliyet",
+      "sabit diger",
+    ],
+  },
+  {
+    code: "other_variable",
+    label: "Diğer Değişken",
+    aliases: [
+      "diger degisken",
+      "diger degisken gider",
+      "diger degisken giderler",
+      "diger degisken maliyet",
+      "degisken diger",
+    ],
+  },
+]);
+
+export function normalizeCostCategoryKey(raw: string): string {
+  return raw
+    .trim()
+    .toLocaleLowerCase("tr-TR")
+    .replace(/ı/g, "i")
+    .replace(/ğ/g, "g")
+    .replace(/ü/g, "u")
+    .replace(/ş/g, "s")
+    .replace(/ö/g, "o")
+    .replace(/ç/g, "c")
+    .replace(/[â]/g, "a")
+    .replace(/[î]/g, "i")
+    .replace(/[û]/g, "u")
+    .replace(/[/\\,&+\-_.()]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const COST_CATEGORY_LOOKUP: ReadonlyMap<string, CanonicalCostCategorySpec> = (() => {
+  const map = new Map<string, CanonicalCostCategorySpec>();
+  for (const spec of CANONICAL_V2_COST_CATEGORIES) {
+    map.set(normalizeCostCategoryKey(spec.label), spec);
+    for (const alias of spec.aliases) {
+      map.set(normalizeCostCategoryKey(alias), spec);
+    }
+  }
+  return map;
+})();
+
+export function resolveCanonicalCostCategory(raw: unknown): CanonicalCostCategorySpec | null {
+  if (typeof raw !== "string") return null;
+  const key = normalizeCostCategoryKey(raw);
+  if (!key) return null;
+  return COST_CATEGORY_LOOKUP.get(key) ?? null;
+}
+
+interface CostRowInspection {
+  unknownCategoryIssue: MapperIssue | null;
+  unratedFxIssue: MapperIssue | null;
+  scenarioParamConflictIssue: MapperIssue | null;
+}
+
+function inspectCostSheetRows(
+  sheet: SheetResult,
+  spotRates: SpotRateMap,
+): Map<ParsedRow, CostRowInspection> {
+  const out = new Map<ParsedRow, CostRowInspection>();
+  if (sheet.family !== "cost") return out;
+
+  const scenarioParams = new Map<string, { hours: number | null; eff: number | null; firstRow: number }>();
+
+  for (const row of sheet.rows) {
+    if (row.status !== "ready") continue;
+    const rawCat = str(row.values.maliyet_kategorisi);
+    const canonical = resolveCanonicalCostCategory(rawCat);
+    if (!canonical) {
+      out.set(row, {
+        unknownCategoryIssue: {
+          type: "unknown_cost_category",
+          severity: "medium",
+          sheet: sheet.sheet,
+          row: row.rowIndex,
+          column: "Maliyet Kategorisi",
+          message:
+            `15_MALIYET satır ${row.rowIndex}: '${rawCat ?? ""}' kanonik maliyet kategori sözlüğünde ` +
+            "tanımlı değil. Satır uydurma bir sınıfa sokulmadı ve başabaş toplamına eklenmedi; " +
+            "kategori eşlemesini inceleyin.",
+        },
+        unratedFxIssue: null,
+        scenarioParamConflictIssue: null,
+      });
+      continue;
+    }
+
+    const scenario = str(row.values.senaryo) ?? "normal";
+    const rowHours = num(row.values.aylik_calisma_saati);
+    const rowEff = normRatio(row.values.verim_orani);
+    let scenarioParamConflictIssue: MapperIssue | null = null;
+
+    const prev = scenarioParams.get(scenario);
+    if (!prev) {
+      scenarioParams.set(scenario, {
+        hours: rowHours,
+        eff: rowEff,
+        firstRow: row.rowIndex,
+      });
+    } else {
+      const hoursMismatch =
+        rowHours !== null && prev.hours !== null && Math.abs(rowHours - prev.hours) > 1e-6;
+      const effMismatch =
+        rowEff !== null && prev.eff !== null && Math.abs(rowEff - prev.eff) > 1e-6;
+      if (hoursMismatch || effMismatch) {
+        scenarioParamConflictIssue = {
+          type: "reconciliation_mismatch",
+          severity: "medium",
+          sheet: sheet.sheet,
+          row: row.rowIndex,
+          column: hoursMismatch ? "Aylık Çalışma Saati" : "Verim Oranı",
+          message:
+            `15_MALIYET '${scenario}' senaryosunda satır ${row.rowIndex} kapasite parametresi ` +
+            `(saat=${rowHours ?? "—"}, verim=${rowEff ?? "—"}) satır ${prev.firstRow} ` +
+            `(saat=${prev.hours ?? "—"}, verim=${prev.eff ?? "—"}) ile çelişiyor. ` +
+            "Kaynak değerler değiştirilmedi; senaryo parametre tutarlılığını inceleyin.",
+        };
+      }
+      if (prev.hours === null && rowHours !== null) prev.hours = rowHours;
+      if (prev.eff === null && rowEff !== null) prev.eff = rowEff;
+    }
+
+    const ccy = normalizeCurrency(str(row.values.para_birimi) ?? "TRY");
+    let unratedFxIssue: MapperIssue | null = null;
+    if (ccy !== "TRY" && !(spotRates[ccy] && spotRates[ccy].rate > 0)) {
+      unratedFxIssue = {
+        type: "unrated_foreign_cost_item",
+        severity: "medium",
+        sheet: sheet.sheet,
+        row: row.rowIndex,
+        column: "Para Birimi",
+        message:
+          `15_MALIYET satır ${row.rowIndex}: '${ccy}' para birimi için güncel TCMB döviz kuru ` +
+          "bulunamadı. Kalem 1:1 TRY toplamına katılmadı (başabaş hesabından hariç tutuldu); " +
+          "kur güncellendiğinde otomatik dahil edilecektir.",
+      };
+    }
+
+    out.set(row, {
+      unknownCategoryIssue: null,
+      unratedFxIssue,
+      scenarioParamConflictIssue,
+    });
+  }
+
+  return out;
+}
 
 const writeCostModelItem: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
@@ -1778,7 +2111,11 @@ const writeCostModelItem: FamilyWriter = async (ctx, row, entityId) => {
     costModelId = existingModel.rows[0].id;
   } else {
     const capRes = await ctx.client.query<{ id: string }>(
-      `select id from public.capacity_models order by created_at desc limit 1`,
+      `select id from public.capacity_models
+        where coalesce(scenario_type, 'normal') = $1
+        order by (source_sheet_id is null) desc, created_at desc
+        limit 1`,
+      [scenario],
     );
     const insModel = await ctx.client.query<{ id: string }>(
       `insert into public.cost_models
@@ -1790,11 +2127,34 @@ const writeCostModelItem: FamilyWriter = async (ctx, row, entityId) => {
     costModelId = insModel.rows[0].id;
   }
 
-  const res = await upsertRow(ctx.client, "cost_model_items", entityId, {
+  const desc = str(v.aciklama);
+  let resolvedEntityId = entityId;
+  const naturalSlotKey = `${costModelId}|${scenario}|${normalizeCostCategoryKey(category)}|${(desc ?? "").toLocaleLowerCase("tr-TR")}`;
+  if (!resolvedEntityId) {
+    const collisionInSameSheet = ctx.seenCostItemKeys?.has(naturalSlotKey) ?? false;
+    ctx.seenCostItemKeys?.add(naturalSlotKey);
+    if (!collisionInSameSheet) {
+      const byNat = await ctx.client.query<{ id: string }>(
+        `select id from public.cost_model_items
+          where cost_model_id = $1
+            and scenario_type = $2
+            and lower(cost_category) = lower($3)
+            and coalesce(lower(description), '') = coalesce(lower($4), '')
+          order by created_at asc
+          limit 1`,
+        [costModelId, scenario, category, desc],
+      );
+      resolvedEntityId = byNat.rows[0]?.id ?? null;
+    }
+  } else {
+    ctx.seenCostItemKeys?.add(naturalSlotKey);
+  }
+
+  const res = await upsertRow(ctx.client, "cost_model_items", resolvedEntityId, {
     cost_model_id: costModelId,
     scenario_type: scenario,
     cost_category: category,
-    description: str(v.aciklama),
+    description: desc,
     monthly_amount: monthlyAmount,
     currency: str(v.para_birimi) ?? "TRY",
     staff_count: num(v.personel_sayisi),
@@ -2183,6 +2543,19 @@ export async function mapWorkbook(
     // YALNIZ okuma yapılır (`CSG-01` ve `CSG-02` dahil tam önizleme = yazma paritesi).
     const dryLegalEntityId = await resolveActiveLegalEntityId(client);
     const dryBankAccountIds = new Map<string, string>();
+    const hasForeignCostRows = ordered.some(
+      (s) =>
+        s.present &&
+        s.family === "cost" &&
+        s.rows.some(
+          (r) =>
+            r.status === "ready" &&
+            normalizeCurrency(str(r.values.para_birimi) ?? "TRY") !== "TRY",
+        ),
+    );
+    const drySpotRates: SpotRateMap = hasForeignCostRows
+      ? await loadLatestSpotRatesToTry(client)
+      : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
 
     for (const sheet of ordered) {
       if (!sheet.present) continue;
@@ -2193,6 +2566,7 @@ export async function mapWorkbook(
       if (table && !writer) stagedOnly.add(sheet.family);
       const seenDryBankFingerprints = new Map<string, number>();
       const seenDryCrossChannelBankIds = new Set<string>();
+      const costInspections = inspectCostSheetRows(sheet, drySpotRates);
 
       for (const row of sheet.rows) {
         result.rowsStaged++;
@@ -2200,6 +2574,21 @@ export async function mapWorkbook(
         if (row.status === "blocked_by_parent") { result.rowsBlockedByParent++; continue; }
         if (row.status === "needs_review") { result.rowsNeedsReview++; continue; }
         if (!table || !writer) { result.rowsStagedOnly++; continue; }
+
+        if (sheet.family === "cost") {
+          const costCheck = costInspections.get(row);
+          if (costCheck?.unknownCategoryIssue) {
+            result.rowsNeedsReview++;
+            result.reviewsOpened++;
+            continue;
+          }
+          if (costCheck?.scenarioParamConflictIssue) {
+            result.reviewsOpened++;
+          }
+          if (costCheck?.unratedFxIssue) {
+            result.reviewsOpened++;
+          }
+        }
 
         const existing = row.externalId ? await lookupExternalKey(client, table, row.externalId) : null;
 
@@ -2319,6 +2708,19 @@ export async function mapWorkbook(
   const legalEntityId = await resolveActiveLegalEntityId(client);
   const workbookId = await stageWorkbook(client, opts, parsed);
   result.workbookId = workbookId;
+  const hasForeignCostRows = ordered.some(
+    (s) =>
+      s.present &&
+      s.family === "cost" &&
+      s.rows.some(
+        (r) =>
+          r.status === "ready" &&
+          normalizeCurrency(str(r.values.para_birimi) ?? "TRY") !== "TRY",
+      ),
+  );
+  const writeSpotRates: SpotRateMap = hasForeignCostRows
+    ? await loadLatestSpotRatesToTry(client)
+    : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
 
   let sheetIndex = 0;
   for (const sheet of ordered) {
@@ -2332,6 +2734,9 @@ export async function mapWorkbook(
     if (table && !writer) stagedOnly.add(sheet.family);
     const seenBankFingerprints = new Map<string, number>();
     const seenCrossChannelBankIds = new Set<string>();
+    const seenPartCodes = new Set<string>();
+    const seenCostItemKeys = new Set<string>();
+    const costInspections = inspectCostSheetRows(sheet, writeSpotRates);
 
     // ── SAYFA DÜZEYİ SORUNLAR — SATIR SORUNLARI HARİÇ ────────────────────────────────
     for (const issue of sheetLevelIssues(sheet)) {
@@ -2357,8 +2762,27 @@ export async function mapWorkbook(
       let conflictedNeedsReview = false;
 
       if (row.status === "ready" && table && writer) {
+        if (sheet.family === "cost") {
+          const costCheck = costInspections.get(row);
+          if (costCheck?.unknownCategoryIssue) {
+            await openReview(client, workbookId, sheetId, importRowId, costCheck.unknownCategoryIssue);
+            result.reviewsOpened++;
+            result.rowsNeedsReview++;
+            conflictedNeedsReview = true;
+          } else {
+            if (costCheck?.scenarioParamConflictIssue) {
+              await openReview(client, workbookId, sheetId, importRowId, costCheck.scenarioParamConflictIssue);
+              result.reviewsOpened++;
+            }
+            if (costCheck?.unratedFxIssue) {
+              await openReview(client, workbookId, sheetId, importRowId, costCheck.unratedFxIssue);
+              result.reviewsOpened++;
+            }
+          }
+        }
+
         let existing: string | null = null;
-        if (row.externalId) {
+        if (!conflictedNeedsReview && row.externalId) {
           await lockExternalKey(client, table, row.externalId);
           existing = await lookupExternalKey(client, table, row.externalId);
 
@@ -2373,7 +2797,7 @@ export async function mapWorkbook(
 
         // CSG-01: Kesinleşmiş (`status <> 'draft'`) çapraz-kaynak fatura çelişkisinde
         // mevcut kayda dokunulmaz (`Flag, Never Mutate`), `WRITE_FAILED` yerine inceleme açılır.
-        if (sheet.family === "invoices") {
+        if (!conflictedNeedsReview && sheet.family === "invoices") {
           const invCheck = await inspectInvoiceMatchAndConflict(
             client,
             sheet.sheet,
@@ -2400,6 +2824,8 @@ export async function mapWorkbook(
               legalEntityId,
               seenBankFingerprints,
               seenCrossChannelBankIds,
+              seenPartCodes,
+              seenCostItemKeys,
             },
             row,
             existing,
@@ -2443,6 +2869,18 @@ export async function mapWorkbook(
   for (const issue of parsed.issues.filter((i) => i.type === "unknown_sheet")) {
     await openReview(client, workbookId, null, null, issue);
     result.reviewsOpened++;
+  }
+
+  // F2.6 (FND-06 & G08): 14_KAPASITE veya 15_MALIYET yazıldığında V2 kapasite modeli,
+  // makine-dakika tahsisi ve tüm maliyet senaryoları için parça kârlılığı otomatik yenilenir.
+  if (
+    (result.perTable.production_parts?.inserted ?? 0) +
+      (result.perTable.production_parts?.updated ?? 0) +
+      (result.perTable.cost_model_items?.inserted ?? 0) +
+      (result.perTable.cost_model_items?.updated ?? 0) >
+    0
+  ) {
+    await syncV2ProductionModelsWithClient(client, workbookId);
   }
 
   const wbUpd = await client.query("update public.source_workbooks set status = 'mapped' where id = $1", [workbookId]);

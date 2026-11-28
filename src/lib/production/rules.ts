@@ -113,12 +113,11 @@ export function partProfitability(
   otherTLPerMin?: number | null,
 ): PartProfitability {
   const qty = part.quantity ?? null;
-  const hasOtherOp =
-    part.otherOperationMinutesPerUnit != null && part.otherOperationMinutesPerUnit > 0;
+  const hasExplicitOtherOp = part.otherOperationMinutesPerUnit != null;
   const tornaTotal = part.tornaMinutesPerUnit != null && qty != null ? part.tornaMinutesPerUnit * qty : null;
   const frezeTotal = part.frezeMinutesPerUnit != null && qty != null ? part.frezeMinutesPerUnit * qty : null;
   const otherTotal =
-    hasOtherOp && qty != null ? (part.otherOperationMinutesPerUnit as number) * qty : null;
+    hasExplicitOtherOp && qty != null ? (part.otherOperationMinutesPerUnit as number) * qty : null;
 
   const fallbackOpRate = otherTLPerMin ?? frezeTLPerMin ?? tornaTLPerMin ?? null;
   const tornaCost = tornaTotal != null && tornaTLPerMin != null ? tornaTotal * tornaTLPerMin : null;
@@ -138,21 +137,22 @@ export function partProfitability(
   const margin = totalCost != null && revenue != null ? revenue - totalCost : null;
   const marginRate = margin != null && revenue != null && revenue !== 0 ? margin / revenue : null;
   const missingOperationTime =
-    part.tornaMinutesPerUnit == null && part.frezeMinutesPerUnit == null && !hasOtherOp;
+    part.tornaMinutesPerUnit == null && part.frezeMinutesPerUnit == null && !hasExplicitOtherOp;
+  const needsReview = missingOperationTime || totalCost == null || revenue == null;
   return {
     tornaTotalMinutes: tornaTotal,
     frezeTotalMinutes: frezeTotal,
-    ...(otherTotal != null ? { otherTotalMinutes: otherTotal } : {}),
+    ...(otherTotal != null && part.otherOperationMinutesPerUnit! > 0 ? { otherTotalMinutes: otherTotal } : {}),
     estimatedTornaCost: tornaCost,
     estimatedFrezeCost: frezeCost,
-    ...(otherCost != null ? { estimatedOtherOpCost: otherCost } : {}),
+    ...(otherCost != null && part.otherOperationMinutesPerUnit! > 0 ? { estimatedOtherOpCost: otherCost } : {}),
     ...(materialCost != null ? { estimatedMaterialCost: materialCost } : {}),
     estimatedTotalCost: totalCost,
     estimatedRevenue: revenue,
     estimatedMargin: margin,
     marginRate,
     missingOperationTime,
-    confidence: missingOperationTime ? "needs_review" : "estimated",
+    confidence: needsReview ? "needs_review" : "estimated",
   };
 }
 

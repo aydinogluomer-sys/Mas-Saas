@@ -1,0 +1,285 @@
+{
+  "schema_version": "mas-f2.6-capacity-and-cost-mapping-evidence-v1",
+  "metadata": {
+    "phase": "F2",
+    "feature": "F2.6",
+    "title": "Kapasite ve Maliyet Eşleme (10_URUNLER, 14_KAPASITE, 15_MALIYET), Kanonik Maliyet Kategori Sözlüğü, Çoklu Döviz 1:1 Kalkanı (DEC-F04-04), Otomatik Parça Kârlılığı Yenilemesi (FND-06) ve G08 Mutabakatı",
+    "executed_at": "2026-11-28T20:02:00+03:00",
+    "base_sha": "a4f813117aaf85afd26a2ec904a650d0e99cac81",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F2.5-cash-bank-invoice-dimensions.json"
+    ],
+    "authorized_write_paths": [
+      "src/lib/importers/v2/mapper.ts",
+      "src/lib/importers/v2/mapper.test.ts",
+      "src/lib/production/engine.ts",
+      "src/lib/production/rules.ts",
+      "src/lib/production/rules.test.ts",
+      "src/app/(dashboard)/data/imports/v2/actions.ts",
+      "tests/importers/f26-capacity-and-cost-mapping.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.json",
+      "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_canonical_cost_category_dictionary_and_unknown_category_review": {
+      "gap_closed": "DEC-F04-04 (Canonical Cost Category Dictionary & Unknown Category Handling)",
+      "files": [
+        "src/lib/importers/v2/mapper.ts",
+        "src/lib/importers/v2/mapper.test.ts",
+        "tests/importers/f26-capacity-and-cost-mapping.test.ts"
+      ],
+      "canonical_category_groups": 14,
+      "canonical_codes": [
+        "labor",
+        "food",
+        "shuttle",
+        "insurance",
+        "rent",
+        "energy",
+        "maintenance",
+        "depreciation",
+        "manufacturing_overhead",
+        "admin_overhead",
+        "consumables",
+        "financing",
+        "other_fixed",
+        "other_variable"
+      ],
+      "normalization": "Turkish/ASCII deterministic key normalization (normalizeCostCategoryKey) without fuzzy substring guessing",
+      "unknown_category_behavior": {
+        "raw_row_preserved_in_import_rows": true,
+        "import_row_mapping_status": "needs_review",
+        "domain_write_skipped": true,
+        "review_issue_type": "unknown_cost_category",
+        "review_severity": "medium",
+        "dry_run_write_parity": true
+      },
+      "intra_scenario_parameter_conflict": {
+        "checked_columns": ["aylik_calisma_saati", "verim_orani"],
+        "review_issue_type": "reconciliation_mismatch",
+        "review_severity": "medium",
+        "flag_never_mutate": true,
+        "dry_run_write_parity": true
+      }
+    },
+    "2_multi_currency_cost_rollup_and_breakdown_shield": {
+      "gap_closed": "DEC-F04-04 (Multi-Currency 1:1 Aggregation Guard on 15_MALIYET)",
+      "files": [
+        "src/lib/production/engine.ts",
+        "src/lib/importers/v2/mapper.ts",
+        "tests/importers/f26-capacity-and-cost-mapping.test.ts"
+      ],
+      "mechanism": {
+        "rollup_function": "recomputeCostModelRollup(client, costModelId)",
+        "fx_conversion": "loadLatestSpotRatesToTry + convertAmountToTry (fx_rate_snapshots quote_currency = 'TRY')",
+        "unrated_foreign_item_excluded_from_try_sum": true,
+        "all_unrated_foreign_model_behavior": "total_fixed_cost = null, monthly_allocated_cost = null, break_even_tl_per_min = null (never 0, never 1:1)",
+        "v2_import_warning_review": {
+          "issue_type": "unrated_foreign_cost_item",
+          "severity": "medium",
+          "dry_run_write_parity": true
+        },
+        "breakdown_loader_behavior": "loadCostBreakdown converts rated foreign items to TRY and returns amount: null + missingFxRate: true on unrated foreign items"
+      },
+      "verified_live_pg16_case": {
+        "before_tcmb_rate": {
+          "try_item_kira": 6000,
+          "unrated_usd_item_bakim": 100,
+          "unknown_category_item_try": 5000,
+          "computed_monthly_cost_try": 6000,
+          "effective_minutes": 600,
+          "computed_break_even_try_per_min": 10,
+          "usd_breakdown_amount": null,
+          "usd_breakdown_missing_fx_rate": true
+        },
+        "after_tcmb_usd_30_rate": {
+          "usd_rate_try": 30,
+          "computed_monthly_cost_try": 9000,
+          "effective_minutes": 600,
+          "computed_break_even_try_per_min": 15,
+          "usd_breakdown_amount": 3000,
+          "part_profitability_cost_try": 4500,
+          "part_profitability_margin_try": 5500
+        }
+      }
+    },
+    "3_g08_capacity_cost_breakeven_and_auto_profitability_refresh": {
+      "gap_closed": "FND-06 & G08 (14_KAPASITE + 15_MALIYET Model Sync & Auto Part Profitability)",
+      "files": [
+        "src/lib/production/engine.ts",
+        "src/lib/production/rules.ts",
+        "src/lib/production/rules.test.ts",
+        "src/lib/importers/v2/mapper.ts",
+        "src/app/(dashboard)/data/imports/v2/actions.ts",
+        "tests/importers/f26-capacity-and-cost-mapping.test.ts"
+      ],
+      "sync_functions": [
+        "syncV2ProductionModelsWithClient(client, workbookId)",
+        "calculatePartProfitabilityWithClient(client, costModelId)",
+        "recalculateActivePartProfitability(pool, preferredCostModelId)"
+      ],
+      "g08_verified_metrics": {
+        "available_machine_minutes_normal": 600,
+        "required_machine_minutes": 450,
+        "utilization_ratio": 0.75,
+        "utilization_pct": 75,
+        "spare_idle_minutes": 150,
+        "normal_monthly_cost_try": 9000,
+        "normal_break_even_try_per_min": 15,
+        "overtime_available_minutes": 840,
+        "overtime_monthly_cost_try": 11200,
+        "overtime_break_even_try_per_min": 13.3333,
+        "scenario_verdict": "mesaili_iyilestiriyor",
+        "parts_normal_scenario": {
+          "MAS-FL-100": {
+            "quantity": 30,
+            "total_cost_try": 4500,
+            "total_revenue_try": 7500,
+            "total_margin_try": 3000,
+            "margin_rate": 0.4,
+            "confidence": "estimated"
+          },
+          "MAS-ML-200": {
+            "quantity": 10,
+            "total_cost_try": 2250,
+            "total_revenue_try": 6000,
+            "total_margin_try": 3750,
+            "margin_rate": 0.625,
+            "confidence": "estimated"
+          }
+        }
+      },
+      "blank_not_zero_guarantees": {
+        "v2_all_null_op_minutes": "flagged missing_operation_time (medium), staged in import_rows as needs_review, never fabricated as 0 minutes",
+        "db_all_null_op_minutes": "part_profitability_runs.cost = null, margin = null, missing_operation_time = true, confidence = 'needs_review'",
+        "null_unit_sale_price": "part_profitability_runs.revenue = null, margin = null, confidence = 'needs_review' (never 0 revenue)"
+      },
+      "second_pass_idempotency": {
+        "with_external_id_golden_v2": {
+          "production_parts": { "inserted": 0, "updated": 2 },
+          "cost_model_items": { "inserted": 0, "updated": 3 },
+          "normal_monthly_cost_after_pass2": 9000
+        },
+        "without_external_id_natural_key": {
+          "production_parts": { "inserted": 0, "updated": 1 },
+          "cost_model_items": { "inserted": 0, "updated": 2 },
+          "normal_monthly_cost_after_pass2": 6000
+        }
+      }
+    },
+    "4_fnd05_catalog_products_unit_cost_price_currency": {
+      "gap_closed": "FND-05 (10_URUNLER Catalog Read Completeness)",
+      "files": [
+        "src/lib/production/engine.ts",
+        "tests/importers/f26-capacity-and-cost-mapping.test.ts"
+      ],
+      "verified_golden_v2_products": {
+        "MAS-FL-100": { "unitCost": 120, "unitPrice": 250, "currency": "TRY", "unit": "adet" },
+        "MAS-ML-200": { "unitCost": 300, "unitPrice": 600, "currency": "TRY", "unit": "adet" },
+        "MAS-KP-300": { "unitCost": null, "unitPrice": 150, "currency": "TRY", "unit": "adet" }
+      }
+    }
+  },
+  "disposable_db_lifecycle": {
+    "disposable_db_name": "mas_radar_f26_verify",
+    "live_db_name_untouched": "mas_radar_dev",
+    "migrations_applied": 125,
+    "latest_migration": "0125",
+    "rls_verified_role": "mas_radar_finance_manager",
+    "dropped_with_force": true,
+    "post_drop_pg_database_count": 0
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\eslint\\bin\\eslint.js src/lib/importers/v2/mapper.ts src/lib/importers/v2/mapper.test.ts src/lib/production/engine.ts src/lib/production/rules.ts src/lib/production/rules.test.ts src/app/(dashboard)/data/imports/v2/actions.ts tests/importers/f26-capacity-and-cost-mapping.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f26_verify> DATABASE_URL=<swapped:mas_radar_f26_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f26_verify> DATABASE_URL=<swapped:mas_radar_f26_verify> node .\\node_modules\\vitest\\vitest.mjs run src/lib/importers/v2/mapper.test.ts src/lib/production/rules.test.ts tests/importers/f26-capacity-and-cost-mapping.test.ts",
+      "exit": 0,
+      "test_files": 3,
+      "tests_passed": 47,
+      "tests_skipped": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f26_verify> DATABASE_URL=<swapped:mas_radar_f26_verify> node --import tsx scripts/import/v2-currency-safety.ts",
+      "exit": 0,
+      "assertions": 15
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f26_verify> DATABASE_URL=<swapped:mas_radar_f26_verify> node --import tsx scripts/import/v2-import-e2e.ts",
+      "exit": 0,
+      "assertions": 86
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f26_verify> DATABASE_URL=<swapped:mas_radar_f26_verify> node --import tsx scripts/import/v2-concurrency-proof.ts",
+      "exit": 0,
+      "assertions": 18
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/unit/wave5b-engines.test.ts tests/importers/f23-review-commit-concurrency.test.ts",
+      "exit": 0,
+      "test_files": 2,
+      "tests_passed": 13
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "ui_stale_text_check": "src/components/imports/v2-import-flow.tsx incelendi; eski '15_MALIYET -> v1.1 backlog' metni F2.2/F2.3 aşamasında temizlendiği için görünür düğme/etiket yüzeyine dokunulmadı.",
+    "f27_scope_boundary": "16_MAKINE_ROI yazıcı ve yıllık ROI snapshot fonksiyonlarına (writeMachineAsset, mapMachineRoi, upsertMachineRoiManual) F2.7 kartı sınırı gereği dokunulmadı.",
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu worktree'deki F2.6 değişiklikleri kamuya açık bir staging hedefine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F2.7",
+        "summary": "16_MAKINE_ROI sekmesinin makine varlığı, dönem bazlı yıllık ROI snapshot sözleşmesi (G09) ve kişisel/aile gideri karantina kontrollerinin tamamlanması."
+      },
+      {
+        "target_card": "F7.1",
+        "summary": "/production, /production/capacity, /production/costs ve /production/profitability ekranlarının tarayıcı ve görsel/sayısal yüzey mutabakatının F7.1 kartında doğrulanması."
+      }
+    ]
+  }
+}

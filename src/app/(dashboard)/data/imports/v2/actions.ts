@@ -11,6 +11,7 @@ import { canPerform, canSeeRoute, type AppRole } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
 import { refreshMetricSnapshots } from "@/lib/analytics/snapshots";
 import { validateContinuity } from "@/lib/cashflow/engine";
+import { recalculateActivePartProfitability } from "@/lib/production/engine";
 import { ensureWindow } from "@/lib/radar/engine";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import {
@@ -89,6 +90,12 @@ export async function confirmV2Action(_prev: V2FlowState, formData: FormData): P
     (pt.cashflow_lines?.inserted ?? 0) + (pt.cashflow_lines?.updated ?? 0) > 0
   ) {
     await validateContinuity(pool).catch(() => undefined);
+  }
+  if (
+    (pt.production_parts?.inserted ?? 0) + (pt.production_parts?.updated ?? 0) +
+    (pt.cost_model_items?.inserted ?? 0) + (pt.cost_model_items?.updated ?? 0) > 0
+  ) {
+    await recalculateActivePartProfitability(pool).catch(() => undefined);
   }
   await refreshMetricSnapshots(pool, auth.actorId).catch(() => undefined);
   // NOT: (dashboard) altındaki tüm sayfalar `dynamic = "force-dynamic"` olduğundan sunucu önbelleği

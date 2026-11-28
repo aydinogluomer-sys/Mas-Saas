@@ -13,7 +13,7 @@ import {
 } from "@/lib/importers/extractors";
 import type { CellVal, RowJson } from "@/lib/importers/row-utils";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
-import { decimal, divOrNull, money, moneyOrNull, mul, rate, rateOrNull } from "@/lib/money";
+import { decimal, divOrNull, formatMoney, money, moneyOrNull, mul, rate, rateOrNull, ratioOrNull } from "@/lib/money";
 import { breakEvenTLPerMin, partProfitability } from "./rules";
 import { isMissingSchemaError, sourceRevenue } from "./source-revenue";
 import { loadBomSummaries } from "./bom";
@@ -254,161 +254,168 @@ export interface ProfitabilityResult {
   needsReview: number;
 }
 
+export async function calculatePartProfitabilityWithClient(
+  client: PoolClient,
+  costModelId?: string,
+): Promise<ProfitabilityResult> {
+  const cm = await client.query(
+    costModelId
+      ? `select cm.id, cm.scenario_type, cm.break_even_tl_per_min as be,
+                cap.torna_rate_tl_per_min as torna, cap.freze_rate_tl_per_min as freze
+         from public.cost_models cm left join public.capacity_models cap on cap.id=cm.capacity_model_id
+         where cm.id=$1`
+      : `select cm.id, cm.scenario_type, cm.break_even_tl_per_min as be,
+                cap.torna_rate_tl_per_min as torna, cap.freze_rate_tl_per_min as freze
+         from public.cost_models cm left join public.capacity_models cap on cap.id=cm.capacity_model_id
+         order by case when cm.scenario_type='normal' then 0 else 1 end, cm.created_at asc limit 1`,
+    costModelId ? [costModelId] : [],
+  );
+  const res: ProfitabilityResult = { runsCreated: 0, needsReview: 0 };
+  if (cm.rowCount === 0) {
+    return res;
+  }
+  // TL-per-minute rates, decoded at RATE_DP rather than money scale: rounding a
+  // break-even of 8.6153 TL/dk to 8.62 would move every part margin derived from it.
+  const model = {
+    ...cm.rows[0],
+    be: rateOrNull(cm.rows[0].be), torna: rateOrNull(cm.rows[0].torna), freze: rateOrNull(cm.rows[0].freze),
+  };
+  // rate per operation: prefer capacity torna/freze rates; fall back to blended break-even
+  const tornaRate = model.torna ?? model.be ?? null;
+  const frezeRate = model.freze ?? model.be ?? null;
+  const otherOpRate = model.be ?? frezeRate ?? tornaRate ?? null;
+
+  const [spotRates, bomSummary] = await Promise.all([
+    loadLatestSpotRatesToTry(client),
+    loadBomSummaries(client),
+  ]);
+
+  const parts = await client
+    .query<{
+      id: string;
+      part_code: string | null;
+      part_name: string;
+      quantity: number | null;
+      torna_minutes: string | null;
+      freze_minutes: string | null;
+      other_operation_minutes: string | null;
+      unit_sale_price: string | null;
+      currency: string | null;
+    }>(
+      `select id, part_code, part_name, quantity,
+              torna_minutes, freze_minutes, other_operation_minutes,
+              unit_sale_price, currency
+         from public.production_parts`,
+    )
+    .catch(async (err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "42703") {
+        const fb = await client.query<{
+          id: string;
+          part_code: string | null;
+          part_name: string;
+          quantity: number | null;
+          torna_minutes: string | null;
+          freze_minutes: string | null;
+          unit_sale_price: string | null;
+          currency: string | null;
+        }>(
+          `select id, part_code, part_name, quantity,
+                  torna_minutes, freze_minutes, unit_sale_price, currency
+             from public.production_parts`,
+        );
+        return {
+          rows: fb.rows.map((r) => ({ ...r, other_operation_minutes: null })),
+          rowCount: fb.rowCount,
+        };
+      }
+      throw err;
+    });
+
+  // Gelir kaynak satırda veya operatörün girdiği birim satış fiyatında yaşar:
+  // Yabancı para birimli (USD/EUR) ihracat parçaları güncel TCMB alış/kapanış kuruyla TL'ye çevrilir;
+  // asla 1:1 TL kabul edilmez ve kur eksikse sahte 0 yerine null (needs_review) kalır.
+  for (const p of parts.rows) {
+    const revRow = await client.query<{ row_json: unknown }>(
+      `select ir.row_json
+       from public.import_rows ir join public.production_parts pp on pp.source_row_id = ir.id
+       where pp.id=$1`,
+      [p.id],
+    );
+    const partCurrency = normalizeCurrency(p.currency);
+    let explicitUnitRevenue: number | null = null;
+    let missingForeignFx = false;
+    if (p.unit_sale_price != null && p.quantity != null) {
+      const nativeTotal = moneyOrNull(mul(p.unit_sale_price, p.quantity));
+      if (nativeTotal != null) {
+        const conv = convertAmountToTry(nativeTotal, partCurrency, spotRates);
+        explicitUnitRevenue = conv.amountTry;
+        missingForeignFx = conv.missingFxRate;
+      }
+    }
+
+    const resolvedRevenue =
+      p.unit_sale_price != null
+        ? explicitUnitRevenue
+        : sourceRevenue(revRow.rows[0]?.row_json ?? null, p.quantity, spotRates);
+
+    const bomCost = bomSummary.byPartId[p.id];
+    const prof = partProfitability(
+      {
+        code: p.part_code,
+        name: p.part_name,
+        quantity: p.quantity,
+        tornaMinutesPerUnit: p.torna_minutes == null ? null : Number(p.torna_minutes),
+        frezeMinutesPerUnit: p.freze_minutes == null ? null : Number(p.freze_minutes),
+        otherOperationMinutesPerUnit:
+          p.other_operation_minutes == null ? null : Number(p.other_operation_minutes),
+        unitMaterialCostTry: bomCost?.totalBom710PerUnitTry ?? null,
+        revenue: resolvedRevenue,
+      },
+      tornaRate,
+      frezeRate,
+      otherOpRate,
+    );
+    const effectiveConfidence =
+      missingForeignFx || bomCost?.missingCostOrFx ? "needs_review" : prof.confidence;
+    const ins = await client.query(
+      `insert into public.part_profitability_runs
+         (part_id, cost_model_id, estimated_torna_cost, estimated_freze_cost, estimated_total_cost,
+          estimated_revenue, estimated_margin, margin_rate, confidence, missing_operation_time)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       on conflict (part_id, cost_model_id) do update
+         set estimated_torna_cost = excluded.estimated_torna_cost,
+             estimated_freze_cost = excluded.estimated_freze_cost,
+             estimated_total_cost = excluded.estimated_total_cost,
+             estimated_revenue = excluded.estimated_revenue,
+             estimated_margin = excluded.estimated_margin,
+             margin_rate = excluded.margin_rate,
+             confidence = excluded.confidence,
+             missing_operation_time = excluded.missing_operation_time
+       where public.part_profitability_runs.estimated_torna_cost is distinct from excluded.estimated_torna_cost
+          or public.part_profitability_runs.estimated_freze_cost is distinct from excluded.estimated_freze_cost
+          or public.part_profitability_runs.estimated_total_cost is distinct from excluded.estimated_total_cost
+          or public.part_profitability_runs.estimated_revenue is distinct from excluded.estimated_revenue
+          or public.part_profitability_runs.estimated_margin is distinct from excluded.estimated_margin
+          or public.part_profitability_runs.margin_rate is distinct from excluded.margin_rate
+          or public.part_profitability_runs.confidence is distinct from excluded.confidence
+          or public.part_profitability_runs.missing_operation_time is distinct from excluded.missing_operation_time`,
+      [
+        p.id, model.id, prof.estimatedTornaCost, prof.estimatedFrezeCost, prof.estimatedTotalCost,
+        prof.estimatedRevenue, prof.estimatedMargin, prof.marginRate, effectiveConfidence, prof.missingOperationTime,
+      ],
+    );
+    res.runsCreated += ins.rowCount ?? 0;
+    if (effectiveConfidence === "needs_review") res.needsReview++;
+  }
+  return res;
+}
+
 export async function calculatePartProfitability(pool: Pool, costModelId?: string): Promise<ProfitabilityResult> {
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const cm = await client.query(
-      costModelId
-        ? `select cm.id, cm.scenario_type, cm.break_even_tl_per_min as be,
-                  cap.torna_rate_tl_per_min as torna, cap.freze_rate_tl_per_min as freze
-           from public.cost_models cm left join public.capacity_models cap on cap.id=cm.capacity_model_id
-           where cm.id=$1`
-        : `select cm.id, cm.scenario_type, cm.break_even_tl_per_min as be,
-                  cap.torna_rate_tl_per_min as torna, cap.freze_rate_tl_per_min as freze
-           from public.cost_models cm left join public.capacity_models cap on cap.id=cm.capacity_model_id
-           order by case when cm.scenario_type='normal' then 0 else 1 end, cm.created_at asc limit 1`,
-      costModelId ? [costModelId] : [],
-    );
-    const res: ProfitabilityResult = { runsCreated: 0, needsReview: 0 };
-    if (cm.rowCount === 0) {
-      await client.query("commit");
-      return res;
-    }
-    // TL-per-minute rates, decoded at RATE_DP rather than money scale: rounding a
-    // break-even of 8.6153 TL/dk to 8.62 would move every part margin derived from it.
-    const model = {
-      ...cm.rows[0],
-      be: rateOrNull(cm.rows[0].be), torna: rateOrNull(cm.rows[0].torna), freze: rateOrNull(cm.rows[0].freze),
-    };
-    // rate per operation: prefer capacity torna/freze rates; fall back to blended break-even
-    const tornaRate = model.torna ?? model.be ?? null;
-    const frezeRate = model.freze ?? model.be ?? null;
-    const otherOpRate = model.be ?? frezeRate ?? tornaRate ?? null;
-
-    const [spotRates, bomSummary] = await Promise.all([
-      loadLatestSpotRatesToTry(client),
-      loadBomSummaries(client),
-    ]);
-
-    const parts = await client
-      .query<{
-        id: string;
-        part_code: string | null;
-        part_name: string;
-        quantity: number | null;
-        torna_minutes: string | null;
-        freze_minutes: string | null;
-        other_operation_minutes: string | null;
-        unit_sale_price: string | null;
-        currency: string | null;
-      }>(
-        `select id, part_code, part_name, quantity,
-                torna_minutes, freze_minutes, other_operation_minutes,
-                unit_sale_price, currency
-           from public.production_parts`,
-      )
-      .catch(async (err: unknown) => {
-        const code = (err as { code?: string } | null)?.code;
-        if (code === "42703") {
-          const fb = await client.query<{
-            id: string;
-            part_code: string | null;
-            part_name: string;
-            quantity: number | null;
-            torna_minutes: string | null;
-            freze_minutes: string | null;
-            unit_sale_price: string | null;
-            currency: string | null;
-          }>(
-            `select id, part_code, part_name, quantity,
-                    torna_minutes, freze_minutes, unit_sale_price, currency
-               from public.production_parts`,
-          );
-          return {
-            rows: fb.rows.map((r) => ({ ...r, other_operation_minutes: null })),
-            rowCount: fb.rowCount,
-          };
-        }
-        throw err;
-      });
-
-    // Gelir kaynak satırda veya operatörün girdiği birim satış fiyatında yaşar:
-    // Yabancı para birimli (USD/EUR) ihracat parçaları güncel TCMB alış/kapanış kuruyla TL'ye çevrilir;
-    // asla 1:1 TL kabul edilmez ve kur eksikse sahte 0 yerine null (needs_review) kalır.
-    for (const p of parts.rows) {
-      const revRow = await client.query<{ row_json: unknown }>(
-        `select ir.row_json
-         from public.import_rows ir join public.production_parts pp on pp.source_row_id = ir.id
-         where pp.id=$1`,
-        [p.id],
-      );
-      const partCurrency = normalizeCurrency(p.currency);
-      let explicitUnitRevenue: number | null = null;
-      let missingForeignFx = false;
-      if (p.unit_sale_price != null && p.quantity != null) {
-        const nativeTotal = moneyOrNull(mul(p.unit_sale_price, p.quantity));
-        if (nativeTotal != null) {
-          const conv = convertAmountToTry(nativeTotal, partCurrency, spotRates);
-          explicitUnitRevenue = conv.amountTry;
-          missingForeignFx = conv.missingFxRate;
-        }
-      }
-
-      const resolvedRevenue =
-        p.unit_sale_price != null
-          ? explicitUnitRevenue
-          : sourceRevenue(revRow.rows[0]?.row_json ?? null, p.quantity, spotRates);
-
-      const bomCost = bomSummary.byPartId[p.id];
-      const prof = partProfitability(
-        {
-          code: p.part_code,
-          name: p.part_name,
-          quantity: p.quantity,
-          tornaMinutesPerUnit: p.torna_minutes == null ? null : Number(p.torna_minutes),
-          frezeMinutesPerUnit: p.freze_minutes == null ? null : Number(p.freze_minutes),
-          otherOperationMinutesPerUnit:
-            p.other_operation_minutes == null ? null : Number(p.other_operation_minutes),
-          unitMaterialCostTry: bomCost?.totalBom710PerUnitTry ?? null,
-          revenue: resolvedRevenue,
-        },
-        tornaRate,
-        frezeRate,
-        otherOpRate,
-      );
-      const effectiveConfidence =
-        missingForeignFx || bomCost?.missingCostOrFx ? "needs_review" : prof.confidence;
-      const ins = await client.query(
-        `insert into public.part_profitability_runs
-           (part_id, cost_model_id, estimated_torna_cost, estimated_freze_cost, estimated_total_cost,
-            estimated_revenue, estimated_margin, margin_rate, confidence, missing_operation_time)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         on conflict (part_id, cost_model_id) do update
-           set estimated_torna_cost = excluded.estimated_torna_cost,
-               estimated_freze_cost = excluded.estimated_freze_cost,
-               estimated_total_cost = excluded.estimated_total_cost,
-               estimated_revenue = excluded.estimated_revenue,
-               estimated_margin = excluded.estimated_margin,
-               margin_rate = excluded.margin_rate,
-               confidence = excluded.confidence,
-               missing_operation_time = excluded.missing_operation_time
-         where public.part_profitability_runs.estimated_torna_cost is distinct from excluded.estimated_torna_cost
-            or public.part_profitability_runs.estimated_freze_cost is distinct from excluded.estimated_freze_cost
-            or public.part_profitability_runs.estimated_total_cost is distinct from excluded.estimated_total_cost
-            or public.part_profitability_runs.estimated_revenue is distinct from excluded.estimated_revenue
-            or public.part_profitability_runs.estimated_margin is distinct from excluded.estimated_margin
-            or public.part_profitability_runs.margin_rate is distinct from excluded.margin_rate
-            or public.part_profitability_runs.confidence is distinct from excluded.confidence
-            or public.part_profitability_runs.missing_operation_time is distinct from excluded.missing_operation_time`,
-        [
-          p.id, model.id, prof.estimatedTornaCost, prof.estimatedFrezeCost, prof.estimatedTotalCost,
-          prof.estimatedRevenue, prof.estimatedMargin, prof.marginRate, effectiveConfidence, prof.missingOperationTime,
-        ],
-      );
-      res.runsCreated += ins.rowCount ?? 0;
-      if (effectiveConfidence === "needs_review") res.needsReview++;
-    }
+    const res = await calculatePartProfitabilityWithClient(client, costModelId);
     await client.query("commit");
     return res;
   } catch (e) {
@@ -433,7 +440,7 @@ export async function recalculateActivePartProfitability(
     });
 
   const modelIds = new Set<string>(activeModels.rows.map((r) => r.cost_model_id));
-  if (preferredCostModelId && modelIds.size === 0) {
+  if (preferredCostModelId) {
     modelIds.add(preferredCostModelId);
   }
   if (modelIds.size === 0) {
@@ -831,9 +838,34 @@ export async function loadCapacityModels(pool: Pool | PoolClient): Promise<Array
            cm.theoretical_monthly_revenue as theo_month, cm.theoretical_total_revenue as theo_total,
            cm.work_days_per_month as work_days,
            cm.source_sheet_id, cm.source_workbook_id,
-           (select count(*)::int from public.production_parts p where p.source_sheet_id=cm.source_sheet_id) as part_count,
-           (select count(*)::int from public.production_parts p where p.source_sheet_id=cm.source_sheet_id and p.torna_minutes is null and p.freze_minutes is null) as missing_part_count
-    from public.capacity_models cm order by cm.created_at`).catch((err: unknown) => {
+           (select count(*)::int from public.production_parts p
+             where (cm.source_sheet_id is null and not exists (
+                      select 1 from public.source_sheets ss
+                       where ss.id = p.source_sheet_id and ss.detected_type = 'capacity'))
+                or p.source_sheet_id = cm.source_sheet_id) as part_count,
+           (select count(*)::int from public.production_parts p
+             where ((cm.source_sheet_id is null and not exists (
+                      select 1 from public.source_sheets ss
+                       where ss.id = p.source_sheet_id and ss.detected_type = 'capacity'))
+                    or p.source_sheet_id = cm.source_sheet_id)
+               and p.torna_minutes is null
+               and p.freze_minutes is null
+               and p.other_operation_minutes is null) as missing_part_count
+    from public.capacity_models cm order by cm.created_at`).catch(async (err: unknown) => {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42703") {
+      return pool.query(`
+        select cm.id, cm.name, coalesce(cm.scenario_type, 'normal') as scenario_type,
+               cm.efficiency_rate as efficiency,
+               cm.freze_rate_tl_per_min as freze, cm.torna_rate_tl_per_min as torna,
+               cm.rate_year, cm.is_stale_rate, cm.monthly_minutes,
+               cm.theoretical_monthly_revenue as theo_month, cm.theoretical_total_revenue as theo_total,
+               cm.work_days_per_month as work_days,
+               cm.source_sheet_id, cm.source_workbook_id,
+               (select count(*)::int from public.production_parts p where cm.source_sheet_id is null or p.source_sheet_id=cm.source_sheet_id) as part_count,
+               (select count(*)::int from public.production_parts p where (cm.source_sheet_id is null or p.source_sheet_id=cm.source_sheet_id) and p.torna_minutes is null and p.freze_minutes is null) as missing_part_count
+        from public.capacity_models cm order by cm.created_at`);
+    }
     if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
     throw err;
   });
@@ -849,7 +881,7 @@ export async function loadCapacityModels(pool: Pool | PoolClient): Promise<Array
   })) as never;
 }
 
-export async function loadCostModels(pool: Pool): Promise<Array<{
+export async function loadCostModels(pool: Pool | PoolClient): Promise<Array<{
   id: string; name: string; scenario: string; monthlyCost: number | null; breakEven: number | null;
   effectiveMinutes: number | null; akonFreze: number | null; akonTorna: number | null;
   sheetId: string | null; workbookId: string | null;
@@ -875,28 +907,85 @@ export async function loadCostModels(pool: Pool): Promise<Array<{
   }));
 }
 
-/** Fixed-cost + general/personnel breakdown lines for a cost model, grouped-friendly. */
-export async function loadCostBreakdown(pool: Pool, costModelId: string) {
+/** Fixed-cost + general/personnel breakdown lines for a cost model, grouped-friendly.
+ *  Foreign-currency `cost_model_items` are converted to TRY via TCMB spot snapshots and
+ *  never summed or displayed 1:1 as TRY when an FX rate is absent (`DEC-F04-04`). */
+export async function loadCostBreakdown(pool: Pool | PoolClient, costModelId: string) {
   try {
-  const r = await pool.query(
-    `select block, label, amount, ir.row_index
-     from public.cost_breakdown_lines cbl
-     left join public.import_rows ir on ir.id = cbl.source_row_id
-     where cbl.cost_model_id = $1
-     union all
-     select 'kalem'::text as block,
-            case when cmi.description is not null and btrim(cmi.description) <> ''
-                 then cmi.cost_category || ' — ' || cmi.description
-                 else cmi.cost_category end as label,
-            cmi.monthly_amount as amount,
-            ir2.row_index
-     from public.cost_model_items cmi
-     left join public.import_rows ir2 on ir2.id = cmi.source_row_id
-     where cmi.cost_model_id = $1
-     order by 1, 4 nulls last`,
-    [costModelId],
-  );
-    return r.rows.map((x) => ({ ...x, amount: moneyOrNull(x.amount) })) as Array<{ block: string; label: string; amount: number | null; row_index: number | null }>;
+    const r = await pool.query<{
+      block: string;
+      label: string;
+      amount: string | null;
+      currency: string | null;
+      row_index: number | null;
+    }>(
+      `select block, label, amount, 'TRY'::text as currency, ir.row_index
+       from public.cost_breakdown_lines cbl
+       left join public.import_rows ir on ir.id = cbl.source_row_id
+       where cbl.cost_model_id = $1
+       union all
+       select 'kalem'::text as block,
+              case when cmi.description is not null and btrim(cmi.description) <> ''
+                   then cmi.cost_category || ' — ' || cmi.description
+                   else cmi.cost_category end as label,
+              cmi.monthly_amount as amount,
+              coalesce(cmi.currency, 'TRY') as currency,
+              ir2.row_index
+       from public.cost_model_items cmi
+       left join public.import_rows ir2 on ir2.id = cmi.source_row_id
+       where cmi.cost_model_id = $1
+       order by 1, 5 nulls last`,
+      [costModelId],
+    );
+    const hasForeign = r.rows.some((x) => normalizeCurrency(x.currency) !== "TRY");
+    const spotRates = hasForeign
+      ? await loadLatestSpotRatesToTry(pool)
+      : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+
+    return r.rows.map((x) => {
+      const ccy = normalizeCurrency(x.currency);
+      if (ccy === "TRY") {
+        return {
+          block: x.block,
+          label: x.label,
+          amount: moneyOrNull(x.amount),
+          row_index: x.row_index,
+        };
+      }
+      const conv = convertAmountToTry(x.amount, ccy, spotRates);
+      const nativeAmount = moneyOrNull(x.amount);
+      if (conv.missingFxRate) {
+        return {
+          block: x.block,
+          label: `${x.label} (${ccy} — TCMB kuru eksik, toplamdan hariç)`,
+          amount: null,
+          row_index: x.row_index,
+          currency: ccy,
+          nativeAmount,
+          missingFxRate: true,
+        };
+      }
+      return {
+        block: x.block,
+        label:
+          x.amount != null
+            ? `${x.label} (${formatMoney(x.amount)} ${ccy} @ ${conv.fxRateUsed})`
+            : x.label,
+        amount: conv.amountTry,
+        row_index: x.row_index,
+        currency: ccy,
+        nativeAmount,
+        missingFxRate: false,
+      };
+    }) as Array<{
+      block: string;
+      label: string;
+      amount: number | null;
+      row_index: number | null;
+      currency?: string;
+      nativeAmount?: number | null;
+      missingFxRate?: boolean;
+    }>;
   } catch (err: unknown) {
     if (!isMissingSchemaError(err)) throw err;
     const fb = await pool.query(
@@ -906,7 +995,15 @@ export async function loadCostBreakdown(pool: Pool, costModelId: string) {
       if (isMissingSchemaError(e2)) return { rows: [], rowCount: 0 };
       throw e2;
     });
-    return fb.rows.map((x) => ({ ...x, amount: moneyOrNull(x.amount) })) as Array<{ block: string; label: string; amount: number | null; row_index: number | null }>;
+    return fb.rows.map((x) => ({ ...x, amount: moneyOrNull(x.amount) })) as Array<{
+      block: string;
+      label: string;
+      amount: number | null;
+      row_index: number | null;
+      currency?: string;
+      nativeAmount?: number | null;
+      missingFxRate?: boolean;
+    }>;
   }
 }
 
@@ -1021,7 +1118,7 @@ export async function loadPartProfitability(
 }
 
 /** Total demanded operation minutes across mapped parts (qty × (torna+freze+other)). */
-export async function loadCapacityDemand(pool: Pool): Promise<{ demandMinutesPerYear: number; partCount: number }> {
+export async function loadCapacityDemand(pool: Pool | PoolClient): Promise<{ demandMinutesPerYear: number; partCount: number }> {
   try {
     const r = await pool
       .query(
@@ -1046,7 +1143,7 @@ export async function loadCapacityDemand(pool: Pool): Promise<{ demandMinutesPer
 }
 
 /** Actual planned monthly income from the cashflow radar (avg projected income). */
-export async function loadActualMonthlyIncome(pool: Pool): Promise<number | null> {
+export async function loadActualMonthlyIncome(pool: Pool | PoolClient): Promise<number | null> {
   try {
   const r = await pool.query(
     `select avg(projected_income) as avg_income from public.cashflow_months where projected_income is not null`,
@@ -1060,7 +1157,7 @@ export async function loadActualMonthlyIncome(pool: Pool): Promise<number | null
   }
 }
 
-export async function loadMachineMinuteAllocations(pool: Pool) {
+export async function loadMachineMinuteAllocations(pool: Pool | PoolClient) {
   const r = await pool.query(
     `select mma.operation_type, mma.machine_count::int as machine_count,
             mma.demand_minutes,
@@ -1345,53 +1442,434 @@ const manualCostItemSchema = z.object({
   notes: z.string().trim().max(1000).optional(),
 });
 
-export async function recomputeCostModelRollup(client: PoolClient, costModelId: string): Promise<void> {
-  const sumRes = await client.query<{
-    items_total: string | null;
-    lines_total: string | null;
-    max_hours: string | null;
-    avg_eff: string | null;
-    cap_minutes: string | null;
-  }>(
-    `select
-       (select sum(monthly_amount) from public.cost_model_items where cost_model_id = $1) as items_total,
-       (select sum(amount) from public.cost_breakdown_lines where cost_model_id = $1) as lines_total,
-       (select max(monthly_work_hours) from public.cost_model_items where cost_model_id = $1) as max_hours,
-       (select avg(efficiency_rate) from public.cost_model_items where cost_model_id = $1 and efficiency_rate is not null) as avg_eff,
-       (select cap.monthly_minutes
-          from public.cost_models cm
-          left join public.capacity_models cap on cap.id = cm.capacity_model_id
-         where cm.id = $1) as cap_minutes`,
-    [costModelId],
-  );
-  const row = sumRes.rows[0];
-  const itemsTotal = moneyOrNull(row?.items_total ?? null);
-  const linesTotal = moneyOrNull(row?.lines_total ?? null);
-  const totalFixed =
-    itemsTotal == null && linesTotal == null
-      ? null
-      : money(decimal(itemsTotal ?? 0).plus(linesTotal ?? 0).toString());
+export interface CostModelRollupSummary {
+  totalFixedCostTry: number | null;
+  effectiveMonthlyMinutes: number | null;
+  breakEvenTlPerMin: number | null;
+  includedItemCount: number;
+  excludedUnratedForeignCount: number;
+  missingFxCurrencies: string[];
+}
 
-  const maxHours = rateOrNull(row?.max_hours ?? null);
-  const avgEff = rateOrNull(row?.avg_eff ?? null);
-  const capMinutes = rateOrNull(row?.cap_minutes ?? null);
-  const derivedMinutes =
+export async function recomputeCostModelRollup(
+  client: PoolClient,
+  costModelId: string,
+): Promise<CostModelRollupSummary> {
+  const [itemsRes, metaRes] = await Promise.all([
+    client.query<{
+      monthly_amount: string | null;
+      currency: string | null;
+      monthly_work_hours: string | null;
+      efficiency_rate: string | null;
+    }>(
+      `select monthly_amount, currency, monthly_work_hours, efficiency_rate
+         from public.cost_model_items
+        where cost_model_id = $1`,
+      [costModelId],
+    ),
+    client.query<{
+      lines_total: string | null;
+      cap_minutes: string | null;
+      existing_eff_minutes: string | null;
+    }>(
+      `select
+         (select sum(amount) from public.cost_breakdown_lines where cost_model_id = $1) as lines_total,
+         (select cap.monthly_minutes
+            from public.cost_models cm
+            left join public.capacity_models cap on cap.id = cm.capacity_model_id
+           where cm.id = $1) as cap_minutes,
+         (select cm.effective_monthly_minutes
+            from public.cost_models cm
+           where cm.id = $1) as existing_eff_minutes`,
+      [costModelId],
+    ),
+  ]);
+
+  const hasForeign = itemsRes.rows.some((r) => normalizeCurrency(r.currency) !== "TRY");
+  const spotRates = hasForeign
+    ? await loadLatestSpotRatesToTry(client)
+    : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+
+  let itemsSum = decimal(0);
+  let includedItemCount = 0;
+  let excludedUnratedForeignCount = 0;
+  const missingFxSet = new Set<string>();
+  let maxHours: number | null = null;
+  let effSum = decimal(0);
+  let effCount = 0;
+
+  for (const item of itemsRes.rows) {
+    const hrs = rateOrNull(item.monthly_work_hours);
+    if (hrs != null && (maxHours == null || hrs > maxHours)) {
+      maxHours = hrs;
+    }
+    const eff = rateOrNull(item.efficiency_rate);
+    if (eff != null) {
+      effSum = effSum.plus(eff);
+      effCount++;
+    }
+
+    // DEC-F04-04: Foreign-currency cost items are NEVER summed 1:1 into TRY.
+    // Convert via TCMB spot snapshots when present; otherwise exclude from TRY rollup.
+    const conv = convertAmountToTry(item.monthly_amount, item.currency, spotRates);
+    if (conv.missingFxRate) {
+      excludedUnratedForeignCount++;
+      missingFxSet.add(conv.currency);
+      continue;
+    }
+    if (conv.amountTry != null) {
+      itemsSum = itemsSum.plus(conv.amountTry);
+      includedItemCount++;
+    }
+  }
+
+  const metaRow = metaRes.rows[0];
+  const linesTotal = moneyOrNull(metaRow?.lines_total ?? null);
+  const hasAnyValidCost = includedItemCount > 0 || linesTotal != null;
+  const totalFixed = hasAnyValidCost
+    ? money(itemsSum.plus(linesTotal ?? 0).toString())
+    : null;
+
+  const avgEffDec = effCount > 0 ? divOrNull(effSum, effCount) : null;
+  const avgEff = avgEffDec != null ? rate(avgEffDec.toString()) : null;
+  const capMinutes = rateOrNull(metaRow?.cap_minutes ?? null);
+  const existingEffMinutes = rateOrNull(metaRow?.existing_eff_minutes ?? null);
+  const effectiveMinutes =
     maxHours != null
       ? rate(mul(mul(maxHours, 60), avgEff ?? 1).toString())
-      : capMinutes;
-  const breakEven = breakEvenTLPerMin(totalFixed, derivedMinutes);
+      : (capMinutes ?? existingEffMinutes);
+
+  const breakEvenDec =
+    totalFixed != null && effectiveMinutes != null && effectiveMinutes > 0
+      ? divOrNull(totalFixed, effectiveMinutes)
+      : null;
+  const breakEven = breakEvenDec != null ? decimal(breakEvenDec).round(4).toNumber() : null;
 
   await client.query(
     `update public.cost_models
         set total_fixed_cost = $2,
             monthly_allocated_cost = $2,
-            effective_monthly_minutes = coalesce($3, effective_monthly_minutes),
-            break_even_tl_per_min = coalesce($4, break_even_tl_per_min),
-            break_even_torna_tl_per_min = coalesce($4, break_even_torna_tl_per_min),
-            break_even_freze_tl_per_min = coalesce($4, break_even_freze_tl_per_min)
+            effective_monthly_minutes = $3,
+            break_even_tl_per_min = $4,
+            break_even_torna_tl_per_min = $4,
+            break_even_freze_tl_per_min = $4
       where id = $1`,
-    [costModelId, totalFixed, derivedMinutes, breakEven],
+    [costModelId, totalFixed, effectiveMinutes, breakEven],
   );
+
+  return {
+    totalFixedCostTry: totalFixed,
+    effectiveMonthlyMinutes: effectiveMinutes,
+    breakEvenTlPerMin: breakEven,
+    includedItemCount,
+    excludedUnratedForeignCount,
+    missingFxCurrencies: [...missingFxSet].sort(),
+  };
+}
+
+function v2UtilizationFields(demand: number | null, available: number | null) {
+  if (demand == null || available == null || available <= 0) {
+    return { utilization: null, idle: null, over: null };
+  }
+  const gapDec = decimal(available).minus(demand);
+  const gap = rate(gapDec.toString());
+  return {
+    utilization: ratioOrNull(demand, available),
+    idle: gap > 0 ? gap : 0,
+    over: gap < 0 ? Math.abs(gap) : 0,
+  };
+}
+
+/**
+ * F2.6 (`FND-06` + `G08`): Synchronizes V2 `capacity_models`, `cost_models.capacity_model_id`,
+ * `machine_minute_allocations`, and `part_profitability_runs` inside the caller's transaction
+ * whenever `14_KAPASITE` (`production_parts`) or `15_MALIYET` (`cost_model_items`) is written.
+ */
+export async function syncV2ProductionModelsWithClient(
+  client: PoolClient,
+  workbookId?: string | null,
+): Promise<{
+  capacityModelIds: string[];
+  costModelIds: string[];
+  profitability: ProfitabilityResult;
+}> {
+  const [costModelsRes, partStatsRes] = await Promise.all([
+    client.query<{
+      id: string;
+      scenario_type: string;
+      capacity_model_id: string | null;
+      source_workbook_id: string | null;
+    }>(
+      `select id, coalesce(scenario_type, 'normal') as scenario_type, capacity_model_id, source_workbook_id
+         from public.cost_models
+        where source_sheet_id is null
+        order by case when scenario_type = 'normal' then 0 when scenario_type = 'overtime' then 1 else 2 end,
+                 created_at asc`,
+    ),
+    client.query<{
+      part_count: number;
+      max_work_days: string | null;
+      max_shifts: string | null;
+      avg_eff: string | null;
+      torna_demand: string | null;
+      freze_demand: string | null;
+      other_demand: string | null;
+    }>(
+      `select
+         count(*)::int as part_count,
+         max(work_days_per_month) as max_work_days,
+         max(shift_count) as max_shifts,
+         avg(efficiency_rate) filter (where efficiency_rate is not null) as avg_eff,
+         coalesce(sum(coalesce(quantity, 0) * coalesce(torna_minutes, 0)), 0) as torna_demand,
+         coalesce(sum(coalesce(quantity, 0) * coalesce(freze_minutes, 0)), 0) as freze_demand,
+         coalesce(sum(coalesce(quantity, 0) * coalesce(other_operation_minutes, 0)), 0) as other_demand
+       from public.production_parts p
+       where not exists (
+         select 1 from public.source_sheets ss
+          where ss.id = p.source_sheet_id and ss.detected_type = 'capacity'
+       )`,
+    ),
+  ]);
+
+  const partRow = partStatsRes.rows[0];
+  const partCount = Number(partRow?.part_count ?? 0);
+  if ((costModelsRes.rowCount ?? 0) === 0 && partCount === 0) {
+    return {
+      capacityModelIds: [],
+      costModelIds: [],
+      profitability: { runsCreated: 0, needsReview: 0 },
+    };
+  }
+
+  const partWorkDays = rateOrNull(partRow?.max_work_days ?? null);
+  const partShifts = rateOrNull(partRow?.max_shifts ?? null);
+  const partAvgEff = rateOrNull(partRow?.avg_eff ?? null);
+  const tornaDemand = rateOrNull(partRow?.torna_demand ?? null) ?? 0;
+  const frezeDemand = rateOrNull(partRow?.freze_demand ?? null) ?? 0;
+  const otherDemand = rateOrNull(partRow?.other_demand ?? null) ?? 0;
+  const totalDemand = rate(decimal(tornaDemand).plus(frezeDemand).plus(otherDemand).toString());
+
+  const machineCountsRes = await client.query<{
+    torna_count: number;
+    freze_count: number;
+    active_count: number;
+  }>(
+    `select
+       count(*) filter (where machine_type = 'torna' and coalesce(is_active, true))::int as torna_count,
+       count(*) filter (where machine_type = 'freze' and coalesce(is_active, true))::int as freze_count,
+       count(*) filter (where coalesce(is_active, true))::int as active_count
+     from public.machine_assets`,
+  );
+  const mcRow = machineCountsRes.rows[0];
+  const tornaCount = Number(mcRow?.torna_count ?? 0);
+  const frezeCount = Number(mcRow?.freze_count ?? 0);
+  const activeMachineCount = Number(mcRow?.active_count ?? 0);
+  const totalMachineCount = tornaCount + frezeCount > 0 ? tornaCount + frezeCount : activeMachineCount;
+
+  const scenarioOrder: string[] = [];
+  for (const cm of costModelsRes.rows) {
+    if (!scenarioOrder.includes(cm.scenario_type)) {
+      scenarioOrder.push(cm.scenario_type);
+    }
+  }
+  if (partCount > 0 && !scenarioOrder.includes("normal")) {
+    scenarioOrder.unshift("normal");
+  }
+
+  const capacityModelByScenario = new Map<string, string>();
+  const capacityMinutesByScenario = new Map<string, number | null>();
+
+  for (const scenario of scenarioOrder) {
+    const scenarioCostModels = costModelsRes.rows.filter((cm) => cm.scenario_type === scenario);
+    const primaryCostModel = scenarioCostModels[0] ?? null;
+
+    let itemMaxHours: number | null = null;
+    let itemAvgEff: number | null = null;
+    if (primaryCostModel) {
+      const itemParams = await client.query<{
+        max_hours: string | null;
+        avg_eff: string | null;
+      }>(
+        `select
+           max(monthly_work_hours) as max_hours,
+           avg(efficiency_rate) filter (where efficiency_rate is not null) as avg_eff
+         from public.cost_model_items
+         where cost_model_id = $1`,
+        [primaryCostModel.id],
+      );
+      itemMaxHours = rateOrNull(itemParams.rows[0]?.max_hours ?? null);
+      itemAvgEff = rateOrNull(itemParams.rows[0]?.avg_eff ?? null);
+    }
+
+    const existingCapRes = await client.query<{
+      id: string;
+      monthly_hours: string | null;
+      monthly_minutes: string | null;
+      work_days_per_month: string | null;
+      efficiency_rate: string | null;
+      source_workbook_id: string | null;
+    }>(
+      `select id, monthly_hours, monthly_minutes, work_days_per_month, efficiency_rate, source_workbook_id
+         from public.capacity_models
+        where coalesce(scenario_type, 'normal') = $1
+          and source_sheet_id is null
+        order by created_at asc
+        limit 1`,
+      [scenario],
+    );
+    const existingCap = existingCapRes.rows[0] ?? null;
+
+    const resolvedWorkDays =
+      partWorkDays ?? rateOrNull(existingCap?.work_days_per_month ?? null);
+    const resolvedEff =
+      itemAvgEff ?? partAvgEff ?? rateOrNull(existingCap?.efficiency_rate ?? null);
+
+    let resolvedHours: number | null = null;
+    let resolvedMinutes: number | null = null;
+
+    if (itemMaxHours != null) {
+      resolvedHours = itemMaxHours;
+      resolvedMinutes = rate(mul(mul(itemMaxHours, 60), resolvedEff ?? 1).toString());
+    } else if (existingCap?.monthly_minutes != null) {
+      resolvedHours = rateOrNull(existingCap.monthly_hours);
+      resolvedMinutes = rateOrNull(existingCap.monthly_minutes);
+    } else if (resolvedWorkDays != null) {
+      resolvedHours = rate(mul(mul(resolvedWorkDays, partShifts ?? 1), 8).toString());
+      resolvedMinutes = rate(mul(mul(resolvedHours, 60), resolvedEff ?? 1).toString());
+    }
+
+    const resolvedWorkbookId =
+      workbookId ?? primaryCostModel?.source_workbook_id ?? existingCap?.source_workbook_id ?? null;
+
+    let capacityModelId: string;
+    if (existingCap) {
+      capacityModelId = existingCap.id;
+      await client.query(
+        `update public.capacity_models
+            set monthly_hours = $2,
+                monthly_minutes = $3,
+                work_days_per_month = $4,
+                efficiency_rate = $5,
+                source_workbook_id = coalesce($6, source_workbook_id)
+          where id = $1`,
+        [
+          capacityModelId,
+          resolvedHours,
+          resolvedMinutes,
+          resolvedWorkDays,
+          resolvedEff,
+          resolvedWorkbookId,
+        ],
+      );
+    } else {
+      const modelName = `Standart Kapasite Modeli (${scenario})`;
+      const insCap = await client.query<{ id: string }>(
+        `insert into public.capacity_models
+           (name, scenario_type, monthly_hours, monthly_minutes, work_days_per_month, efficiency_rate, source_workbook_id)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         returning id`,
+        [
+          modelName,
+          scenario,
+          resolvedHours,
+          resolvedMinutes,
+          resolvedWorkDays,
+          resolvedEff,
+          resolvedWorkbookId,
+        ],
+      );
+      capacityModelId = insCap.rows[0].id;
+    }
+
+    capacityModelByScenario.set(scenario, capacityModelId);
+    capacityMinutesByScenario.set(scenario, resolvedMinutes);
+
+    for (const cm of scenarioCostModels) {
+      await client.query(
+        `update public.cost_models
+            set capacity_model_id = $2
+          where id = $1
+            and capacity_model_id is distinct from $2`,
+        [cm.id, capacityModelId],
+      );
+      await recomputeCostModelRollup(client, cm.id);
+    }
+
+    const allocRows: Array<{
+      op: OperationType;
+      machineCount: number;
+      demand: number;
+      available: number | null;
+    }> = [
+      {
+        op: "torna",
+        machineCount: tornaCount,
+        demand: tornaDemand,
+        available: resolvedMinutes,
+      },
+      {
+        op: "freze",
+        machineCount: frezeCount,
+        demand: frezeDemand,
+        available: resolvedMinutes,
+      },
+      {
+        op: "total",
+        machineCount: totalMachineCount,
+        demand: totalDemand,
+        available: resolvedMinutes,
+      },
+    ];
+
+    for (const row of allocRows) {
+      const m = v2UtilizationFields(row.demand, row.available);
+      await client.query(
+        `insert into public.machine_minute_allocations
+           (capacity_model_id, operation_type, machine_count, demand_minutes, available_minutes,
+            utilization_rate, idle_minutes, over_capacity_minutes,
+            source_workbook_id, source_sheet_id, notes)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, null, $10)
+         on conflict (capacity_model_id, operation_type) do update
+           set machine_count = excluded.machine_count,
+               demand_minutes = excluded.demand_minutes,
+               available_minutes = excluded.available_minutes,
+               utilization_rate = excluded.utilization_rate,
+               idle_minutes = excluded.idle_minutes,
+               over_capacity_minutes = excluded.over_capacity_minutes,
+               source_workbook_id = coalesce(excluded.source_workbook_id, public.machine_minute_allocations.source_workbook_id),
+               notes = excluded.notes`,
+        [
+          capacityModelId,
+          row.op,
+          row.machineCount,
+          row.demand,
+          row.available,
+          m.utilization,
+          m.idle,
+          m.over,
+          resolvedWorkbookId,
+          "Standart Import V2 aylık etkin kapasite ve parça operasyon yükü mutabakatı",
+        ],
+      );
+    }
+  }
+
+  const allCostModelsRes = await client.query<{ id: string }>(
+    `select id from public.cost_models
+      order by case when scenario_type = 'normal' then 0 else 1 end, created_at asc`,
+  );
+  const profitability: ProfitabilityResult = { runsCreated: 0, needsReview: 0 };
+  for (const cm of allCostModelsRes.rows) {
+    const r = await calculatePartProfitabilityWithClient(client, cm.id);
+    profitability.runsCreated += r.runsCreated;
+    profitability.needsReview += r.needsReview;
+  }
+
+  return {
+    capacityModelIds: [...capacityModelByScenario.values()],
+    costModelIds: allCostModelsRes.rows.map((r) => r.id),
+    profitability,
+  };
 }
 
 export async function upsertCostModelManual(
@@ -1714,6 +2192,9 @@ export interface CatalogProductItem {
   code: string;
   name: string;
   unit: string | null;
+  unitCost: number | null;
+  unitPrice: number | null;
+  currency: string;
   isActive: boolean;
   notes: string | null;
   updatedAt: string | null;
@@ -1724,27 +2205,59 @@ export async function loadCatalogProducts(
   limit = 200,
 ): Promise<CatalogProductItem[]> {
   try {
-    const r = await pool.query<{
-      id: string;
-      code: string;
-      name: string;
-      unit: string | null;
-      is_active: boolean;
-      notes: string | null;
-      updated_at: string | null;
-    }>(
-      `select id, code, name, unit, is_active, notes,
-              to_char(updated_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as updated_at
-         from public.products
-        order by is_active desc, code asc, name asc
-        limit $1`,
-      [limit],
-    );
+    const r = await pool
+      .query<{
+        id: string;
+        code: string;
+        name: string;
+        unit: string | null;
+        unit_cost?: string | null;
+        unit_price?: string | null;
+        currency?: string | null;
+        is_active: boolean;
+        notes: string | null;
+        updated_at: string | null;
+      }>(
+        `select id, code, name, unit, unit_cost, unit_price, currency, is_active, notes,
+                to_char(updated_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as updated_at
+           from public.products
+          order by is_active desc, code asc, name asc
+          limit $1`,
+        [limit],
+      )
+      .catch(async (err: unknown) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === "42703") {
+          return pool.query<{
+            id: string;
+            code: string;
+            name: string;
+            unit: string | null;
+            unit_cost?: string | null;
+            unit_price?: string | null;
+            currency?: string | null;
+            is_active: boolean;
+            notes: string | null;
+            updated_at: string | null;
+          }>(
+            `select id, code, name, unit, is_active, notes,
+                    to_char(updated_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as updated_at
+               from public.products
+              order by is_active desc, code asc, name asc
+              limit $1`,
+            [limit],
+          );
+        }
+        throw err;
+      });
     return r.rows.map((row) => ({
       id: row.id,
       code: row.code,
       name: row.name,
       unit: row.unit,
+      unitCost: moneyOrNull(row.unit_cost ?? null),
+      unitPrice: moneyOrNull(row.unit_price ?? null),
+      currency: normalizeCurrency(row.currency ?? "TRY"),
       isActive: Boolean(row.is_active),
       notes: row.notes,
       updatedAt: row.updated_at,

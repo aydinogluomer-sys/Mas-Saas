@@ -8,7 +8,13 @@ import { describe, expect, it, beforeAll } from "vitest";
 import { computeCrossChannelDedupeHash } from "../../integrations/parasut/mappers";
 import { buildFixtureWorkbook, FIXTURE_ORACLE } from "./fixture";
 import { parseWorkbook, type WorkbookParseResult } from "./parser";
-import { mapWorkbook, FAMILY_WRITERS, type MapperResult } from "./mapper";
+import {
+  mapWorkbook,
+  FAMILY_WRITERS,
+  CANONICAL_V2_COST_CATEGORIES,
+  resolveCanonicalCostCategory,
+  type MapperResult,
+} from "./mapper";
 import { DATA_SHEETS, sheetByName } from "./contract";
 
 class ReadOnlyFakeClient {
@@ -652,5 +658,127 @@ describe("F2.5 · CSG-01 fatura çapraz-kanal kalkanı, CSG-02 banka cross_chann
     const eurPayable = fxInserts.find((vals) => vals[0] === "EUR" && vals[2] === "payable");
     expect(eurPayable).toBeDefined();
     expect(eurPayable![1]).toBe(-20000);
+  });
+});
+
+describe("F2.6 · 15_MALIYET kanonik kategori sözlüğü, bilinmeyen kategori incelemesi ve çoklu döviz kalkanı (DEC-F04-04)", () => {
+  const ACTOR = "00000000-0000-0000-0000-000000000001";
+
+  it("CANONICAL_V2_COST_CATEGORIES tüm sözleşme/fixture/G08 kategorilerini Türkçe ve ASCII normalize biçimde tanır", () => {
+    expect(CANONICAL_V2_COST_CATEGORIES.length).toBeGreaterThanOrEqual(12);
+    const validSamples = [
+      "Yemek",
+      "Servis",
+      "sigorta",
+      "Atölye İşçilik ve Enerji",
+      "Sabit Genel Üretim",
+      "Mesaili Toplam Üretim Gideri",
+      "İşçilik",
+      "Kira",
+      "Elektrik / Enerji",
+      "Bakım-Onarım",
+      "Amortisman",
+      "Genel Yönetim",
+      "Malzeme & Sarf",
+      "Finansman",
+      "Diğer Sabit",
+      "Diğer Değişken",
+    ];
+    for (const sample of validSamples) {
+      expect(resolveCanonicalCostCategory(sample), `geçerli kategori: ${sample}`).not.toBeNull();
+    }
+    expect(resolveCanonicalCostCategory("Kripto Spekülasyon Gideri")).toBeNull();
+    expect(resolveCanonicalCostCategory("Şahsi Aile Harcaması")).toBeNull();
+  });
+
+  it("15_MALIYET bilinmeyen kategori geldiğinde satırı yutmaz veya uydurma sınıfa sokmaz; unknown_cost_category (medium) açar ve dryRun=write paritesini korur", async () => {
+    const wb = await buildFixtureWorkbook();
+    const ws = wb.getWorksheet("15_MALIYET")!;
+    const spec = sheetByName("15_MALIYET")!;
+    const unknownRow: Record<string, unknown> = {
+      external_id: "MAL-UNKNOWN-01",
+      senaryo: "normal",
+      maliyet_kategorisi: "Uzay Ar-Ge Deneme Gideri",
+      aciklama: "Tanımsız kategori testi",
+      aylik_tutar: 4200,
+      para_birimi: "TRY",
+      aylik_calisma_saati: 198,
+      verim_orani: 0.85,
+    };
+    ws.addRow(spec.columns.map((c) => (c.key in unknownRow ? unknownRow[c.key] : null)));
+    const p = parseWorkbook(wb);
+
+    const preview = await mapWorkbook(asClient(new ReadOnlyFakeClient()), p, {
+      filename: "unknown-cat.xlsx",
+      actorId: ACTOR,
+      dryRun: true,
+    });
+    const fakeWrite = new RecordingFakeClient();
+    const written = await mapWorkbook(asWriter(fakeWrite), p, {
+      filename: "unknown-cat.xlsx",
+      actorId: ACTOR,
+    });
+
+    expect(preview.rowsStaged).toBe(written.rowsStaged);
+    expect(preview.rowsMapped).toBe(written.rowsMapped);
+    expect(preview.rowsNeedsReview).toBe(written.rowsNeedsReview);
+    expect(preview.reviewsOpened).toBe(written.reviewsOpened);
+    expect(preview.perTable.cost_model_items).toEqual(written.perTable.cost_model_items);
+
+    // Kanonik 3 satır yazıldı, bilinmeyen kategori satırı domain tablosuna YAZILMADI
+    expect(written.perTable.cost_model_items).toEqual({ inserted: 3, updated: 0 });
+    expect(fakeWrite.ledger.has("cost_model_items/MAL-UNKNOWN-01")).toBe(false);
+
+    const catReviews = fakeWrite
+      .inserts("mapping_reviews")
+      .filter((v) => v[3] === "unknown_cost_category");
+    expect(catReviews).toHaveLength(1);
+    expect(catReviews[0]![4]).toBe("medium");
+    expect(String(catReviews[0]![5])).toContain("Uzay Ar-Ge Deneme Gideri");
+  });
+
+  it("15_MALIYET kursuz yabancı para satırında unrated_foreign_cost_item (medium) açar ve aynı senaryoda saat çelişkisini yakalar (dryRun=write)", async () => {
+    const wb = await buildFixtureWorkbook();
+    const ws = wb.getWorksheet("15_MALIYET")!;
+    const spec = sheetByName("15_MALIYET")!;
+    const usdUnratedRow: Record<string, unknown> = {
+      external_id: "MAL-USD-01",
+      senaryo: "normal",
+      maliyet_kategorisi: "Bakım ve Onarım",
+      aciklama: "İthal CNC bakım paketi",
+      aylik_tutar: 250,
+      para_birimi: "USD",
+      aylik_calisma_saati: 220, // fixture'daki 198 saat ile çelişiyor!
+      verim_orani: 0.85,
+    };
+    ws.addRow(spec.columns.map((c) => (c.key in usdUnratedRow ? usdUnratedRow[c.key] : null)));
+    const p = parseWorkbook(wb);
+
+    const preview = await mapWorkbook(asClient(new ReadOnlyFakeClient()), p, {
+      filename: "unrated-usd.xlsx",
+      actorId: ACTOR,
+      dryRun: true,
+    });
+    const fakeWrite = new RecordingFakeClient();
+    const written = await mapWorkbook(asWriter(fakeWrite), p, {
+      filename: "unrated-usd.xlsx",
+      actorId: ACTOR,
+    });
+
+    expect(preview.rowsMapped).toBe(written.rowsMapped);
+    expect(preview.reviewsOpened).toBe(written.reviewsOpened);
+    expect(preview.perTable.cost_model_items).toEqual(written.perTable.cost_model_items);
+
+    const fxReviews = fakeWrite
+      .inserts("mapping_reviews")
+      .filter((v) => v[3] === "unrated_foreign_cost_item");
+    expect(fxReviews).toHaveLength(1);
+    expect(fxReviews[0]![4]).toBe("medium");
+    expect(String(fxReviews[0]![5])).toContain("USD");
+
+    const paramReviews = fakeWrite
+      .inserts("mapping_reviews")
+      .filter((v) => v[3] === "reconciliation_mismatch");
+    expect(paramReviews.some((v) => String(v[5]).includes("15_MALIYET"))).toBe(true);
   });
 });
