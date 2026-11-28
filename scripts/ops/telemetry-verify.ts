@@ -22,7 +22,7 @@
 //   (provision first with: MIGRATION_DATABASE_URL=<same> pnpm db:migrate)
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Pool } from "pg";
@@ -96,14 +96,55 @@ async function main(): Promise<void> {
 
   const freshBackupDir = mkdtempSync(path.join(os.tmpdir(), "telemetry-fresh-"));
   const emptyBackupDir = mkdtempSync(path.join(os.tmpdir(), "telemetry-empty-"));
+  const staleBackupDir = mkdtempSync(path.join(os.tmpdir(), "telemetry-stale-"));
+  const workerTmpDir = mkdtempSync(path.join(os.tmpdir(), "telemetry-worker-"));
+  const freshWorkerPath = path.join(workerTmpDir, "worker-fresh.json");
+  const staleWorkerPath = path.join(workerTmpDir, "worker-stale.json");
+  const corruptWorkerPath = path.join(workerTmpDir, "worker-corrupt.json");
+
   // `daily-` prefix: the backup-age signal counts only the scheduled daily job's dumps.
   writeFileSync(path.join(freshBackupDir, "daily-recent.dump"), "not a real dump, just a fresh mtime");
+  const staleDumpPath = path.join(staleBackupDir, "daily-stale-52h.dump");
+  writeFileSync(staleDumpPath, "stale daily dump >48h");
+  const fiftyTwoHoursAgo = new Date(Date.now() - 52 * 3_600_000);
+  utimesSync(staleDumpPath, fiftyTwoHoursAgo, fiftyTwoHoursAgo);
+
+  const nowIso = new Date().toISOString();
+  const staleWorkerIso = new Date(Date.now() - 180 * 60_000).toISOString();
+  writeFileSync(
+    freshWorkerPath,
+    JSON.stringify({ lastHeartbeatAt: nowIso, updatedAt: nowIso, lastBatchStatus: "ok" }),
+    "utf8",
+  );
+  writeFileSync(
+    staleWorkerPath,
+    JSON.stringify({ lastHeartbeatAt: staleWorkerIso, updatedAt: staleWorkerIso, lastBatchStatus: "ok" }),
+    "utf8",
+  );
+  writeFileSync(corruptWorkerPath, "{corrupt-worker-json", "utf8");
+
+  const baseOverrides = (extra: Record<string, string> = {}): Record<string, string> => ({
+    MAS_BACKUP_DIR: freshBackupDir,
+    MAS_WORKER_STATE_PATH: freshWorkerPath,
+    MAS_DISK_MIN_FREE_GB: "1",
+    DATABASE_URL: "",
+    ...extra,
+  });
 
   try {
-    // ── R0: baseline — fresh backup present, nothing injected, DATABASE_URL absent ──────────
-    const base = runTelemetry({ MAS_BACKUP_DIR: freshBackupDir, DATABASE_URL: "" });
+    // ── R0: baseline — fresh backup + fresh worker present, nothing injected, DATABASE_URL absent ──
+    const base = runTelemetry(baseOverrides());
     record("baseline: jobs_stuck ok (kuyruk temiz)", signalState(base.out, "jobs_stuck") === "ok",
       signalLine(base.out, "jobs_stuck") ?? "satır yok");
+    record("baseline: worker_heartbeat_age_min ok (taze işçi kalp atışı)",
+      signalState(base.out, "worker_heartbeat_age_min") === "ok",
+      signalLine(base.out, "worker_heartbeat_age_min") ?? "satır yok");
+    record("baseline: disk_free_gb ok (eşik 1 GiB altında değil)",
+      signalState(base.out, "disk_free_gb") === "ok",
+      signalLine(base.out, "disk_free_gb") ?? "satır yok");
+    record("baseline: outbox_delivery_uncertain ok (belirsiz bildirim yok)",
+      signalState(base.out, "outbox_delivery_uncertain") === "ok",
+      signalLine(base.out, "outbox_delivery_uncertain") ?? "satır yok");
     record("baseline: schema_ledger ok (migrate head'de)", signalState(base.out, "schema_ledger") === "ok",
       signalLine(base.out, "schema_ledger") ?? "satır yok");
     record("baseline: backup_age ok (taze dump var)", signalState(base.out, "backup_age_hours") === "ok",
@@ -115,9 +156,7 @@ async function main(): Promise<void> {
     record("baseline: runtime_user ALERT (DATABASE_URL yok → belirsiz kimlik fail-closed)",
       signalState(base.out, "runtime_user") === "ALERT",
       signalLine(base.out, "runtime_user") ?? "satır yok");
-    // wiring + column check: empty source_workbooks must read the sentinel 'İÇE AKTARIM YOK', NOT
-    // "?". A "?" means the query threw (e.g. a wrong column name) and the age is never computed —
-    // the alert would be permanently, uselessly on. Asserting the exact value guards that.
+    // wiring + column check: empty source_workbooks must read the sentinel 'İÇE AKTARIM YOK', NOT "?"
     {
       const line = signalLine(base.out, "latest_import_age_days") ?? "satır yok";
       record("baseline: latest_import ALERT ve değer 'İÇE AKTARIM YOK' (sorgu çalıştı, '?' değil)",
@@ -129,30 +168,79 @@ async function main(): Promise<void> {
       `insert into public.background_jobs (job_type, status, started_at, dedupe_key)
        values ('excel_import', 'running', now() - interval '90 minutes', 'telemetry-verify-stuck')`,
     );
-    const stuckRun = runTelemetry({ MAS_BACKUP_DIR: freshBackupDir, DATABASE_URL: "" });
+    const stuckRun = runTelemetry(baseOverrides());
     record("jobs_stuck: takılı iş enjekte edilince ALERT",
       signalState(stuckRun.out, "jobs_stuck") === "ALERT", signalLine(stuckRun.out, "jobs_stuck") ?? "");
     record("jobs_stuck: takılı iş varken çıkış kodu 1", stuckRun.code === 1, `code=${stuckRun.code}`);
     await pool.query(`delete from public.background_jobs where dedupe_key = 'telemetry-verify-stuck'`);
+
+    // ── outbox_delivery_uncertain: fires on stuck uncertain notification, clears when resolved ─
+    await pool.query(
+      `insert into public.notification_outbox
+         (stream, channel, recipient_target, idempotency_key, body_text, status, uncertain_at)
+       values ('ops_incident', 'telegram', 'ops-test', 'telemetry-verify-uncertain-1', 'test uncertain', 'delivery_uncertain', now())`,
+    );
+    const outboxRun = runTelemetry(baseOverrides());
+    record("outbox_delivery_uncertain: belirsiz bildirim varken ALERT",
+      signalState(outboxRun.out, "outbox_delivery_uncertain") === "ALERT",
+      signalLine(outboxRun.out, "outbox_delivery_uncertain") ?? "");
+    await pool.query(`delete from public.notification_outbox where idempotency_key = 'telemetry-verify-uncertain-1'`);
 
     // ── schema_ledger: fires on a fake extra row, clears when removed ────────────────────────
     await pool.query(
       `insert into public.schema_migrations (version, name, checksum, applied_by)
        values ('9999', 'telemetry-verify-fake', 'x', 'telemetry-verify')`,
     );
-    const ledgerRun = runTelemetry({ MAS_BACKUP_DIR: freshBackupDir, DATABASE_URL: "" });
+    const ledgerRun = runTelemetry(baseOverrides());
     record("schema_ledger: sahte ledger satırı enjekte edilince ALERT",
       signalState(ledgerRun.out, "schema_ledger") === "ALERT", signalLine(ledgerRun.out, "schema_ledger") ?? "");
     await pool.query(`delete from public.schema_migrations where version = '9999'`);
 
-    // ── backup_age: fires when the backup dir has no dump ───────────────────────────────────
-    const noBackupRun = runTelemetry({ MAS_BACKUP_DIR: emptyBackupDir, DATABASE_URL: "" });
+    // ── backup_age: fires when the backup dir has no dump OR dump is >48h stale ──────────────
+    const noBackupRun = runTelemetry(baseOverrides({ MAS_BACKUP_DIR: emptyBackupDir }));
     record("backup_age: dump yoksa ALERT (YEDEK YOK)",
       signalState(noBackupRun.out, "backup_age_hours") === "ALERT",
       signalLine(noBackupRun.out, "backup_age_hours") ?? "");
 
+    const staleBackupRun = runTelemetry(baseOverrides({ MAS_BACKUP_DIR: staleBackupDir }));
+    record("backup_age: >48s (52s) bayat daily-*.dump varken ALERT",
+      signalState(staleBackupRun.out, "backup_age_hours") === "ALERT" && /52\.\d/.test(signalLine(staleBackupRun.out, "backup_age_hours") ?? ""),
+      signalLine(staleBackupRun.out, "backup_age_hours") ?? "");
+
+    // ── worker_heartbeat_age_min: fires on stale (>90m), missing, and corrupt (PARSE_ERROR) ──
+    const staleWorkerRun = runTelemetry(baseOverrides({ MAS_WORKER_STATE_PATH: staleWorkerPath }));
+    record("worker_heartbeat_age_min: bayat işçi (180 dk > 90 dk) varken ALERT",
+      signalState(staleWorkerRun.out, "worker_heartbeat_age_min") === "ALERT",
+      signalLine(staleWorkerRun.out, "worker_heartbeat_age_min") ?? "");
+
+    const corruptWorkerRun = runTelemetry(baseOverrides({ MAS_WORKER_STATE_PATH: corruptWorkerPath }));
+    record("worker_heartbeat_age_min: bozuk JSON varken PARSE_ERROR ile ALERT (asla ALL CLEAR değil)",
+      signalState(corruptWorkerRun.out, "worker_heartbeat_age_min") === "ALERT"
+        && /PARSE_ERROR/.test(signalLine(corruptWorkerRun.out, "worker_heartbeat_age_min") ?? "")
+        && !/TELEMETRY: ALL CLEAR/.test(corruptWorkerRun.out),
+      signalLine(corruptWorkerRun.out, "worker_heartbeat_age_min") ?? "");
+
+    // ── disk_free_gb: fires when free space < threshold and when statfs path unreadable ──────
+    const lowDiskRun = runTelemetry(baseOverrides({ MAS_DISK_MIN_FREE_GB: "999999" }));
+    record("disk_free_gb: boş alan eşiğin altındayken ALERT",
+      signalState(lowDiskRun.out, "disk_free_gb") === "ALERT",
+      signalLine(lowDiskRun.out, "disk_free_gb") ?? "");
+
+    const blindDiskRun = runTelemetry(baseOverrides({ MAS_DISK_CHECK_PATH: path.join(workerTmpDir, "nonexistent-mount") }));
+    record("disk_free_gb: okunamayan disk yolu '?' ile fail-closed ALERT",
+      signalState(blindDiskRun.out, "disk_free_gb") === "ALERT"
+        && /\?/.test(signalLine(blindDiskRun.out, "disk_free_gb") ?? ""),
+      signalLine(blindDiskRun.out, "disk_free_gb") ?? "");
+
+    // ── process failure: closed loopback port fires probe_liveness + probe_dependency ────────
+    const deadProcessRun = runTelemetry(baseOverrides({ MAS_APP_BASE_URL: "http://127.0.0.1:1" }));
+    record("probe_liveness & probe_dependency: kapalı süreç portunda ALERT",
+      signalState(deadProcessRun.out, "probe_liveness") === "ALERT"
+        && signalState(deadProcessRun.out, "probe_dependency") === "ALERT",
+      `${signalLine(deadProcessRun.out, "probe_liveness") ?? ""} | ${signalLine(deadProcessRun.out, "probe_dependency") ?? ""}`);
+
     // ── runtime_user wiring: with an owner DATABASE_URL it reads the real user (postgres) ─────
-    const ownerRun = runTelemetry({ MAS_BACKUP_DIR: freshBackupDir, DATABASE_URL: url });
+    const ownerRun = runTelemetry(baseOverrides({ DATABASE_URL: url }));
     const rtLine = signalLine(ownerRun.out, "runtime_user") ?? "";
     record("runtime_user: gerçek current_user okunuyor (owner → 'postgres') ve ALERT",
       signalState(ownerRun.out, "runtime_user") === "ALERT" && /postgres/.test(rtLine), rtLine);
@@ -173,21 +261,32 @@ async function main(): Promise<void> {
         (workbook_id, sheet_id, row_index, row_json, row_hash, detected_entity_type)
       select workbook_id, id, 1, '{"A":{"v":"test","t":"s"}}'::jsonb, 'telemetry-verify-hash', 'payment'
       from sh`);
-    const importRun = runTelemetry({ MAS_BACKUP_DIR: freshBackupDir, DATABASE_URL: "" });
+    const importRun = runTelemetry(baseOverrides());
     record("latest_import: taze içe aktarım varken ok",
       signalState(importRun.out, "latest_import_age_days") === "ok",
       signalLine(importRun.out, "latest_import_age_days") ?? "");
     await pool.query(`delete from public.source_workbooks where original_filename = 'telemetry-verify.xlsx'`);
 
     // ── clear-after-fix: baseline again → the injected signals are back to ok ────────────────
-    const after = runTelemetry({ MAS_BACKUP_DIR: freshBackupDir, DATABASE_URL: "" });
+    const after = runTelemetry(baseOverrides());
     record("temizlik sonrası: jobs_stuck yeniden ok", signalState(after.out, "jobs_stuck") === "ok",
       signalLine(after.out, "jobs_stuck") ?? "");
+    record("temizlik sonrası: outbox_delivery_uncertain yeniden ok",
+      signalState(after.out, "outbox_delivery_uncertain") === "ok",
+      signalLine(after.out, "outbox_delivery_uncertain") ?? "");
+    record("temizlik sonrası: worker_heartbeat_age_min yeniden ok",
+      signalState(after.out, "worker_heartbeat_age_min") === "ok",
+      signalLine(after.out, "worker_heartbeat_age_min") ?? "");
+    record("temizlik sonrası: disk_free_gb yeniden ok",
+      signalState(after.out, "disk_free_gb") === "ok",
+      signalLine(after.out, "disk_free_gb") ?? "");
     record("temizlik sonrası: schema_ledger yeniden ok", signalState(after.out, "schema_ledger") === "ok",
       signalLine(after.out, "schema_ledger") ?? "");
   } finally {
     rmSync(freshBackupDir, { recursive: true, force: true });
     rmSync(emptyBackupDir, { recursive: true, force: true });
+    rmSync(staleBackupDir, { recursive: true, force: true });
+    rmSync(workerTmpDir, { recursive: true, force: true });
     rmSync(VERIFY_ALERT_LOG, { force: true });
     await pool.end().catch(() => {});
   }

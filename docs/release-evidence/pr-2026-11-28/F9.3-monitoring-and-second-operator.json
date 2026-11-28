@@ -1,0 +1,395 @@
+{
+  "receiptKind": "mas-f93-second-operator-drill-v1",
+  "featureId": "F9.3",
+  "ownerRole": "OPS-02 (Ops Recovery Lead — F7 erişilebilirlik sorumlusundan bağımsız)",
+  "dataClass": "DISPOSABLE_SYNTHETIC",
+  "generatedAt": "2026-11-28T15:34:43.669Z",
+  "gitCommitSha": "6123b2719742ff2beaa13cef5f17e6906db03f68",
+  "disposablePrimaryDb": "mas_radar_f93_ops_drill_verify",
+  "disposableRestoreTargetDb": "mas_radar_f93_restore_target_verify",
+  "liveDbTouched": false,
+  "hostDiskTelemetry": {
+    "totalBytes": 254950084608,
+    "freeBytes": 4278501376,
+    "totalGiB": 237.44,
+    "freeGiB": 3.98,
+    "freePercent": 1.68,
+    "thresholdGiB": 5,
+    "criticalGiB": 2,
+    "honestLowDiskAlertFired": true
+  },
+  "steps": [
+    {
+      "stepId": "DRILL-01-START-STOP-PROBES",
+      "title": "İzole Başlatma / Durdurma, Probe Hazırlık Kontrolü (/ready, /health, /version) ve Canlı C: Disk Eşiği Doğrulaması",
+      "runbookRefs": [
+        "docs/ops/start.md",
+        "docs/ops/stop.md",
+        "docs/ops/db-full.md"
+      ],
+      "command": "pnpm db:roles:verify ; node --import tsx scripts/prepare-runtime.ts ; GET /ready /health /version ; pnpm ops:telemetry",
+      "startedAt": "2026-11-28T15:33:16.097Z",
+      "finishedAt": "2026-11-28T15:33:19.002Z",
+      "durationMs": 2905,
+      "exitCode": 0,
+      "assertionCount": 9,
+      "assertions": [
+        {
+          "check": "db:roles:verify (8/8 rol + RLS + NOINHERIT kontratı)",
+          "pass": true,
+          "detail": "exit=0"
+        },
+        {
+          "check": "prepare-runtime.ts (başlangıç penceresi hazırlığı idempotent çalışır)",
+          "pass": true,
+          "detail": "exit=0"
+        },
+        {
+          "check": "GET /ready -> HTTP 200, status='ready', x-request-id başlığı mevcut",
+          "pass": true,
+          "detail": "status=200 xRequestId=true"
+        },
+        {
+          "check": "GET /health -> HTTP 200, db='up', runtimeRoleSafe=true, schema='125/0125', workerHeartbeatFresh=true",
+          "pass": true,
+          "detail": "status=200 telemetryState=OK roleSafe=true"
+        },
+        {
+          "check": "GET /version -> HTTP 200, 40-karakter commit SHA ve expectedSchemaLedger='125/0125'",
+          "pass": true,
+          "detail": "status=200 commit=6123b2719742 expectedLedger=125/0125"
+        },
+        {
+          "check": "GET /health bozuk işçi telemetrisinde HTTP 503 + telemetryState='UNKNOWN' döner (asla 200 OK değil)",
+          "pass": true,
+          "detail": "status=503 telemetryState=UNKNOWN"
+        },
+        {
+          "check": "telemetry-snapshot.ts canlı süreç uçlarını (probe_liveness, probe_dependency, worker_heartbeat_age_min) doğrular ve C: disk eşiğini (<5 GiB) dürüstçe raporlar",
+          "pass": true,
+          "detail": "hostFreeGiB=3.98 diskSignal=3.99 diskAlert=true exit=1"
+        },
+        {
+          "check": "Kontrollü durdurma sonrası izole port kapandı ve bağlantı reddedildi (stop.md doğrulaması)",
+          "pass": true,
+          "detail": "port=52073 refused=true"
+        },
+        {
+          "check": "Runbook tırnaklı .env.local ayrıştırma kusuru (DOC-F93-03) tespit edildi ve güvenli ayrıştırıcı doğrulandı",
+          "pass": true,
+          "detail": "unsafeStartsWithQuote=true safeStartsWithPostgres=true"
+        }
+      ],
+      "metrics": {
+        "isolatedLoopbackPort": 52073,
+        "corruptWorkerHealthHttpStatus": 503,
+        "corruptWorkerHealthTelemetryState": "UNKNOWN",
+        "hostDiskFreeGiB": 3.98,
+        "hostDiskFreePercent": 1.68,
+        "liveHostDiskSignalValue": "3.99",
+        "liveHostDiskAlertFired": true,
+        "versionCommitSha": "6123b2719742ff2beaa13cef5f17e6906db03f68"
+      },
+      "result": "PASS",
+      "stepSignatureSha256": "1bb92e3fb10f1d6703599d854f5760a92feebf9a432d79cdb05e96c2a0f34f4c"
+    },
+    {
+      "stepId": "DRILL-02-DB-AND-CAS-RESTORE",
+      "title": "Harcanabilir Veritabanı + CAS Doküman Kasası Yedekleme, Şifreleme ve Geri Yükleme Tatbikatı",
+      "runbookRefs": [
+        "docs/ops/restore.md",
+        "docs/ops/backup.md"
+      ],
+      "command": "pg_dump -Fc + archiveDocumentVault + pg_restore --no-owner + restoreAndVerifyDocumentVaultArchive + checkSchemaParity",
+      "startedAt": "2026-11-28T15:33:19.005Z",
+      "finishedAt": "2026-11-28T15:34:32.362Z",
+      "durationMs": 73357,
+      "exitCode": 0,
+      "assertionCount": 5,
+      "assertions": [
+        {
+          "check": "pg_dump -Fc + TOC okuma + AES-256-GCM şifreleme/çözme SHA-256 paritesi",
+          "pass": true,
+          "detail": "dumpBytes=1328093 shaMatch=true"
+        },
+        {
+          "check": "Geri yüklenen DB şema defteri (125/0125), RLS (132/132), security_invoker (91/91) ve parasal toplamlar kaynak DB ile birebir eşleşti",
+          "pass": true,
+          "detail": "ledger=125/0125 rls=132/132 views=91/91 paySum=185400.50 instSum=185400.50"
+        },
+        {
+          "check": "Doküman kasası (.tar.gz + manifest) geri yüklendi ve tüm DB attachments CAS SHA-256 doğrulamasından geçti (G12)",
+          "pass": true,
+          "detail": "files=2 dbAttachments=2"
+        },
+        {
+          "check": "CAS bütünlük koruyucusu bozuk/değiştirilmiş dosyayı DocumentIntegrityError ile fail-closed reddeder",
+          "pass": true,
+          "detail": "tamperRejected=true"
+        },
+        {
+          "check": "Geri yükleme hedef veritabanı (mas_radar_f93_restore_target_verify) DROP DATABASE WITH (FORCE) ile temizlendi",
+          "pass": true,
+          "detail": "dropped=true"
+        }
+      ],
+      "metrics": {
+        "dumpBytes": 1328093,
+        "dumpSha256Prefix": "7429139c4dd24988",
+        "vaultArchiveSha256Prefix": "14403e1291b07da2",
+        "filesRestored": 2,
+        "restoreDurationMs": 77
+      },
+      "result": "PASS",
+      "stepSignatureSha256": "1ffc9b2aac05dfcdc7910eb491afbe10b2fbf1d457086aef78e0d1e1d78829f9"
+    },
+    {
+      "stepId": "DRILL-03-DUAL-OPERATOR-USER-ADMIN",
+      "title": "İki Bağımsız Operatör Hesabı, Parola Rotasyonu, Oturum İptali ve 4-Göz Öz-Onay Yasağı Tatbikatı",
+      "runbookRefs": [
+        "docs/ops/user-creation.md",
+        "docs/ops/role-change.md",
+        "docs/ops/password-rotation.md"
+      ],
+      "command": "seed-admin.ts + createUser(operator_primary, operator_secondary) + setUserRole + resetUserPassword + unlockUser + revokeSingleSession + decideApproval(4-eyes)",
+      "startedAt": "2026-11-28T15:34:32.364Z",
+      "finishedAt": "2026-11-28T15:34:36.128Z",
+      "durationMs": 3764,
+      "exitCode": 0,
+      "assertionCount": 9,
+      "assertions": [
+        {
+          "check": "db:seed-admin --password komut satırı bayrağını parola sızıntısına karşı reddeder",
+          "pass": true,
+          "detail": "exit=1"
+        },
+        {
+          "check": "db:seed-admin SEED_ADMIN_PASSWORD ile ilk admin hesabını oluşturur ve giriş doğrulanır",
+          "pass": true,
+          "detail": "exit=0 loginOk=true"
+        },
+        {
+          "check": "İki bağımsız operatör hesabı (operator_primary, operator_secondary) oluşturuldu; geçici parolada mustChangePassword=true zorunlu",
+          "pass": true,
+          "detail": "op2MustChangePassword=true"
+        },
+        {
+          "check": "Rol değişimi (finance_operator -> finance_approver) anında açık oturumları iptal eder (role-change.md)",
+          "pass": true,
+          "detail": "sessionsRevoked=1"
+        },
+        {
+          "check": "Parola rotasyonu (resetUserPassword) eski parolayı geçersiz kılar ve açık oturumları düşürür (password-rotation.md)",
+          "pass": true,
+          "detail": "sessionsRevoked=1 oldLogin=false newLogin=true"
+        },
+        {
+          "check": "5 hatalı giriş kilidi (locked_until), unlockUser kilit açma ve tekil oturum iptali (revokeSingleSession) doğrulandı",
+          "pass": true,
+          "detail": "lockedLogin=false unlockedLogin=true sessionRevoked=true"
+        },
+        {
+          "check": "allow_single_operator_self_approval=false ve >=2 aktif onaycı varken öz-onay istisnasının açılması FORBIDDEN ile engellenir",
+          "pass": true,
+          "detail": "allowSelfApproval=false activeApprovers=3 enableBlocked=true"
+        },
+        {
+          "check": "4-göz maker-checker: operator_primary öz-onayı FORBIDDEN ile reddedildi; operator_secondary bağımsız onayı başarıyla tamamlandı",
+          "pass": true,
+          "detail": "selfBlocked=true status=approved selfOverride=false"
+        },
+        {
+          "check": "Tüm kullanıcı/onay aksiyonları public.audit_logs tablosuna yazıldı ve 0 parola/hash sızıntısı doğrulandı",
+          "pass": true,
+          "detail": "auditRows=8 secretLeaks=0"
+        }
+      ],
+      "metrics": {
+        "activeApproverCount": 3,
+        "allowSingleOperatorSelfApproval": false,
+        "makerSelfApproveBlocked": true,
+        "auditedOperationsCount": 8
+      },
+      "result": "PASS",
+      "stepSignatureSha256": "875f91c6cab29484aaab88c2c4c873162ff50a27ee95f2cee22f489ff72b3c42"
+    },
+    {
+      "stepId": "DRILL-04-INCIDENT-LIFECYCLE-AND-OUTBOX",
+      "title": "RG-08 Bozuk Telemetri UNKNOWN, Incident Yaşam Döngüsü (OPEN -> ACKNOWLEDGED -> Kanıtlı RESOLVED) ve Outbox Tatbikatı",
+      "runbookRefs": [
+        "docs/ops/incident.md",
+        "docs/ops/telemetry-alerting.md"
+      ],
+      "command": "runTelemetryWatch(corrupt->exit 3) + deliverAlerts(OPEN) + ACKNOWLEDGE + rejectUnverifiedClose + resolveOpsIncidentVerified(RESOLVED) + claimAndDispatchOutbox",
+      "startedAt": "2026-11-28T15:34:36.128Z",
+      "finishedAt": "2026-11-28T15:34:36.908Z",
+      "durationMs": 780,
+      "exitCode": 0,
+      "assertionCount": 6,
+      "assertions": [
+        {
+          "check": "RG-08: Bozuk/okunamayan telemetri JSON dosyası alt süreç 'ALL CLEAR' yazsa bile exit 3 ve [UNKNOWN][P0] üretir",
+          "pass": true,
+          "detail": "watchExitCode=3 msgPreview=MAS Nakit Radar TELEMETRI ALARMI — 1 sinyal, en yuksek P0"
+        },
+        {
+          "check": "Incident açılışı: disk_free_gb ve worker_heartbeat_age_min public.ops_incidents içinde OPEN olarak kaydedildi ve operatör kanalına iletildi",
+          "pass": true,
+          "detail": "dbRows=2 channelDeliveries=1"
+        },
+        {
+          "check": "Incident üstlenme (ACKNOWLEDGED) soğuma süresinde tekrar bildirimi bastırır; P1 -> P0 eskalasyonu anında yeni alarm gönderir",
+          "pass": true,
+          "detail": "steadyNotifs=0 escalatedDelivered=true"
+        },
+        {
+          "check": "Kanıtsız veya okunamayan ('?' / 'UNKNOWN') IncidentResolutionEvidence ile olay kapatma denemeleri reddedilir; olaylar OPEN kalır",
+          "pass": true,
+          "detail": "nullRejected=true unreadableRejected=true activeStates=OPEN,OPEN"
+        },
+        {
+          "check": "Doğrulanmış IncidentResolutionEvidence ile her iki olay RESOLVED durumuna geçti, kanıt DB'ye yazıldı ve [RESOLVED] bildirimi iletildi",
+          "pass": true,
+          "detail": "resolvedRows=2 totalChannelMsgs=3"
+        },
+        {
+          "check": "Outbox: başarılı gönderim 'sent' olur; ağ belirsizliği 'delivery_uncertain' olarak tutulur, otomatik çift gönderim yapılmaz ve outboxUncertainAlert alarm üretir",
+          "pass": true,
+          "detail": "sent=1 uncertain=1 autoResends=0"
+        }
+      ],
+      "metrics": {
+        "corruptTelemetryWatchExitCode": 3,
+        "operatorChannelMessagesDelivered": 3,
+        "unverifiedCloseAttemptsRejected": 3,
+        "outboxSentCount": 1,
+        "outboxHeldUncertainCount": 1
+      },
+      "result": "PASS",
+      "stepSignatureSha256": "692b4ff6f0cb2a8c0904f95f7e18b993c823942a99f6b5e6faf518896791c2ba"
+    }
+  ],
+  "runbookAuditFindingsForF94": [
+    {
+      "id": "DOC-F93-01",
+      "severity": "HIGH",
+      "files": [
+        "docs/ops/start.md",
+        "docs/ops/restore.md",
+        "docs/ops/incident.md",
+        "docs/ops/db-full.md",
+        "docs/ops/backup.md"
+      ],
+      "issue": "Runbook doğrulama ve STOP CONDITION adımlarında şema defteri hâlâ '113 / 0113' olarak yazılı (ör. start.md:161,186 '113 / 0113 dışındaki herhangi bir değerde DURUN'). Güncel şema defteri '125 / 0125' olduğundan ikinci operatör birebir belgeyi izlediğinde yanlış pozitif durdurma tetiklenir.",
+      "f94ConsolidationAction": "Tüm şema defteri beklentilerini dinamik `supabase/migrations/*.sql` sayısına ('125 / 0125') ve `/health` -> `checks.schemaParityStatus === 'PARITY_OK'` kontrolüne güncelle."
+    },
+    {
+      "id": "DOC-F93-02",
+      "severity": "MEDIUM",
+      "files": [
+        "docs/ops/start.md",
+        "docs/ops/stop.md",
+        "docs/ops/restore.md",
+        "docs/ops/user-creation.md",
+        "docs/ops/role-change.md",
+        "docs/ops/password-rotation.md",
+        "docs/ops/incident.md",
+        "docs/ops/telemetry-alerting.md",
+        "docs/ops/db-full.md"
+      ],
+      "issue": "Tüm runbook başlıkları ve PowerShell `Set-Location` örnekleri birinci operatörün kişisel kullanıcı profil yoluna sabitlenmiş durumda.",
+      "f94ConsolidationAction": "Sabit kullanıcı profili yollarını `<KURULUM_DİZİNİ>` (ör. `C:\\MAS\\Mas-Saas`) yer tutucusuyla standartlaştır."
+    },
+    {
+      "id": "DOC-F93-03",
+      "severity": "HIGH",
+      "files": [
+        "docs/ops/start.md",
+        "docs/ops/restore.md",
+        "docs/ops/user-creation.md",
+        "docs/ops/role-change.md",
+        "docs/ops/password-rotation.md",
+        "docs/ops/incident.md"
+      ],
+      "issue": "PowerShell `.env.local` okuma tek-satırlıkları `(Select-String ...).Line -replace '^DATABASE_URL=',''` tırnak işaretlerini (\"...\") temizlemiyor; `.env.local` tırnaklı yazıldığında `src/lib/env.ts` `startsWith('postgres://')` kontrolü çöküyor.",
+      "f94ConsolidationAction": "PowerShell örneklerine `.Trim().Trim('\"').Trim(\"'\")` ekle veya doğrudan `.env.local` okuyan güvenli yardımcı betikleri (`pnpm ops:telemetry:watch`) referans ver."
+    },
+    {
+      "id": "DOC-F93-04",
+      "severity": "MEDIUM",
+      "files": [
+        "docs/ops/start.md",
+        "docs/ops/stop.md"
+      ],
+      "issue": "`start-production.cmd` ve `stop-production.cmd` sarmalayıcıları ile katılımsız `--no-browser --no-pause` bayrakları ve `pnpm ops:worker:schedule install --apply` için Yönetici (Elevated PowerShell / S4U) gereksinimi belgelenmemiş.",
+      "f94ConsolidationAction": "`start.md` ve `stop.md` içine tek-komut `.cmd` başlatıcılarını, bayraklarını ve S4U yükseltilmiş kabuk şartını ekle."
+    },
+    {
+      "id": "DOC-F93-05",
+      "severity": "HIGH",
+      "files": [
+        "docs/ops/restore.md"
+      ],
+      "issue": "`restore.md` yalnız `.dump` veritabanı geri yüklemesini anlatıyor; doküman kasası (`-documents.tar.gz` + `-documents.manifest.json`) CAS geri yükleme adımı (`G12`), `verify-restore-drill-fast.ts` komutu ve `dropdb.exe --force --if-exists` bayrakları eksik.",
+      "f94ConsolidationAction": "`restore.md` belgesine veritabanı + CAS doküman kasası birleşik geri yükleme prosedürünü ve `--force --if-exists` bayraklarını ekle."
+    },
+    {
+      "id": "DOC-F93-06",
+      "severity": "MEDIUM",
+      "files": [
+        "docs/ops/user-creation.md"
+      ],
+      "issue": "`user-creation.md:68` admin olmayan kullanıcıları parola değiştirmek için yalnız admin erişimli `/system/security` adresine yönlendiriyor (doğrusu `/change-password`, migrasyon `0096`); ayrıca `seed-admin.ts` için `audit_logs` (`create_user`) kaydı oluştuğunu söylüyor oysa `seed-admin.ts` doğrudan owner SQL çalıştırır.",
+      "f94ConsolidationAction": "Self-servis parola değiştirme yolunu `/change-password` olarak düzelt; rutin kullanıcı açılışında `/system/security` (`createUser` -> `audit_logs`), yalnız ilk kurulumda `seed-admin.ts` ayrımını netleştir."
+    },
+    {
+      "id": "DOC-F93-07",
+      "severity": "MEDIUM",
+      "files": [
+        "docs/ops/role-change.md"
+      ],
+      "issue": "İkinci operatör (`finance_approver` / `finance_manager` / `admin`) eklendiğinde veya çıkarıldığında `approval_governance_settings` (`allow_single_operator_self_approval = false`) ve aktif onaycı sayısı (`>= 2`) doğrulama adımı yer almıyor.",
+      "f94ConsolidationAction": "`role-change.md` içine 4-göz (`maker <> checker`) ve `allow_single_operator_self_approval = false` kontrol adımını ekle."
+    },
+    {
+      "id": "DOC-F93-08",
+      "severity": "MEDIUM",
+      "files": [
+        "docs/ops/password-rotation.md"
+      ],
+      "issue": "Sınıf 1 (`postgres` owner) parola rotasyonunda `MAS-Nakit-Radar-Telemetri-Gozetim`, `MAS-Nakit-Radar-Gunluk-Yedek` ve `MAS-Nakit-Radar-Arka-Plan-Isci` görevlerinin geçici durdurulması ile Sınıf 4 altında `BACKUP_ENCRYPTION_KEY`, `SMS_API_*`, `WHATSAPP_API_*` anahtarları eksik.",
+      "f94ConsolidationAction": "Zamanlanmış görev duraklatma/yeniden etkinleştirme adımlarını ve eksiksiz dış entegrasyon anahtar envanterini `password-rotation.md` içine ekle."
+    },
+    {
+      "id": "DOC-F93-09",
+      "severity": "HIGH",
+      "files": [
+        "docs/ops/incident.md",
+        "docs/ops/stop.md"
+      ],
+      "issue": "`incident.md:110` ve `stop.md:174` temiz kabukta doğrudan `pnpm ops:telemetry` çalıştırıyor (`MIGRATION_DATABASE_URL` ortamda yoksa hata verir; `.env.local` okuyan komut `pnpm ops:telemetry:watch`). Ayrıca `public.ops_incidents` (`OPEN` -> `ACKNOWLEDGED` -> kanıtlı `RESOLVED`) ve `notification_outbox` (`delivery_uncertain`) mutabakat adımları belgede yok.",
+      "f94ConsolidationAction": "Komutu `pnpm ops:telemetry:watch` olarak düzelt; `ops_incidents` yaşam döngüsü (`IncidentResolutionEvidence`) ve `delivery_uncertain` mutabakat akışını `incident.md` içine ekle."
+    },
+    {
+      "id": "DOC-F93-10",
+      "severity": "MEDIUM",
+      "files": [
+        "docs/ops/telemetry-alerting.md",
+        "docs/ops/db-full.md"
+      ],
+      "issue": "`telemetry-alerting.md` içinde yeni `disk_free_gb`, `worker_heartbeat_age_min`, `offdevice_backup_status`, `outbox_delivery_uncertain` sinyalleri ve `[UNKNOWN][P0]` (`exit 3`) durum makinesi yer almıyor.",
+      "f94ConsolidationAction": "Tam sinyal tablosunu, eşiklerini (`MAS_DISK_MIN_FREE_GB=5`, `MAS_WORKER_MAX_AGE_MINUTES=90`, `MAS_BACKUP_MAX_AGE_HOURS=36`) ve `ops_incidents` durum geçişlerini belgeye işle."
+    }
+  ],
+  "cleanupVerification": {
+    "primaryDbDroppedWithForce": true,
+    "restoreTargetDbDroppedWithForce": true,
+    "remainingF93DatabasesInPgCatalog": 0,
+    "tempDirsRemoved": true
+  },
+  "technicalDrillResult": "PASS",
+  "humanSecondOperatorLiveSignoffStatus": "PENDING_HUMAN_OP2_HANDOFF",
+  "overallCardStatus": "BLOCKED",
+  "blockerCode": "HUMAN-OP2-HANDOFF",
+  "receiptSha256": "9e99cb49e60eafbdc00a7ce6277efa8a20a5a6344b93ba293d2aa3d13fb4393e"
+}

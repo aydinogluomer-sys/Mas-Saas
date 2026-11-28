@@ -25,8 +25,10 @@
 //   MIGRATION_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/mas_radar_telemetry_verify \
 //     pnpm ops:telemetry:alerting:verify
 
-import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Pool } from "pg";
@@ -65,17 +67,38 @@ function skip(name: string, why: string): void {
  */
 async function appRoleUrl(): Promise<string | null> {
   const explicit = process.env.MAS_APP_DATABASE_URL;
+  const candidateEnvFiles = (): string[] => {
+    const files = [path.join(ROOT, ".env.local")];
+    try {
+      const commonDir = execFileSync("git", ["rev-parse", "--git-common-dir"], {
+        cwd: ROOT,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 5_000,
+      }).trim();
+      if (commonDir) {
+        const resolvedCommon = path.resolve(ROOT, commonDir);
+        const mainRoot = path.dirname(resolvedCommon);
+        const mainEnv = path.join(mainRoot, ".env.local");
+        if (!files.includes(mainEnv)) files.push(mainEnv);
+      }
+    } catch {
+      /* ignore git lookup failure */
+    }
+    return files;
+  };
   const fromEnvLocal = (): string | undefined => {
-    const file = path.join(ROOT, ".env.local");
-    if (!existsSync(file)) return undefined;
-    for (const raw of readFileSync(file, "utf8").split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || line.startsWith("#")) continue;
-      const i = line.indexOf("=");
-      if (i < 0 || line.slice(0, i).trim() !== "DATABASE_URL") continue;
-      let v = line.slice(i + 1).trim();
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-      return v;
+    for (const file of candidateEnvFiles()) {
+      if (!existsSync(file)) continue;
+      for (const raw of readFileSync(file, "utf8").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const i = line.indexOf("=");
+        if (i < 0 || line.slice(0, i).trim() !== "DATABASE_URL") continue;
+        let v = line.slice(i + 1).trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+        if (v) return v;
+      }
     }
     return undefined;
   };
@@ -160,6 +183,41 @@ function runSnapshot(scenario: string, overrides: Record<string, string>): Snaps
   return { code, out, log, json, logRaw, logPath };
 }
 
+async function runSnapshotAsync(scenario: string, overrides: Record<string, string>): Promise<SnapshotRun> {
+  scenarioSeq += 1;
+  const logPath = path.join(workDir, `${String(scenarioSeq).padStart(2, "0")}-${scenario}.jsonl`);
+  const jsonPath = path.join(workDir, `${String(scenarioSeq).padStart(2, "0")}-${scenario}.json`);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    MIGRATION_DATABASE_URL: url,
+    MAS_ALERT_LOG: logPath,
+    MAS_TELEMETRY_RUN_ID: `verify-${scenario}`,
+    DATABASE_URL: "",
+    MAS_ALERT_CHANNELS: "",
+    MAS_APP_BASE_URL: "",
+    MAS_OFFDEVICE_BACKUP_DIR: "",
+    TELEGRAM_BOT_TOKEN: "",
+    TELEGRAM_CHAT_ID: "",
+    ...overrides,
+  };
+  const { code, out } = await new Promise<{ code: number; out: string }>((resolve) => {
+    execFile(
+      process.execPath,
+      ["--import", "tsx", SNAPSHOT, "--json", jsonPath],
+      { cwd: ROOT, env, encoding: "utf8", timeout: 120_000 },
+      (err, stdout, stderr) => {
+        const exitCode = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : 1) : 0;
+        resolve({ code: exitCode, out: `${stdout ?? ""}${stderr ?? ""}` });
+      },
+    );
+  });
+  const logRaw = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  const log = logRaw.trim() === "" ? [] : logRaw.trim().split("\n").map((l) => JSON.parse(l) as AlertLogEntry);
+  const json = existsSync(jsonPath) ? (JSON.parse(readFileSync(jsonPath, "utf8")) as SnapshotRun["json"]) : null;
+  transcript.push(out, logRaw);
+  return { code, out, log, json, logRaw, logPath };
+}
+
 function signalState(out: string, name: string): "ALERT" | "ok" | "missing" {
   for (const line of out.split(/\r?\n/)) {
     const m = line.match(/^(ALERT|\s+ok)\s+(\S+)/);
@@ -181,6 +239,8 @@ const TAG = "telemetry-alerting-verify";
 
 async function cleanup(): Promise<void> {
   await pool.query(`delete from public.background_jobs where dedupe_key = '${TAG}'`).catch(() => {});
+  await pool.query(`delete from public.notification_outbox where idempotency_key like '${TAG}%'`).catch(() => {});
+  await pool.query(`delete from public.ops_incidents where correlation_id like 'verify-%'`).catch(() => {});
   await pool.query(`delete from public.schema_migrations where version = '9998'`).catch(() => {});
   await pool.query(`delete from public.source_workbooks where original_filename like '${TAG}%'`).catch(() => {});
   await pool.query(`delete from public.bank_transactions where dedupe_hash = '${TAG}'`).catch(() => {});
@@ -208,17 +268,42 @@ async function main(): Promise<void> {
   workDir = mkdtempSync(path.join(os.tmpdir(), "mas-alerting-"));
   const freshBackupDir = path.join(workDir, "backups-fresh");
   const emptyBackupDir = path.join(workDir, "backups-empty");
+  const staleBackupDir = path.join(workDir, "backups-stale-52h");
   const offdeviceBackupDir = path.join(workDir, "backups-offdevice");
+  const freshWorkerPath = path.join(workDir, "worker-fresh.json");
+  const staleWorkerPath = path.join(workDir, "worker-stale.json");
+  const corruptWorkerPath = path.join(workDir, "worker-corrupt.json");
   mkdirSync(freshBackupDir, { recursive: true });
   mkdirSync(emptyBackupDir, { recursive: true });
+  mkdirSync(staleBackupDir, { recursive: true });
   mkdirSync(offdeviceBackupDir, { recursive: true });
   // `daily-` öneki: yedek-yaşı sinyali yalnız zamanlanmış günlük işin dump'larını sayar.
   writeFileSync(path.join(freshBackupDir, "daily-recent.dump"), "taze mtime — gerçek dump değil");
   writeFileSync(path.join(offdeviceBackupDir, "daily-recent.dump"), "taze mtime — tek kopya enjeksiyonu");
+  const staleDumpPath = path.join(staleBackupDir, "daily-stale-52h.dump");
+  writeFileSync(staleDumpPath, "52 saatlik bayat dump");
+  const fiftyTwoHoursAgo = new Date(Date.now() - 52 * 3_600_000);
+  utimesSync(staleDumpPath, fiftyTwoHoursAgo, fiftyTwoHoursAgo);
+
+  const nowIso = new Date().toISOString();
+  const staleWorkerIso = new Date(Date.now() - 180 * 60_000).toISOString();
+  writeFileSync(
+    freshWorkerPath,
+    JSON.stringify({ lastHeartbeatAt: nowIso, updatedAt: nowIso, lastBatchStatus: "ok" }),
+    "utf8",
+  );
+  writeFileSync(
+    staleWorkerPath,
+    JSON.stringify({ lastHeartbeatAt: staleWorkerIso, updatedAt: staleWorkerIso, lastBatchStatus: "ok" }),
+    "utf8",
+  );
+  writeFileSync(corruptWorkerPath, "{corrupt-worker-state", "utf8");
 
   const appUrl = await appRoleUrl();
   const healthyEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
     MAS_BACKUP_DIR: freshBackupDir,
+    MAS_WORKER_STATE_PATH: freshWorkerPath,
+    MAS_DISK_MIN_FREE_GB: "1",
     ...(appUrl ? { DATABASE_URL: appUrl } : {}),
     ...extra,
   });
@@ -346,6 +431,16 @@ async function main(): Promise<void> {
       signalState(s1bClear.out, "offdevice_backup_status"),
     );
 
+    // ── S1c backup age >48h stale dump (52h) ──────────────────────────────────────────────
+    const s1c = runSnapshot("backup-stale-52h", healthyEnv({ MAS_BACKUP_DIR: staleBackupDir }));
+    record(
+      "S1c backup age (>48s bayat dump): 52 saatlik daily-*.dump ALARM + kalıcı log'a TESLİM (P1, exit 1)",
+      signalState(s1c.out, "backup_age_hours") === "ALERT"
+        && alertRow(s1c, "backup_age_hours")?.severity === "P1"
+        && s1c.code === 1,
+      `value=${alertRow(s1c, "backup_age_hours")?.value ?? "YOK"}`,
+    );
+
     // ── S2 queue stuck ────────────────────────────────────────────────────────────────────
     await pool.query(
       `insert into public.background_jobs (job_type, status, started_at, dedupe_key)
@@ -358,6 +453,89 @@ async function main(): Promise<void> {
     record("S2 queue stuck: iş silinince TEMİZLENDİ",
       signalState(s2clear.out, "jobs_stuck") === "ok" && alertRow(s2clear, "jobs_stuck") === undefined,
       signalState(s2clear.out, "jobs_stuck"));
+
+    // ── S2b worker heartbeat stale + corrupt UNKNOWN ──────────────────────────────────────
+    const s2b = runSnapshot("worker-stale", healthyEnv({ MAS_WORKER_STATE_PATH: staleWorkerPath }));
+    assertAlarmDelivered(s2b, "worker_heartbeat_age_min", "P1", "S2b worker heartbeat stale (>90dk)");
+    const s2bCorrupt = runSnapshot("worker-corrupt", healthyEnv({ MAS_WORKER_STATE_PATH: corruptWorkerPath }));
+    record(
+      "S2b worker corrupt: bozuk JSON PARSE_ERROR ile ALARM verir (asla ALL CLEAR dönmez)",
+      signalState(s2bCorrupt.out, "worker_heartbeat_age_min") === "ALERT"
+        && alertRow(s2bCorrupt, "worker_heartbeat_age_min")?.value === "PARSE_ERROR"
+        && !/TELEMETRY: ALL CLEAR/.test(s2bCorrupt.out)
+        && s2bCorrupt.code === 1,
+      `value=${alertRow(s2bCorrupt, "worker_heartbeat_age_min")?.value ?? "YOK"}`,
+    );
+    const s2bClear = runSnapshot("worker-clear", healthyEnv());
+    record("S2b worker heartbeat: taze durum dosyasıyla TEMİZLENDİ",
+      signalState(s2bClear.out, "worker_heartbeat_age_min") === "ok"
+        && alertRow(s2bClear, "worker_heartbeat_age_min") === undefined,
+      signalState(s2bClear.out, "worker_heartbeat_age_min"));
+
+    // ── S2c outbox delivery_uncertain stall ───────────────────────────────────────────────
+    await pool.query(
+      `insert into public.notification_outbox
+         (stream, channel, recipient_target, idempotency_key, body_text, status, uncertain_at)
+       values ('ops_incident', 'telegram', 'ops-verify', '${TAG}-uncertain', 'takılı bildirim', 'delivery_uncertain', now())`,
+    );
+    const s2c = runSnapshot("outbox-uncertain", healthyEnv());
+    assertAlarmDelivered(s2c, "outbox_delivery_uncertain", "P1", "S2c outbox delivery_uncertain");
+    await pool.query(`delete from public.notification_outbox where idempotency_key = '${TAG}-uncertain'`);
+    const s2cClear = runSnapshot("outbox-uncertain-clear", healthyEnv());
+    record("S2c outbox delivery_uncertain: mutabakat sonrası TEMİZLENDİ",
+      signalState(s2cClear.out, "outbox_delivery_uncertain") === "ok"
+        && alertRow(s2cClear, "outbox_delivery_uncertain") === undefined,
+      signalState(s2cClear.out, "outbox_delivery_uncertain"));
+
+    // ── S2d disk_free_gb low disk + unreadable UNKNOWN ────────────────────────────────────
+    const s2d = runSnapshot("disk-low", healthyEnv({ MAS_DISK_MIN_FREE_GB: "999999" }));
+    assertAlarmDelivered(s2d, "disk_free_gb", "P1", "S2d disk_free_gb low space");
+    const s2dBlind = runSnapshot("disk-blind", healthyEnv({ MAS_DISK_CHECK_PATH: path.join(workDir, "nonexistent-mount") }));
+    record(
+      "S2d disk blind: okunamayan disk yolu '?' (P0) ile fail-closed ALARM verir",
+      signalState(s2dBlind.out, "disk_free_gb") === "ALERT"
+        && alertRow(s2dBlind, "disk_free_gb")?.value === "?"
+        && alertRow(s2dBlind, "disk_free_gb")?.severity === "P0"
+        && s2dBlind.code === 1,
+      `value=${alertRow(s2dBlind, "disk_free_gb")?.value ?? "YOK"}`,
+    );
+    const s2dClear = runSnapshot("disk-clear", healthyEnv());
+    record("S2d disk_free_gb: eşik normale dönünce TEMİZLENDİ",
+      signalState(s2dClear.out, "disk_free_gb") === "ok"
+        && alertRow(s2dClear, "disk_free_gb") === undefined,
+      signalState(s2dClear.out, "disk_free_gb"));
+
+    // ── S2e process failure (probe_liveness + probe_dependency) ───────────────────────────
+    const s2e = runSnapshot("process-down", healthyEnv({ MAS_APP_BASE_URL: "http://127.0.0.1:1" }));
+    assertAlarmDelivered(s2e, "probe_liveness", "P1", "S2e process down (probe_liveness)");
+    assertAlarmDelivered(s2e, "probe_dependency", "P1", "S2e process down (probe_dependency)");
+
+    const probeServer = http.createServer((req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/ready") {
+        res.writeHead(200);
+        res.end(JSON.stringify({ status: "ready", app: "up" }));
+      } else if (req.url === "/health") {
+        res.writeHead(200);
+        res.end(JSON.stringify({ status: "ok", telemetryState: "OK", db: "up" }));
+      } else {
+        res.writeHead(200);
+        res.end(JSON.stringify({ uptimeSeconds: 42, commit: "6123b2719742ff2beaa13cef5f17e6906db03f68" }));
+      }
+    });
+    await new Promise<void>((resolve) => probeServer.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const probePort = (probeServer.address() as AddressInfo).port;
+      const s2eClear = await runSnapshotAsync("process-clear", healthyEnv({ MAS_APP_BASE_URL: `http://127.0.0.1:${probePort}` }));
+      record("S2e process probes: sağlıklı HTTP 200 uçları ayağa kalkınca TEMİZLENDİ",
+        signalState(s2eClear.out, "probe_liveness") === "ok"
+          && signalState(s2eClear.out, "probe_dependency") === "ok"
+          && alertRow(s2eClear, "probe_liveness") === undefined
+          && alertRow(s2eClear, "probe_dependency") === undefined,
+        `${signalState(s2eClear.out, "probe_liveness")}/${signalState(s2eClear.out, "probe_dependency")}`);
+    } finally {
+      await new Promise<void>((resolve) => probeServer.close(() => resolve()));
+    }
 
     // ── S3 latest import stale ────────────────────────────────────────────────────────────
     await pool.query(
@@ -429,8 +607,8 @@ async function main(): Promise<void> {
     record("S6 ledger: sahte satır silinince TEMİZLENDİ",
       signalState(s6clear.out, "schema_ledger") === "ok", signalState(s6clear.out, "schema_ledger"));
 
-    record("YEDİ fail-closed sinyalin TAMAMI (rehber §14 + Faz 43 off-device) alarm verdi VE teslim edildi",
-      deliveredSignals === 7, `${deliveredSignals}/7 — ${provenSignals.join(", ")}`);
+    record("ON İKİ fail-closed sinyalin TAMAMI (rehber §14 + Faz 43 off-device + F9.3 worker/outbox/disk/process) alarm verdi VE teslim edildi",
+      deliveredSignals === 12, `${deliveredSignals}/12 — ${provenSignals.join(", ")}`);
 
     /* ════ S7..S10 — TESLİMAT BAŞARISIZLIĞI AYRICA GÖRÜNÜR ═══════════════════════════════ */
 

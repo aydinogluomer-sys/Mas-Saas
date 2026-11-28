@@ -24,7 +24,7 @@
 //   MIGRATION_DATABASE_URL=…  [DATABASE_URL=…]  pnpm ops:telemetry
 //   MIGRATION_DATABASE_URL=…  pnpm ops:telemetry --json logs/telemetry-latest.json
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Pool } from "pg";
 import { requireOwnerDatabaseUrl } from "../db/owner-url";
@@ -46,14 +46,31 @@ import {
   type TelemetryAlert,
 } from "@/lib/ops/alert-delivery";
 
+function parsePositiveEnvNumber(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : Number.NaN;
+}
+
 /** Thresholds. Deliberately conservative: an alert that never fires teaches people to ignore it. */
-const BACKUP_MAX_AGE_HOURS = 36;      // günlük yedek + kaçırılan bir gün payı
+const BACKUP_MAX_AGE_HOURS = parsePositiveEnvNumber(process.env.MAS_BACKUP_MAX_AGE_HOURS, 36); // günlük yedek + kaçırılan bir gün payı
 const JOB_STUCK_MINUTES = 30;         // reaper 30 dakikada bir süpürüyor
 const IMPORT_STALE_DAYS = 45;         // aylık çalışma dosyası ritmi + pay
+const DISK_MIN_FREE_GB = parsePositiveEnvNumber(process.env.MAS_DISK_MIN_FREE_GB, 5); // docs/ops/db-full.md & financial-source-recovery-runbook §2.1
+const DISK_CRITICAL_FREE_GB = 2;      // docs/ops/backup.md asgari güvenli boş alan
+const WORKER_MAX_AGE_MINUTES = parsePositiveEnvNumber(process.env.MAS_WORKER_MAX_AGE_MINUTES, 90); // saatlik bakım + 30 dk pay
 
 const BACKUP_DIR = process.env.MAS_BACKUP_DIR ?? path.join(process.cwd(), "backups");
 const BACKUP_LABEL = process.env.MAS_BACKUP_LABEL ?? "daily";
 const OFFDEVICE_BACKUP_DIR = (process.env.MAS_OFFDEVICE_BACKUP_DIR ?? "").trim();
+const WORKER_STATE_PATH = process.env.MAS_WORKER_STATE_PATH?.trim()
+  ? path.resolve(process.env.MAS_WORKER_STATE_PATH.trim())
+  : path.join(process.cwd(), ".runtime", "background-worker-state.json");
+const DISK_CHECK_PATH = process.env.MAS_DISK_CHECK_PATH?.trim()
+  ? path.resolve(process.env.MAS_DISK_CHECK_PATH.trim())
+  : existsSync(BACKUP_DIR)
+    ? BACKUP_DIR
+    : process.cwd();
 
 const ALERT_LOG = process.env.MAS_ALERT_LOG ?? path.join(process.cwd(), "logs", "alerts.jsonl");
 
@@ -223,6 +240,26 @@ async function main(): Promise<void> {
       /* JSON değilse yukarıdaki değer kalır */
     }
 
+    let healthTelemetryState: string | null = null;
+    if (health.status !== null && health.body) {
+      try {
+        const parsedHealth = JSON.parse(health.body) as { telemetryState?: string };
+        if (typeof parsedHealth.telemetryState === "string") {
+          healthTelemetryState = parsedHealth.telemetryState;
+        }
+      } catch {
+        healthTelemetryState = "PARSE_ERROR";
+      }
+    }
+    const probeDependencyBad =
+      health.status !== 200 || (healthTelemetryState !== null && healthTelemetryState !== "OK");
+    const probeDependencyValue =
+      health.status === null
+        ? `BAĞLANAMADI: ${health.error}`
+        : healthTelemetryState && healthTelemetryState !== "OK"
+          ? `HTTP ${health.status} (${healthTelemetryState}, ${health.ms}ms)`
+          : `HTTP ${health.status} (${health.ms}ms)`;
+
     record(
       "commit_sha",
       resolvedCommitSha ?? "(APP_COMMIT_SHA yok)",
@@ -238,12 +275,142 @@ async function main(): Promise<void> {
     );
     record(
       "probe_dependency",
-      health.status === null ? `BAĞLANAMADI: ${health.error}` : `HTTP ${health.status} (${health.ms}ms)`,
-      health.status !== 200,
-      "/health — DB/rol/şema sağlıksızsa 503; trafik gönderilsin mi",
+      probeDependencyValue,
+      probeDependencyBad,
+      "/health — DB/rol/şema/işçi sağlıksızsa 503 veya DEGRADED/UNKNOWN; trafik gönderilsin mi",
       "P1",
     );
     record("app_uptime_seconds", uptime, false, "/version → uptimeSeconds; süreç yeniden başladıysa sıfırlanır");
+  }
+
+  /* ── arka plan işçisi kalp atışı (.runtime/background-worker-state.json) ────────────────── */
+  if (!existsSync(WORKER_STATE_PATH)) {
+    record(
+      "worker_heartbeat_age_min",
+      "DOSYA YOK",
+      true,
+      `background-worker durum dosyası yok (${path.basename(WORKER_STATE_PATH)}) — zamanlanmış işçi çalışmamış`,
+      "P1",
+    );
+  } else {
+    try {
+      const rawWorker = JSON.parse(readFileSync(WORKER_STATE_PATH, "utf8")) as unknown;
+      if (!rawWorker || typeof rawWorker !== "object" || Array.isArray(rawWorker)) {
+        record(
+          "worker_heartbeat_age_min",
+          "PARSE_ERROR",
+          true,
+          "background-worker-state.json nesne değil (fail-closed UNKNOWN)",
+          "P1",
+        );
+      } else {
+        const parsedWorker = rawWorker as {
+          lastHeartbeatAt?: unknown;
+          updatedAt?: unknown;
+          lastBatchStatus?: unknown;
+          finishedAt?: unknown;
+          startedAt?: unknown;
+          status?: unknown;
+          failedStepCount?: unknown;
+        };
+        const rawBatch = parsedWorker.lastBatchStatus;
+        const invalidBatchEnum =
+          rawBatch !== undefined &&
+          rawBatch !== null &&
+          rawBatch !== "ok" &&
+          rawBatch !== "partial_failure";
+
+        const stampCandidate =
+          typeof parsedWorker.lastHeartbeatAt === "string" && parsedWorker.lastHeartbeatAt.trim() !== ""
+            ? parsedWorker.lastHeartbeatAt
+            : typeof parsedWorker.updatedAt === "string" && parsedWorker.updatedAt.trim() !== ""
+              ? parsedWorker.updatedAt
+              : typeof parsedWorker.finishedAt === "string" && parsedWorker.finishedAt.trim() !== ""
+                ? parsedWorker.finishedAt
+                : typeof parsedWorker.startedAt === "string" && parsedWorker.startedAt.trim() !== ""
+                  ? parsedWorker.startedAt
+                  : "";
+        const stampMs =
+          !invalidBatchEnum && stampCandidate && !isUnreadableTelemetryValue(stampCandidate)
+            ? Date.parse(stampCandidate)
+            : Number.NaN;
+        const workerStatus =
+          typeof rawBatch === "string"
+            ? rawBatch
+            : typeof parsedWorker.status === "string"
+              ? parsedWorker.status.trim()
+              : "ok";
+        const failedSteps =
+          typeof parsedWorker.failedStepCount === "number" && Number.isFinite(parsedWorker.failedStepCount)
+            ? parsedWorker.failedStepCount
+            : 0;
+
+        if (!Number.isFinite(stampMs)) {
+          record(
+            "worker_heartbeat_age_min",
+            "PARSE_ERROR",
+            true,
+            "background-worker-state.json zaman damgası veya lastBatchStatus geçersiz (fail-closed UNKNOWN)",
+            "P1",
+          );
+        } else {
+          const ageMin = Math.max(0, (Date.now() - stampMs) / 60_000);
+          const ageBad = !Number.isFinite(WORKER_MAX_AGE_MINUTES) || ageMin > WORKER_MAX_AGE_MINUTES;
+          const statusBad = workerStatus !== "ok" || failedSteps > 0;
+          record(
+            "worker_heartbeat_age_min",
+            statusBad ? `${ageMin.toFixed(1)} (${workerStatus})` : ageMin.toFixed(1),
+            ageBad || statusBad,
+            `eşik ${WORKER_MAX_AGE_MINUTES} dk · durum=${workerStatus}${failedSteps > 0 ? ` · hatalı adım=${failedSteps}` : ""}`,
+            "P1",
+          );
+        }
+      }
+    } catch {
+      record(
+        "worker_heartbeat_age_min",
+        "PARSE_ERROR",
+        true,
+        "background-worker-state.json ayrıştırılamadı (fail-closed UNKNOWN)",
+        "P1",
+      );
+    }
+  }
+
+  /* ── disk boş alan eşiği (docs/ops/db-full.md & backup.md) ─────────────────────────────── */
+  try {
+    const fsStats = statfsSync(DISK_CHECK_PATH);
+    const freeBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+    const totalBytes = Number(fsStats.blocks) * Number(fsStats.bsize);
+    const freeGb = freeBytes / (1024 ** 3);
+    const freePct = totalBytes > 0 ? (freeBytes / totalBytes) * 100 : 0;
+    if (!Number.isFinite(freeGb) || freeGb < 0) {
+      record(
+        "disk_free_gb",
+        "?",
+        true,
+        "UNKNOWN — disk boş alanı hesaplanamadı (fail-closed)",
+        "P0",
+      );
+    } else {
+      const diskLow = !Number.isFinite(DISK_MIN_FREE_GB) || freeGb < DISK_MIN_FREE_GB;
+      const diskCritical = freeGb < DISK_CRITICAL_FREE_GB;
+      record(
+        "disk_free_gb",
+        freeGb.toFixed(2),
+        diskLow,
+        `eşik >= ${DISK_MIN_FREE_GB} GiB (kritik < ${DISK_CRITICAL_FREE_GB} GiB · boş %${freePct.toFixed(1)})`,
+        diskCritical ? "P0" : "P1",
+      );
+    }
+  } catch (e) {
+    record(
+      "disk_free_gb",
+      "?",
+      true,
+      `UNKNOWN — disk boş alanı okunamadı: ${unwrapErrorMessage(e).slice(0, 100)}`,
+      "P0",
+    );
   }
 
   currentSection = "DB";
@@ -611,6 +778,9 @@ async function main(): Promise<void> {
           backupMaxAgeHours: BACKUP_MAX_AGE_HOURS,
           jobStuckMinutes: JOB_STUCK_MINUTES,
           importStaleDays: IMPORT_STALE_DAYS,
+          diskMinFreeGb: DISK_MIN_FREE_GB,
+          diskCriticalFreeGb: DISK_CRITICAL_FREE_GB,
+          workerMaxAgeMinutes: WORKER_MAX_AGE_MINUTES,
           probeTimeoutMs: PROBE_TIMEOUT_MS,
         },
         signalCount: signals.length,
