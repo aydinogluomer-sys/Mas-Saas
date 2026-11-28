@@ -1,0 +1,402 @@
+{
+  "schemaVersion": "mas-f9.1-install-and-restart-evidence-v1",
+  "metadata": {
+    "feature": "F9.1",
+    "title": "MAS Nakit Radar — Windows PostgreSQL 16 Kurulumu, Rol Ayrımı, Loopback Sınırı, Yeniden Başlatma Sırası ve /ready · /health · /version Parite Kanıtı",
+    "generated_at": "2026-11-28T11:08:00+03:00",
+    "base_sha": "f667d2397490212e6813b209bd474f3954807e51",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md",
+      "docs/release-evidence/pr-2026-11-28/F0.2-schema-and-test-baseline.md",
+      "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.md"
+    ],
+    "data_class": [
+      "REAL_READ_ONLY",
+      "DISPOSABLE_SYNTHETIC"
+    ],
+    "status": "BLOCKED",
+    "software_probe_and_dryrun_status": "PASS",
+    "authorized_host_operation_status": "PENDING_ELEVATED_UAC_EXECUTION",
+    "status_reason": "Yazılım, /ready-/health-/version probe sertleştirmesi (NOINHERIT denetimi, commit/buildId paritesi, sıfır sır sızıntısı), C:\\MAS\\pgsql16 16.14 küme/loopback sınırı (yalnız 127.0.0.1:5432 ve ::1:5432, sıfır 0.0.0.0), postgres/mas_radar_app en az ayrıcalık ayrımı, 125/0125 şema paritesi ve verify-windows-host-startup.ts --dry-run doğrulaması 18/18 PASS olarak tamamlandı. Ancak canlı Windows makinesinde MAS-PostgreSQL16 (NT AUTHORITY\\NetworkService, Auto) hizmetinin kaydı, C:\\MAS\\pgdata16 S-1-5-20 ACL kilidi, 3 zamanlanmış görevin Interactive -> S4U yükseltmesi, .env.local G-04/G-05 üretim kilidi, .next/BUILD_ID derleme yenilemesi ve gerçek Windows reboot doğrulaması yükseltilmiş Yönetici (Elevated UAC) oturumu ve yetkili bakım penceresi (AUTHORIZED_HOST_OPERATION) beklediği için Master Plan §2/§4 gereği kart durumu dürüstçe BLOCKED olarak işaretlendi."
+  },
+  "safety_guarantees": {
+    "live_db_target": "mas_radar_dev",
+    "live_db_stopped_or_restarted": false,
+    "live_db_read_only_enforced": true,
+    "live_db_read_only_negative_sqlstate": "25006",
+    "live_db_mutations": 0,
+    "audit_logs_count_before": 983,
+    "audit_logs_count_after": 983,
+    "windows_services_or_tasks_mutated": 0,
+    "pnpm_install_executed": false,
+    "secrets_or_connection_strings_logged": 0,
+    "workstation_user_paths_logged": 0
+  },
+  "windows_host_readonly_audit": {
+    "os_version": "Microsoft Windows NT 10.0.26300.0",
+    "current_session_is_admin": false,
+    "postgresql_binaries": {
+      "bin_dir": "C:\\MAS\\pgsql16\\bin",
+      "all_present": true,
+      "versions": {
+        "postgres.exe": "postgres (PostgreSQL) 16.14",
+        "pg_ctl.exe": "pg_ctl (PostgreSQL) 16.14",
+        "psql.exe": "psql (PostgreSQL) 16.14",
+        "pg_dump.exe": "pg_dump (PostgreSQL) 16.14",
+        "pg_restore.exe": "pg_restore (PostgreSQL) 16.14",
+        "pg_isready.exe": "pg_isready (PostgreSQL) 16.14",
+        "createdb.exe": "createdb (PostgreSQL) 16.14",
+        "dropdb.exe": "dropdb (PostgreSQL) 16.14"
+      },
+      "pg_isready_ipv4_127_0_0_1_5432": "accepting connections (exit 0)",
+      "pg_isready_ipv6_loopback_5432": "accepting connections (exit 0)"
+    },
+    "cluster_configuration": {
+      "data_dir": "C:\\MAS\\pgdata16",
+      "pg_version_file": "16",
+      "server_version": "16.14",
+      "server_version_num": "160014",
+      "listen_addresses": "127.0.0.1,::1",
+      "port": 5432,
+      "password_encryption": "scram-sha-256",
+      "data_checksums": "on",
+      "timezone": "Etc/UTC",
+      "include_directives_found": false,
+      "pg_hba_summary": {
+        "total_active_rules": 6,
+        "host_loopback_scram_rules": 4,
+        "local_scram_rules": 2,
+        "trust_md5_or_password_rules": 0,
+        "external_or_wildcard_cidr_rules": 0
+      },
+      "pgdata_acl": {
+        "are_access_rules_protected": false,
+        "network_service_sid_s_1_5_20_present": false,
+        "present_sids_sanitized": [
+          "<LOCAL_USER>",
+          "S-1-5-18",
+          "S-1-5-32-544",
+          "S-1-5-32-545"
+        ],
+        "note": "install-postgres-service.ps1 Adım 4/8 yükseltilmiş Yönetici PowerShell'de çalıştırıldığında miras kapatılacak ve ACL yalnız S-1-5-18 (SYSTEM), S-1-5-32-544 (Administrators), S-1-5-20 (NetworkService) ve sahip SID ile sınırlandırılacaktır."
+      }
+    },
+    "network_listeners": {
+      "port_5432_listeners": [
+        {
+          "localAddress": "127.0.0.1",
+          "localPort": 5432,
+          "pid": 11168,
+          "executablePath": "C:\\MAS\\pgsql16\\bin\\postgres.exe"
+        },
+        {
+          "localAddress": "::1",
+          "localPort": 5432,
+          "pid": 11168,
+          "executablePath": "C:\\MAS\\pgsql16\\bin\\postgres.exe"
+        }
+      ],
+      "wildcard_0_0_0_0_or_ipv6_any_listeners": 0,
+      "external_interface_listeners": 0,
+      "port_3000_listeners_count": 0
+    },
+    "services_and_scheduled_tasks": {
+      "mas_postgresql16_service": {
+        "name": "MAS-PostgreSQL16",
+        "exists": false,
+        "state": null,
+        "startMode": null,
+        "account": null
+      },
+      "edb_postgresql16_service": {
+        "name": "postgresql-x64-16",
+        "exists": false,
+        "state": null,
+        "startMode": null,
+        "account": null
+      },
+      "fallback_logon_task": {
+        "taskName": "MAS-PostgreSQL16-Oturum-Baslat",
+        "exists": true,
+        "state": "Ready",
+        "logonType": "Interactive",
+        "runLevel": "Limited",
+        "startWhenAvailable": true,
+        "executionTimeLimit": "PT5M",
+        "multipleInstances": "IgnoreNew",
+        "lastTaskResult": 0
+      },
+      "operational_tasks": [
+        {
+          "taskName": "MAS-Background-Worker",
+          "exists": true,
+          "state": "Running",
+          "schedule": "Every 5 minutes (PT5M)",
+          "logonType": "Interactive",
+          "targetLogonType": "S4U",
+          "runLevel": "Limited",
+          "startWhenAvailable": true,
+          "executionTimeLimit": "PT0S",
+          "multipleInstances": "IgnoreNew",
+          "lastTaskResult": 2147946720,
+          "lastTaskResultNote": "0x800710E0 — sürekli çalışan işçi açıkken MultipleInstances=IgnoreNew 5 dakikalık mükerrer tetiklemeyi beklenen biçimde atlar."
+        },
+        {
+          "taskName": "MAS-Nakit-Radar-Gunluk-Yedek",
+          "exists": true,
+          "state": "Ready",
+          "schedule": "Daily 03:00",
+          "logonType": "Interactive",
+          "targetLogonType": "S4U",
+          "runLevel": "Limited",
+          "startWhenAvailable": true,
+          "executionTimeLimit": "PT2H",
+          "multipleInstances": "IgnoreNew",
+          "lastTaskResult": 3,
+          "lastTaskResultNote": "Exit 3 — tek kopya / off-device hedef uyarısı (F9.2 kapsamında ele alınır)."
+        },
+        {
+          "taskName": "MAS-Nakit-Radar-Telemetri-Gozetim",
+          "exists": true,
+          "state": "Ready",
+          "schedule": "Every 6 hours from 07:00 (PT6H)",
+          "logonType": "Interactive",
+          "targetLogonType": "S4U",
+          "runLevel": "Limited",
+          "startWhenAvailable": true,
+          "executionTimeLimit": "PT2H",
+          "multipleInstances": "IgnoreNew",
+          "lastTaskResult": 1,
+          "lastTaskResultNote": "Exit 1 — aktif telemetri uyarısı başarıyla teslim edildi (F9.3 kapsamında ele alınır)."
+        }
+      ],
+      "install_postgres_service_dry_run": {
+        "whatif_command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1 -WhatIf",
+        "verifyonly_command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1 -VerifyOnly",
+        "non_elevated_exit_code": 1,
+        "fully_qualified_error_id": "ScriptRequiresElevation",
+        "measured_behavior": "Betiğin 2. satırındaki '#Requires -RunAsAdministrator' direktifi nedeniyle yükseltilmemiş PowerShell 5.1 oturumunda gövdeye girmeden (ADIM 0'daki dahili exit 10 kontrolünden önce) motor seviyesinde 'ScriptRequiresElevation' (exit 1) ile durur; canlı PostgreSQL kümesine sıfır kesinti uygular."
+      },
+      "schedule_windows_whatif": {
+        "worker_whatif_exit": 0,
+        "backup_whatif_exit": 0,
+        "telemetry_whatif_exit": 0,
+        "preconditions_satisfied": true
+      }
+    }
+  },
+  "env_and_role_separation_audit": {
+    "env_file_source": "git-common-root (.env.local)",
+    "shell_shadowing_detected": false,
+    "connection_targets": {
+      "MIGRATION_DATABASE_URL": {
+        "source": "env-local-only",
+        "shadowed": false,
+        "target_label": "postgres@mas_radar_dev"
+      },
+      "DATABASE_URL": {
+        "source": "env-local-only",
+        "shadowed": false,
+        "target_label": "mas_radar_app@mas_radar_dev"
+      }
+    },
+    "ensure_decision": {
+      "action": "probe-native",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "warnLocalhost": false
+    },
+    "owner_role_measured": {
+      "role": "postgres",
+      "rolsuper": true,
+      "rolbypassrls": true,
+      "rolinherit": true,
+      "rolcreaterole": true,
+      "rolcreatedb": true,
+      "rolcanlogin": true
+    },
+    "runtime_role_measured": {
+      "role": "mas_radar_app",
+      "rolsuper": false,
+      "rolbypassrls": false,
+      "rolinherit": false,
+      "rolcreaterole": false,
+      "rolcreatedb": false,
+      "rolcanlogin": true,
+      "direct_schema_migrations_select_sqlstate": "42501",
+      "schema_migrations_table_privileges": {
+        "SELECT": false,
+        "INSERT": false,
+        "UPDATE": false,
+        "DELETE": false
+      },
+      "tier_role_memberships_requiring_set_local_role": [
+        "mas_radar_admin",
+        "mas_radar_finance_approver",
+        "mas_radar_finance_manager",
+        "mas_radar_finance_operator",
+        "mas_radar_viewer"
+      ],
+      "payments_select_ok": true,
+      "visible_users_via_rls": 13,
+      "auth_rls_policies_verified": [
+        "sessions.sessions_admin_read",
+        "sessions.sessions_admin_revoke",
+        "sessions.sessions_app_runtime",
+        "sessions.sessions_deny_all",
+        "sessions.sessions_self_read",
+        "users.users_admin_write",
+        "users.users_app_runtime",
+        "users.users_deny_all",
+        "users.users_self_read"
+      ]
+    },
+    "schema_parity_measured": {
+      "expected_manifest": "125/0125",
+      "owner_ledger": "125/0125",
+      "runtime_rpc_ledger": "125/0125",
+      "checksum_digest_sha256": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+      "last_applied_at_utc": "2026-11-19 15:11:05.732544+00",
+      "aligned": true
+    },
+    "governance_cutover_flags": {
+      "MAS_LOCAL_PASSWORDLESS": "1 (G-05: üretim kesiti öncesi 0 yapılmalı)",
+      "MAS_LOCAL_WORKSTATION_AUTOLOGIN": "1 (G-05: üretim ve ikinci operatör kabulü öncesi 0 yapılmalı)",
+      "AI_FORCE_DETERMINISTIC": "0 (G-04: kapalı devre kararıyla 1 yapılmalı veya ZDR onayı belgelenmeli)",
+      "MAS_QA_BYPASS_AUTH": "<unset> (PASS)",
+      "MAS_TRUST_PROXY": "<unset> (PASS)"
+    }
+  },
+  "probes_and_build_parity": {
+    "code_hardening_applied": [
+      {
+        "file": "src/app/health/route.ts",
+        "change": "mas_radar_app çalışma rolü sorgusuna r.rolinherit (NOINHERIT) denetimi ve gelen x-request-id korelasyon başlığı aktarımı eklendi; rolinherit=true regresyonunda /health HTTP 503 DEGRADED fail-closed döner."
+      },
+      {
+        "file": "src/app/version/route.ts",
+        "change": "APP_COMMIT_SHA -> git rev-parse HEAD -> 40-hex BUILD_ID öncelik zinciriyle commit alanının 'unknown' dönmemesi garanti altına alındı; MAS_PROJECT_ROOT + kırpılmış MAS_NEXT_DIST_DIR BUILD_ID araması, commitMatchesBuildId boolean alanı, Cache-Control: no-store ve x-request-id başlığı eklendi."
+      },
+      {
+        "file": "src/app/ready/route.ts",
+        "change": "GET(request?: Request) opsiyonel imzası ile doğrudan süreç-içi ve birim testi çağrılarında tip güvenliği sağlandı."
+      }
+    ],
+    "live_readonly_probe_results": {
+      "ready": {
+        "http_status": 200,
+        "status": "ready",
+        "db_touched": false
+      },
+      "health": {
+        "http_status": 200,
+        "status": "ok",
+        "telemetryState": "OK",
+        "runtimeRoleSafe": true,
+        "schemaParity": "125/0125 (aligned=true)",
+        "workerHeartbeatFresh": true,
+        "workerTelemetryState": "OK"
+      },
+      "version": {
+        "http_status": 200,
+        "commit": "f667d2397490212e6813b209bd474f3954807e51",
+        "buildId_on_main_repo_disk": "ae9414871aadf4ef56d185388ebfad13e84591c3",
+        "commitMatchesBuildId_pre_cutover": false,
+        "expectedSchemaLedger": "125/0125",
+        "secrets_leaked": 0,
+        "note": "Ana çalışma ağacındaki mevcut .next/BUILD_ID (ae941487...) önceki derlemeden kalmadır; geçiş sırasında 'pnpm build' çalıştırıldığında BUILD_ID aday SHA'ya eşitlenerek commitMatchesBuildId=true olur."
+      }
+    }
+  },
+  "authorized_host_operation_commands": {
+    "clean_host_install_sequence": [
+      "1. C:\\MAS\\pgsql16\\bin ve C:\\MAS\\pgdata16 (PG16, UTF8, data_checksums=on, Etc/UTC, listen_addresses='127.0.0.1,::1', port=5432, scram-sha-256) kurulumunu doğrulayın.",
+      "2. [Yönetici PowerShell] powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1 -WhatIf",
+      "3. [Yönetici PowerShell] powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1",
+      "4. .env.local içinde MIGRATION_DATABASE_URL, DATABASE_URL, MAS_PG_BIN_DIR=C:\\MAS\\pgsql16\\bin, MAS_LOCAL_PASSWORDLESS=0, MAS_LOCAL_WORKSTATION_AUTOLOGIN=0, AI_FORCE_DETERMINISTIC=1 ayarlayın; pnpm db:env:source ; pnpm db:migrate çalıştırın.",
+      "5. [Yönetici PowerShell] pnpm exec tsx scripts/ops/schedule-windows.ts install --job worker --apply ; pnpm exec tsx scripts/ops/schedule-windows.ts install --job backup --apply ; pnpm exec tsx scripts/ops/schedule-windows.ts install --job telemetry --apply",
+      "6. pnpm build ; start-production.cmd --no-browser --no-pause",
+      "7. pnpm exec tsx scripts/ops/verify-windows-host-startup.ts --require-installed-service --json"
+    ],
+    "existing_host_blocked_to_pass_powershell": [
+      "# [YÖNETİCİ POWERSHELL — AUTHORIZED_HOST_OPERATION BAKIM PENCERESİ]",
+      "cmd /c stop-production.cmd --no-pause",
+      "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1 -WhatIf",
+      "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1",
+      "pnpm exec tsx scripts/ops/schedule-windows.ts install --job worker --apply",
+      "pnpm exec tsx scripts/ops/schedule-windows.ts install --job backup --apply",
+      "pnpm exec tsx scripts/ops/schedule-windows.ts install --job telemetry --apply",
+      "# .env.local içinde G-04/G-05 kilitlerini (MAS_LOCAL_PASSWORDLESS=0, MAS_LOCAL_WORKSTATION_AUTOLOGIN=0, AI_FORCE_DETERMINISTIC=1) uyguladıktan sonra:",
+      "pnpm db:env:source",
+      "pnpm db:migrate",
+      "pnpm build",
+      "cmd /c start-production.cmd --no-browser --no-pause",
+      "pnpm exec tsx scripts/ops/verify-windows-host-startup.ts --require-installed-service --json"
+    ]
+  },
+  "downstream_handoff_notes": [
+    {
+      "id": "DOC-F91-01",
+      "target_card": "F9.4",
+      "file": "docs/ops/start.md:161, 186",
+      "issue": "EXPECTED ve STOP CONDITION bölümleri schema_migrations için hâlâ '113 satır, en son 0113' yazıyor; gerçek kanonik değer '125 satır, en son 0125'."
+    },
+    {
+      "id": "DOC-F91-02",
+      "target_card": "F9.4",
+      "file": "docs/ops/postgres-service.md:4,45 · docs/ops/start.md:6,78 · docs/ops/stop.md:4,55",
+      "issue": "Örnek çalışma dizini satırları yerel iş istasyonu kullanıcı yolunu açık metin içeriyor; F9.4 tek güncel işletim rehberinde yer tutucu (<REPO_ROOT>) standardına çekilmeli."
+    }
+  ],
+  "verification_gates": [
+    {
+      "command": "pnpm exec vitest run tests/ops/windows-host-startup.test.ts",
+      "exit": 0,
+      "assertions": 9,
+      "result": "PASS"
+    },
+    {
+      "command": "node --import tsx scripts/ops/verify-windows-host-startup.ts --dry-run --json",
+      "exit": 0,
+      "assertions": 18,
+      "result": "PASS (18/18 hard checks, 2 advisory cutover items)"
+    },
+    {
+      "command": "pnpm exec tsc --noEmit",
+      "exit": 0,
+      "assertions": 1,
+      "result": "PASS"
+    },
+    {
+      "command": "pnpm exec eslint src/app/ready/route.ts src/app/health/route.ts src/app/version/route.ts scripts/ops/verify-windows-host-startup.ts tests/ops/windows-host-startup.test.ts",
+      "exit": 0,
+      "assertions": 5,
+      "result": "PASS"
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9,
+      "result": "PASS"
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13,
+      "result": "PASS"
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8,
+      "result": "PASS"
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "assertions": 13,
+      "result": "PASS (0 leaks)"
+    }
+  ]
+}

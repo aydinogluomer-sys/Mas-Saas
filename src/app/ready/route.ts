@@ -19,7 +19,7 @@ import { CORRELATION_HEADER, newCorrelationId, readOrCreateCorrelationId } from 
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export async function GET(request?: Request) {
   const requestId = request?.headers
     ? readOrCreateCorrelationId(request.headers)
     : newCorrelationId();

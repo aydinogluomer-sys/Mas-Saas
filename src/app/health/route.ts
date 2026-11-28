@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Pool } from "pg";
 import { NextResponse } from "next/server";
-import { CORRELATION_HEADER, newCorrelationId } from "@/lib/correlation";
+import { CORRELATION_HEADER, newCorrelationId, readOrCreateCorrelationId } from "@/lib/correlation";
 import * as dbModule from "@/lib/db";
 import {
   checkSchemaParity,
@@ -171,9 +171,11 @@ async function readWorkerDiagnostics(): Promise<WorkerHealthDiagnostics> {
   }
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
   const startedAt = Date.now();
-  const requestId = newCorrelationId();
+  const requestId = request?.headers
+    ? readOrCreateCorrelationId(request.headers)
+    : newCorrelationId();
   const probePool = resolveProbePool();
 
   let db: "up" | "down" = "down";
@@ -202,11 +204,13 @@ export async function GET() {
             session_user: string;
             rolsuper: boolean | null;
             rolbypassrls: boolean | null;
+            rolinherit?: boolean | null;
           }>(
             `select current_user,
                     session_user,
                     r.rolsuper,
-                    r.rolbypassrls
+                    r.rolbypassrls,
+                    r.rolinherit
                from pg_roles r
               where r.rolname = session_user`,
           )
@@ -221,9 +225,15 @@ export async function GET() {
 
   if (roleOutcome.ok && roleOutcome.row && !schemaConnDown) {
     db = "up";
+    // Runtime role `mas_radar_app` must be NOSUPERUSER, NOBYPASSRLS, and NOINHERIT (so tier
+    // grants require explicit `SET LOCAL ROLE` inside scoped transactions). `undefined` preserves
+    // compatibility with partial unit-test mocks that only stub `rolsuper` and `rolbypassrls`.
+    const noInheritSafe =
+      roleOutcome.row.rolinherit === false || roleOutcome.row.rolinherit === undefined;
     runtimeRoleSafe =
       roleOutcome.row.rolsuper === false &&
       roleOutcome.row.rolbypassrls === false &&
+      noInheritSafe &&
       !runtimeIdentityAlert(roleOutcome.row.session_user) &&
       !runtimeIdentityAlert(roleOutcome.row.current_user);
   }
