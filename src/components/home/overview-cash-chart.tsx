@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ArrowUpRight, BarChart3, Coins, TrendingUp } from "lucide-react";
 import Link from "@/components/ui/app-link";
 import { AnalyticsChart } from "@/components/charts/analytics-chart";
@@ -24,12 +24,19 @@ const CURRENCY_TABS: Array<{ key: OverviewChartCurrency; label: string; short: s
 export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewCashChartProps) {
   const [currency, setCurrency] = useState<OverviewChartCurrency>("CONSOLIDATED");
   const [lens, setLens] = useState<"pressure" | "balance">("pressure");
+  const baseId = useId();
+  const pressureTabId = `${baseId}-tab-pressure`;
+  const balanceTabId = `${baseId}-tab-balance`;
+  const panelId = `${baseId}-tabpanel`;
 
   const bundle = chartsByCurrency[currency] ?? chartsByCurrency.CONSOLIDATED;
   const activeModel = lens === "pressure" ? bundle.pressureChart : bundle.balanceChart;
+  const activeLensLabel = lens === "pressure" ? "Ödeme & Vade Baskısı" : "13H Kümülatif Kasa Ufku";
 
   return (
-    <div
+    <section
+      role="region"
+      aria-label={`Ana Ekran Nakit ve Vade Grafiği — ${activeLensLabel} (${currency})`}
       className="border"
       style={{
         borderColor: "var(--line)",
@@ -38,15 +45,26 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
         boxShadow: "var(--shadow-card)",
       }}
     >
+      <p className="sr-only" aria-live="polite">
+        Aktif grafik görünümü: {activeLensLabel}, para birimi: {currency}.{" "}
+        {currency === "CONSOLIDATED"
+          ? fxRateSummary
+            ? `TCMB konsolidasyon kurları: ${fxRateSummary}.`
+            : "TCMB döviz kuru bulunamadığından yalnızca doğrulanmış kurlar konsolidasyona dahil edilir."
+          : `${currency} doğal döviz kovası gösteriliyor.`}
+      </p>
+
       <div
         className="flex flex-wrap items-center justify-between gap-2.5 border-b px-4 py-3"
         style={{ borderColor: "var(--line-faint)", background: "var(--surface-2)" }}
       >
         <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Grafik görünümü">
           <button
+            id={pressureTabId}
             type="button"
             role="tab"
             aria-selected={lens === "pressure"}
+            aria-controls={panelId}
             onClick={() => setLens("pressure")}
             className="inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-[12px] font-semibold transition-[background-color,color,border-color] duration-75"
             style={{
@@ -56,13 +74,15 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
               boxShadow: lens === "pressure" ? "0 1px 2px rgba(20,18,16,0.05)" : "none",
             }}
           >
-            <BarChart3 size={14} strokeWidth={1.75} />
+            <BarChart3 size={14} strokeWidth={1.75} aria-hidden />
             Ödeme & Vade Baskısı
           </button>
           <button
+            id={balanceTabId}
             type="button"
             role="tab"
             aria-selected={lens === "balance"}
+            aria-controls={panelId}
             onClick={() => setLens("balance")}
             className="inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-[12px] font-semibold transition-[background-color,color,border-color] duration-75"
             style={{
@@ -72,7 +92,7 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
               boxShadow: lens === "balance" ? "0 1px 2px rgba(20,18,16,0.05)" : "none",
             }}
           >
-            <TrendingUp size={14} strokeWidth={1.75} />
+            <TrendingUp size={14} strokeWidth={1.75} aria-hidden />
             13H Kümülatif Kasa Ufku
           </button>
         </div>
@@ -88,7 +108,7 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
               }}
               title="TCMB döviz kurlarıyla TL konsolidasyonu"
             >
-              <Coins size={12} strokeWidth={1.75} />
+              <Coins size={12} strokeWidth={1.75} aria-hidden />
               TCMB: {fxRateSummary}
             </span>
           )}
@@ -125,12 +145,17 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
             style={{ borderColor: "var(--line)", color: "var(--text-2)" }}
           >
             Detay
-            <ArrowUpRight size={13} strokeWidth={1.75} />
+            <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden />
           </Link>
         </div>
       </div>
 
-      <div className="p-3.5 sm:p-4">
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={lens === "pressure" ? pressureTabId : balanceTabId}
+        className="p-3.5 sm:p-4"
+      >
         <AnalyticsChart
           key={`${lens}-${currency}`}
           model={activeModel}
@@ -139,6 +164,6 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
           height={292}
         />
       </div>
-    </div>
+    </section>
   );
 }

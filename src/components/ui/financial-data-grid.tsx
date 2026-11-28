@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  type CellContext,
   type ColumnDef,
   type RowSelectionState,
   type SortingState,
@@ -24,7 +25,18 @@ import {
 } from "@/components/ui/primitives/dropdown-menu";
 import { Button } from "@/components/ui/primitives/button";
 import { Input } from "@/components/ui/primitives/input";
+import { fmtAmountTRY, fmtDateTR } from "@/components/ui/panel";
+import type { WorkspaceDensity } from "@/components/ui/view-comfort-bar";
 import { cn } from "@/lib/utils";
+
+export interface FinancialColumnMeta {
+  label?: string;
+  align?: "left" | "right";
+  format?: "currency" | "date" | "number" | "text";
+  currency?: string | null;
+  nullLabel?: "—" | "Bilinmiyor" | "TUTAR EKSİK";
+  analystOnly?: boolean;
+}
 
 export interface FinancialGridFilterChip<TData> {
   id: string;
@@ -56,11 +68,17 @@ export interface FinancialDataGridProps<TData> {
   maxHeight?: number;
   rowHeight?: number;
   minWidth?: number;
+  density?: WorkspaceDensity;
+  ariaLabel?: string;
+}
+
+function readColumnMeta<TData>(columnDef: ColumnDef<TData>): FinancialColumnMeta | undefined {
+  return columnDef.meta as FinancialColumnMeta | undefined;
 }
 
 function columnLabel<TData>(column: { id: string; columnDef: ColumnDef<TData> }): string {
-  const label = column.columnDef.meta?.label;
-  if (label) return label;
+  const meta = readColumnMeta(column.columnDef);
+  if (meta?.label) return meta.label;
   const header = column.columnDef.header;
   return typeof header === "string" ? header : column.id;
 }
@@ -73,11 +91,88 @@ function toExportScalar(val: unknown): string | number | null {
   return s.length > 4000 ? s.slice(0, 4000) : s;
 }
 
+function readDomDensity(): WorkspaceDensity {
+  if (typeof document === "undefined") return "analyst";
+  return document.documentElement.dataset.density === "executive" ? "executive" : "analyst";
+}
+
+function renderDefaultFinancialCell<TData>(ctx: CellContext<TData, unknown>): ReactNode {
+  const meta = readColumnMeta(ctx.column.columnDef);
+  const raw = ctx.getValue();
+
+  if (meta?.format === "currency") {
+    const rowRecord = ctx.row.original as Record<string, unknown> | null;
+    const rowCurrency =
+      meta.currency !== undefined
+        ? meta.currency
+        : typeof rowRecord?.currency === "string"
+          ? rowRecord.currency
+          : "TRY";
+    const formatted = fmtAmountTRY(raw as number | string | null | undefined, {
+      currency: rowCurrency,
+      nullLabel: meta.nullLabel ?? "—",
+    });
+    if (raw == null || raw === "") {
+      return (
+        <span style={{ color: "var(--text-3)" }} data-null-cell="true">
+          {formatted}
+        </span>
+      );
+    }
+    return formatted;
+  }
+
+  if (meta?.format === "date") {
+    const dateNullLabel = meta.nullLabel === "Bilinmiyor" ? "Bilinmiyor" : "—";
+    const formatted = fmtDateTR(raw as string | Date | null | undefined, { nullLabel: dateNullLabel });
+    if (raw == null || raw === "") {
+      return (
+        <span style={{ color: "var(--text-3)" }} data-null-cell="true">
+          {formatted}
+        </span>
+      );
+    }
+    return formatted;
+  }
+
+  if (meta?.format === "number") {
+    if (raw == null || raw === "" || (typeof raw === "number" && !Number.isFinite(raw))) {
+      return (
+        <span style={{ color: "var(--text-3)" }} data-null-cell="true">
+          {meta.nullLabel ?? "—"}
+        </span>
+      );
+    }
+    const num = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isFinite(num)) {
+      return (
+        <span style={{ color: "var(--text-3)" }} data-null-cell="true">
+          {meta.nullLabel ?? "—"}
+        </span>
+      );
+    }
+    return new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 }).format(num);
+  }
+
+  // Generic default cell: strictly preserve `BLANK != ZERO` (`null` / `undefined` / `""` -> `"—"`)
+  if (raw === null || raw === undefined || raw === "") {
+    return (
+      <span style={{ color: "var(--text-3)" }} data-null-cell="true">
+        {meta?.nullLabel ?? "—"}
+      </span>
+    );
+  }
+
+  return String(raw);
+}
+
 /**
- * Editorial Precision v2 — Virtualized FinancialDataGrid (M-11).
+ * Editorial Precision v2 — Virtualized FinancialDataGrid (M-11 / F7.2).
  * Powered by `@tanstack/react-virtual` + `@tanstack/react-table` for <= 16ms frame budgets
  * across 5,000+ rows, sticky headers, right-aligned tabular-nums, instant filter chips,
- * keyboard ↑/↓ row navigation, and floating batch action bar.
+ * `Özet` (`executive`) vs `Analist` (`analyst`) density synchronization, `BLANK != ZERO`
+ * (`NULL` -> `"—"` / `"Bilinmiyor"`, `0` -> `"0,00 TRY"`), keyboard ↑/↓ row navigation,
+ * and floating batch action bar.
  */
 export function FinancialDataGrid<TData>({
   columns,
@@ -94,8 +189,10 @@ export function FinancialDataGrid<TData>({
   emptyLabel = "Filtreye uygun finansal kayıt bulunamadı.",
   exportFileName,
   maxHeight = 560,
-  rowHeight = 42,
+  rowHeight,
   minWidth = 760,
+  density: controlledDensity,
+  ariaLabel = "Finansal veri tablosu (Yukarı ve aşağı ok tuşlarıyla satırlar arasında gezinebilirsiniz)",
 }: FinancialDataGridProps<TData>) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [globalFilter, setGlobalFilter] = useState("");
@@ -103,8 +200,39 @@ export function FinancialDataGrid<TData>({
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const [focusedRowIndex, setFocusedRowIndex] = useState<number>(0);
+  const [domDensity, setDomDensity] = useState<WorkspaceDensity>(readDomDensity);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (controlledDensity || typeof document === "undefined" || typeof MutationObserver === "undefined") {
+      return;
+    }
+    setDomDensity(readDomDensity());
+    const observer = new MutationObserver(() => {
+      setDomDensity(readDomDensity());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-density"],
+    });
+    return () => observer.disconnect();
+  }, [controlledDensity]);
+
+  const effectiveDensity: WorkspaceDensity = controlledDensity ?? domDensity;
+  const effectiveRowHeight = rowHeight ?? (effectiveDensity === "executive" ? 46 : 38);
+
+  const effectiveVisibility = useMemo<VisibilityState>(() => {
+    if (effectiveDensity !== "executive") return columnVisibility;
+    const next: VisibilityState = { ...columnVisibility };
+    for (const col of columns) {
+      const colId = col.id ?? ("accessorKey" in col && typeof col.accessorKey === "string" ? col.accessorKey : undefined);
+      if (colId && readColumnMeta(col)?.analystOnly && next[colId] === undefined) {
+        next[colId] = false;
+      }
+    }
+    return next;
+  }, [columnVisibility, columns, effectiveDensity]);
 
   const chipCounts = useMemo(() => {
     if (!filterChips || filterChips.length === 0) return {};
@@ -125,15 +253,23 @@ export function FinancialDataGrid<TData>({
     return chip ? data.filter(chip.predicate) : data;
   }, [data, filterChips, activeChipId]);
 
+  const defaultColumn = useMemo<Partial<ColumnDef<TData>>>(
+    () => ({
+      cell: renderDefaultFinancialCell,
+    }),
+    [],
+  );
+
   const table = useReactTable({
     data: chipFilteredData,
     columns,
+    defaultColumn,
     getRowId,
     enableRowSelection: selectable,
     state: {
       sorting,
       globalFilter,
-      columnVisibility,
+      columnVisibility: effectiveVisibility,
       rowSelection,
     },
     onSortingChange: setSorting,
@@ -149,9 +285,8 @@ export function FinancialDataGrid<TData>({
   const rows = table.getRowModel().rows;
   const hideableColumns = table.getAllLeafColumns().filter((col) => col.getCanHide());
   const selectedRows = useMemo(
-    () => table.getSelectedRowModel().rows.map((r) => r.original),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rowSelection, chipFilteredData],
+    () => chipFilteredData.filter((row, idx) => Boolean(rowSelection[getRowId ? getRowId(row, idx) : String(idx)])),
+    [chipFilteredData, getRowId, rowSelection],
   );
 
   const clearSelection = useCallback(() => {
@@ -161,15 +296,38 @@ export function FinancialDataGrid<TData>({
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => rowHeight,
+    estimateSize: () => effectiveRowHeight,
+    initialRect: { width: minWidth, height: maxHeight },
     overscan: 14,
   });
 
-  const virtualItems = rowVirtualizer.getVirtualItems();
-  const totalVirtualSize = rowVirtualizer.getTotalSize();
-  const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const rawVirtualItems = rowVirtualizer.getVirtualItems();
+  const virtualItems = useMemo(() => {
+    if (rawVirtualItems.length > 0 || rows.length === 0) {
+      return rawVirtualItems;
+    }
+    const fallbackCount = Math.min(rows.length, Math.ceil(maxHeight / effectiveRowHeight) + 14);
+    return Array.from({ length: fallbackCount }, (_, idx) => ({
+      key: idx,
+      index: idx,
+      start: idx * effectiveRowHeight,
+      end: (idx + 1) * effectiveRowHeight,
+      size: effectiveRowHeight,
+      lane: 0,
+    }));
+  }, [effectiveRowHeight, maxHeight, rawVirtualItems, rows.length]);
+  const totalVirtualSize = rawVirtualItems.length > 0 ? rowVirtualizer.getTotalSize() : virtualItems.length * effectiveRowHeight;
+  const paddingTop = rawVirtualItems.length > 0 && virtualItems.length > 0 ? virtualItems[0].start : 0;
   const paddingBottom =
-    virtualItems.length > 0 ? Math.max(0, totalVirtualSize - virtualItems[virtualItems.length - 1].end) : 0;
+    rawVirtualItems.length > 0 && virtualItems.length > 0
+      ? Math.max(0, totalVirtualSize - virtualItems[virtualItems.length - 1].end)
+      : 0;
+
+  const scrollRowSafely = (index: number, align: "auto" | "start" | "end") => {
+    if (scrollContainerRef.current && typeof scrollContainerRef.current.scrollTo === "function") {
+      rowVirtualizer.scrollToIndex(index, { align });
+    }
+  };
 
   const handleGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (rows.length === 0) return;
@@ -177,21 +335,21 @@ export function FinancialDataGrid<TData>({
       event.preventDefault();
       const next = Math.min(rows.length - 1, focusedRowIndex + 1);
       setFocusedRowIndex(next);
-      rowVirtualizer.scrollToIndex(next, { align: "auto" });
+      scrollRowSafely(next, "auto");
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       const prev = Math.max(0, focusedRowIndex - 1);
       setFocusedRowIndex(prev);
-      rowVirtualizer.scrollToIndex(prev, { align: "auto" });
+      scrollRowSafely(prev, "auto");
     } else if (event.key === "Home") {
       event.preventDefault();
       setFocusedRowIndex(0);
-      rowVirtualizer.scrollToIndex(0, { align: "start" });
+      scrollRowSafely(0, "start");
     } else if (event.key === "End") {
       event.preventDefault();
       const last = rows.length - 1;
       setFocusedRowIndex(last);
-      rowVirtualizer.scrollToIndex(last, { align: "end" });
+      scrollRowSafely(last, "end");
     } else if (event.key === "Enter" && onRowActivate) {
       const targetRow = rows[focusedRowIndex];
       if (targetRow) {
@@ -249,9 +407,14 @@ export function FinancialDataGrid<TData>({
   };
 
   const totalLeafCols = table.getVisibleLeafColumns().length + (selectable ? 1 : 0);
+  const cellPaddingClass = effectiveDensity === "executive" ? "px-3.5 py-2.5 text-[13px]" : "px-3 py-1.5 text-[12.5px]";
 
   return (
-    <div className="relative flex flex-col gap-3" data-testid="financial-data-grid">
+    <div
+      className="relative flex flex-col gap-3"
+      data-testid="financial-data-grid"
+      data-density={effectiveDensity}
+    >
       {/* Top Toolbar: Instant Search + Filter Chips + Column Visibility + Export */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -376,7 +539,7 @@ export function FinancialDataGrid<TData>({
         onKeyDown={handleGridKeyDown}
         tabIndex={0}
         role="region"
-        aria-label="Finansal veri tablosu (Yukarı ve aşağı ok tuşlarıyla satırlar arasında gezinebilirsiniz)"
+        aria-label={ariaLabel}
         className="overflow-auto border outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
         style={{
           maxHeight,
@@ -386,7 +549,7 @@ export function FinancialDataGrid<TData>({
           boxShadow: "var(--shadow-card)",
         }}
       >
-        <table className="w-full border-collapse" style={{ minWidth }}>
+        <table className="w-full border-collapse" style={{ minWidth }} aria-rowcount={rows.length}>
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
@@ -407,7 +570,8 @@ export function FinancialDataGrid<TData>({
                 {headerGroup.headers.map((header) => {
                   const canSort = header.column.getCanSort();
                   const sorted = header.column.getIsSorted();
-                  const align = header.column.columnDef.meta?.align;
+                  const meta = readColumnMeta(header.column.columnDef);
+                  const align = meta?.align ?? (meta?.format === "currency" || meta?.format === "number" ? "right" : undefined);
                   return (
                     <th
                       key={header.id}
@@ -473,13 +637,15 @@ export function FinancialDataGrid<TData>({
                     <tr
                       key={row.id}
                       data-index={virtualRow.index}
+                      data-focused={isFocused ? "true" : undefined}
+                      aria-selected={selectable ? isSelected : undefined}
                       onClick={() => {
                         setFocusedRowIndex(virtualRow.index);
                         onRowActivate?.(row.original);
                       }}
                       className={cn("row-hover", onRowActivate && "cursor-pointer")}
                       style={{
-                        height: `${rowHeight}px`,
+                        height: `${effectiveRowHeight}px`,
                         background: isSelected
                           ? "color-mix(in srgb, var(--info) 8%, var(--surface-1))"
                           : isFocused
@@ -502,12 +668,14 @@ export function FinancialDataGrid<TData>({
                         </td>
                       )}
                       {row.getVisibleCells().map((cell) => {
-                        const align = cell.column.columnDef.meta?.align;
+                        const meta = readColumnMeta(cell.column.columnDef);
+                        const align =
+                          meta?.align ?? (meta?.format === "currency" || meta?.format === "number" ? "right" : undefined);
                         return (
                           <td
                             key={cell.id}
                             className={cn(
-                              "px-3 py-2 text-[13px]",
+                              cellPaddingClass,
                               align === "right" && "text-right tabular-nums font-medium",
                             )}
                           >
@@ -531,7 +699,7 @@ export function FinancialDataGrid<TData>({
 
       {/* Footer Summary */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]" style={{ color: "var(--text-3)" }}>
-        <span className="tabular-nums">
+        <span className="tabular-nums" role="status" aria-live="polite">
           {rows.length === data.length ? `${data.length} kayıt` : `${rows.length} / ${data.length} kayıt (filtreli)`}
         </span>
         <span className="hidden sm:inline text-[11.5px]">

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Download, FileCode2, FileSpreadsheet, ImageDown, Printer } from "lucide-react";
 import type { HeatmapModel, TreemapModel, WaterfallModel } from "@/lib/analytics/chart-types";
 import { formatMetric } from "@/lib/analytics/analyses";
@@ -18,6 +18,9 @@ const COLORS: Record<ChartTone, string> = {
 
 const asMetricFormat = (f: ChartFormat): MetricFormat =>
   f === "currency" ? "currency" : f === "percent" ? "percent" : f === "count" || f === "minutes" ? "count" : "ratio";
+
+const formatMetricA11y = (val: number | null | undefined, fmt: MetricFormat): string =>
+  val == null || !Number.isFinite(val) ? "TUTAR EKSİK" : formatMetric(val, fmt);
 
 function resolveSvgCssVariables(sourceSvg: SVGSVGElement): string {
   const clone = sourceSvg.cloneNode(true) as SVGSVGElement;
@@ -142,10 +145,11 @@ const Footer = ({ source, asOf, unknown }: { source: string; asOf: string; unkno
 const compactNumber = (n: number) =>
   new Intl.NumberFormat("tr-TR", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 
-/* ── 1. WaterfallChart: True CFO Cash & Variance Bridge (M-04) ─────────────────────────── */
+/* ── 1. WaterfallChart: True CFO Cash & Variance Bridge (M-04 / F7.2) ───────────────────── */
 
 export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; exportKey: string }) {
   const { ref, downloadSvg, downloadPng } = useSvgDownload();
+  const summaryId = useId();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const W = 920;
@@ -170,9 +174,83 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
   const fmt = asMetricFormat(model.format);
 
   const hoveredBar = useMemo(() => model.bars.find((b) => b.key === hoveredKey) ?? null, [model.bars, hoveredKey]);
+  const startBar = model.bars.find((b) => b.kind === "start") ?? model.bars[0] ?? null;
+  const endBar = model.bars.find((b) => b.kind === "end") ?? model.bars[model.bars.length - 1] ?? null;
+
+  const handleKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
+    if (model.bars.length === 0) return;
+    const currentIdx = hoveredKey ? model.bars.findIndex((b) => b.key === hoveredKey) : -1;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      const next = currentIdx < 0 ? 0 : Math.min(model.bars.length - 1, currentIdx + 1);
+      setHoveredKey(model.bars[next]?.key ?? null);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      const prev = currentIdx < 0 ? model.bars.length - 1 : Math.max(0, currentIdx - 1);
+      setHoveredKey(model.bars[prev]?.key ?? null);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setHoveredKey(model.bars[0]?.key ?? null);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setHoveredKey(model.bars[model.bars.length - 1]?.key ?? null);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setHoveredKey(null);
+    }
+  };
 
   return (
-    <div className="relative">
+    <section className="relative" role="region" aria-label={model.title} aria-describedby={summaryId}>
+      <p id={summaryId} className="sr-only">
+        {model.title}. {model.bars.length} adım; açılış {formatMetricA11y(startBar?.value, fmt)}, kapanış{" "}
+        {formatMetricA11y(endBar?.to, fmt)}, min {formatMetricA11y(model.min, fmt)}, maks{" "}
+        {formatMetricA11y(model.max, fmt)}, eksik/bilinmeyen (NULL) kayıt: {model.unknownCount}.
+      </p>
+
+      <table className="sr-only" aria-label={`${model.title} — Eşdeğer şelale veri tablosu`}>
+        <caption>
+          {model.title} ({model.asOf} itibarıyla, kaynak: {model.sourceLabel})
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Dönem / Adım</th>
+            <th scope="col">Tür</th>
+            <th scope="col">Dönem Etkisi</th>
+            <th scope="col">Kümülatif Bakiye</th>
+          </tr>
+        </thead>
+        <tbody>
+          {model.bars.map((bar) => (
+            <tr key={bar.key}>
+              <td>{bar.label}</td>
+              <td>
+                {bar.kind === "start"
+                  ? "Açılış"
+                  : bar.kind === "end"
+                    ? "Kapanış"
+                    : bar.kind === "increase"
+                      ? "Artış"
+                      : "Azalış"}
+              </td>
+              <td>{formatMetricA11y(bar.value, fmt)}</td>
+              <td>{formatMetricA11y(bar.to, fmt)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row" colSpan={2}>
+              Özet (Min / Maks / Eksik NULL)
+            </th>
+            <td colSpan={2}>
+              Min: {formatMetricA11y(model.min, fmt)} · Maks: {formatMetricA11y(model.max, fmt)} · Eksik (NULL):{" "}
+              {model.unknownCount} kayıt (sıfır kabul edilmedi)
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12.5px]" style={{ color: "var(--text-2)" }}>
           {model.description}
@@ -200,9 +278,12 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
         <svg
           ref={ref}
           viewBox={`0 0 ${W} ${H}`}
-          className="block w-full min-w-[520px]"
+          className="block w-full min-w-[520px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
           role="img"
+          tabIndex={0}
           aria-label={`${model.title} şelale grafiği`}
+          aria-describedby={summaryId}
+          onKeyDown={handleKeyDown}
         >
           {/* Y-axis ticks & gridlines */}
           {[0, 0.25, 0.5, 0.75, 1].map((tick) => {
@@ -308,7 +389,7 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
         </svg>
       </div>
 
-      {/* Hover Detail Card */}
+      {/* Hover / Keyboard Detail Card */}
       {hoveredBar && (
         <div
           className="mt-2 flex flex-wrap items-center justify-between gap-3 border px-3 py-2 text-[12px]"
@@ -318,6 +399,7 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
             borderRadius: "var(--radius-md)",
           }}
           role="status"
+          aria-live="polite"
         >
           <div className="flex items-center gap-2">
             <strong style={{ color: "var(--text-1)" }}>{hoveredBar.label}</strong>
@@ -327,21 +409,21 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
           </div>
           <div className="flex flex-wrap items-center gap-4 tabular-nums">
             <span>
-              Etki: <b style={{ color: COLORS[hoveredBar.tone] }}>{formatMetric(hoveredBar.value, fmt)}</b>
+              Etki: <b style={{ color: COLORS[hoveredBar.tone] }}>{formatMetricA11y(hoveredBar.value, fmt)}</b>
             </span>
             <span>
-              Kümülatif Bakiye: <b style={{ color: "var(--text-1)" }}>{formatMetric(hoveredBar.to, fmt)}</b>
+              Kümülatif Bakiye: <b style={{ color: "var(--text-1)" }}>{formatMetricA11y(hoveredBar.to, fmt)}</b>
             </span>
           </div>
         </div>
       )}
 
       <Footer source={model.sourceLabel} asOf={model.asOf} unknown={model.unknownCount} />
-    </div>
+    </section>
   );
 }
 
-/* ── 2. HeatmapChart: Cream-to-Amber-to-Crimson Ageing Matrix with Row/Col Totals (M-06) ── */
+/* ── 2. HeatmapChart: Cream-to-Amber-to-Crimson Ageing Matrix with Row/Col Totals (M-06 / F7.2) ── */
 
 function heatmapCellStyle(intensity: number, isSevereCol: boolean): { fill: string; text: string } {
   if (isSevereCol && intensity > 0.15) {
@@ -358,7 +440,14 @@ function heatmapCellStyle(intensity: number, isSevereCol: boolean): { fill: stri
 
 export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; exportKey: string }) {
   const { ref, downloadSvg, downloadPng } = useSvgDownload();
-  const [hoveredCell, setHoveredCell] = useState<{ row: string; col: string; val: number | null } | null>(null);
+  const summaryId = useId();
+  const [hoveredCell, setHoveredCell] = useState<{
+    rowIdx: number;
+    colIdx: number;
+    row: string;
+    col: string;
+    val: number | null;
+  } | null>(null);
 
   const fmt = asMetricFormat(model.format);
   const hasTotals = model.rows.length > 0 && model.columns.length > 0;
@@ -402,8 +491,100 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
     return total;
   }, [rowTotals]);
 
+  const missingCellCount = useMemo(
+    () => model.cells.filter((c) => c.value == null || c.intensity == null).length + model.unknownCount,
+    [model.cells, model.unknownCount],
+  );
+
+  const selectCellByCoords = (rIdx: number, cIdx: number) => {
+    const r = model.rows[rIdx];
+    const c = model.columns[cIdx];
+    if (!r || !c) return;
+    const cell = model.cells.find((x) => x.rowKey === r.key && x.columnKey === c.key);
+    setHoveredCell({ rowIdx: rIdx, colIdx: cIdx, row: r.label, col: c.label, val: cell?.value ?? null });
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
+    if (model.rows.length === 0 || model.columns.length === 0) return;
+    const curR = hoveredCell?.rowIdx ?? 0;
+    const curC = hoveredCell?.colIdx ?? 0;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (!hoveredCell) selectCellByCoords(0, 0);
+      else selectCellByCoords(curR, Math.min(model.columns.length - 1, curC + 1));
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (!hoveredCell) selectCellByCoords(0, 0);
+      else selectCellByCoords(curR, Math.max(0, curC - 1));
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!hoveredCell) selectCellByCoords(0, 0);
+      else selectCellByCoords(Math.min(model.rows.length - 1, curR + 1), curC);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!hoveredCell) selectCellByCoords(0, 0);
+      else selectCellByCoords(Math.max(0, curR - 1), curC);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setHoveredCell(null);
+    }
+  };
+
   return (
-    <div>
+    <section role="region" aria-label={model.title} aria-describedby={summaryId}>
+      <p id={summaryId} className="sr-only">
+        {model.title}. {model.rows.length} satır, {model.columns.length} dönem/kolon; bilinen genel toplam{" "}
+        {formatMetricA11y(grandTotal, fmt)}, min {formatMetricA11y(model.min, fmt)}, maks{" "}
+        {formatMetricA11y(model.max, fmt)}, eksik/bilinmeyen (NULL) hücre: {missingCellCount}.
+      </p>
+
+      <table className="sr-only" aria-label={`${model.title} — Eşdeğer yaşlandırma matrisi tablosu`}>
+        <caption>
+          {model.title} ({model.asOf} itibarıyla, kaynak: {model.sourceLabel})
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Satır</th>
+            {model.columns.map((c) => (
+              <th key={c.key} scope="col">
+                {c.label}
+              </th>
+            ))}
+            {hasTotals && <th scope="col">Satır Toplamı</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {model.rows.map((r) => (
+            <tr key={r.key}>
+              <th scope="row">{r.label}</th>
+              {model.columns.map((c) => {
+                const cell = model.cells.find((x) => x.rowKey === r.key && x.columnKey === c.key);
+                const val = !cell || cell.intensity == null ? null : cell.value;
+                return (
+                  <td key={c.key} data-null-point={val == null ? "true" : undefined}>
+                    {formatMetricA11y(val, fmt)}
+                  </td>
+                );
+              })}
+              {hasTotals && <td>{formatMetricA11y(rowTotals.get(r.key) ?? 0, fmt)}</td>}
+            </tr>
+          ))}
+        </tbody>
+        {hasTotals && (
+          <tfoot>
+            <tr>
+              <th scope="row">Toplam</th>
+              {model.columns.map((c) => (
+                <td key={`sr-tot-${c.key}`}>{formatMetricA11y(colTotals.get(c.key) ?? 0, fmt)}</td>
+              ))}
+              <td>
+                {formatMetricA11y(grandTotal, fmt)} · Eksik (NULL): {missingCellCount}
+              </td>
+            </tr>
+          </tfoot>
+        )}
+      </table>
+
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12.5px]" style={{ color: "var(--text-2)" }}>
           {model.description}
@@ -436,9 +617,12 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
         <svg
           ref={ref}
           viewBox={`0 0 ${W} ${H}`}
-          className="block w-full min-w-[580px]"
+          className="block w-full min-w-[580px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
           role="img"
+          tabIndex={0}
           aria-label={`${model.title} ısı haritası`}
+          aria-describedby={summaryId}
+          onKeyDown={handleKeyDown}
         >
           {/* Column Headers */}
           {model.columns.map((c, ci) => (
@@ -489,7 +673,14 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
                   const isSevereCol = /90\+|90|gecik|vadesi/i.test(`${c.key} ${c.label}`);
                   if (!cell || cell.intensity == null) {
                     return (
-                      <g key={c.key}>
+                      <g
+                        key={c.key}
+                        className="cursor-pointer"
+                        onPointerEnter={() =>
+                          setHoveredCell({ rowIdx: ri, colIdx: ci, row: r.label, col: c.label, val: null })
+                        }
+                        onPointerLeave={() => setHoveredCell(null)}
+                      >
                         <rect
                           x={x + 1}
                           y={y + 1}
@@ -511,7 +702,9 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
                     <g
                       key={c.key}
                       className="cursor-pointer"
-                      onPointerEnter={() => setHoveredCell({ row: r.label, col: c.label, val: cell.value })}
+                      onPointerEnter={() =>
+                        setHoveredCell({ rowIdx: ri, colIdx: ci, row: r.label, col: c.label, val: cell.value })
+                      }
                       onPointerLeave={() => setHoveredCell(null)}
                     >
                       <rect
@@ -621,22 +814,23 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
           className="mt-2 flex flex-wrap items-center justify-between gap-2 border px-3 py-1.5 text-[12px]"
           style={{ background: "var(--surface-2)", borderColor: "var(--line)", borderRadius: "var(--radius-md)" }}
           role="status"
+          aria-live="polite"
         >
           <span>
             <strong style={{ color: "var(--text-1)" }}>{hoveredCell.row}</strong> · {hoveredCell.col}
           </span>
           <strong className="tabular-nums" style={{ color: "var(--text-1)" }}>
-            {formatMetric(hoveredCell.val, fmt)}
+            {formatMetricA11y(hoveredCell.val, fmt)}
           </strong>
         </div>
       )}
 
       <Footer source={model.sourceLabel} asOf={model.asOf} unknown={model.unknownCount} />
-    </div>
+    </section>
   );
 }
 
-/* ── 3. TreemapChart: True Squarified Treemap Algorithm (aspect ratio -> 1) (M-05) ──────── */
+/* ── 3. TreemapChart: True Squarified Treemap Algorithm (aspect ratio -> 1) (M-05 / F7.2) ── */
 
 interface SquarifiedTile {
   tile: TreemapModel["tiles"][number];
@@ -739,6 +933,7 @@ const TREEMAP_PALETTE: Record<ChartTone, { bg: string; border: string; fg: strin
 
 export function TreemapChart({ model, exportKey }: { model: TreemapModel; exportKey: string }) {
   const { ref, downloadSvg, downloadPng } = useSvgDownload();
+  const summaryId = useId();
   const [hoveredTile, setHoveredTile] = useState<TreemapModel["tiles"][number] | null>(null);
 
   const W = 920;
@@ -747,8 +942,77 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
 
   const squarified = useMemo(() => computeSquarifiedLayout(model.tiles, W, H), [model.tiles]);
 
+  const knownValues = useMemo(
+    () => model.tiles.map((t) => t.value).filter((v): v is number => v != null && Number.isFinite(v)),
+    [model.tiles],
+  );
+  const knownTotal = knownValues.length > 0 ? knownValues.reduce((s, v) => s + v, 0) : null;
+  const minVal = knownValues.length > 0 ? Math.min(...knownValues) : null;
+  const maxVal = knownValues.length > 0 ? Math.max(...knownValues) : null;
+  const missingTileCount = model.tiles.filter((t) => t.value == null).length + model.unknownCount;
+
+  const handleKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
+    if (model.tiles.length === 0) return;
+    const currentIdx = hoveredTile ? model.tiles.findIndex((t) => t.key === hoveredTile.key) : -1;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      const next = currentIdx < 0 ? 0 : Math.min(model.tiles.length - 1, currentIdx + 1);
+      setHoveredTile(model.tiles[next] ?? null);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      const prev = currentIdx < 0 ? model.tiles.length - 1 : Math.max(0, currentIdx - 1);
+      setHoveredTile(model.tiles[prev] ?? null);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setHoveredTile(model.tiles[0] ?? null);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setHoveredTile(model.tiles[model.tiles.length - 1] ?? null);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setHoveredTile(null);
+    }
+  };
+
   return (
-    <div>
+    <section role="region" aria-label={model.title} aria-describedby={summaryId}>
+      <p id={summaryId} className="sr-only">
+        {model.title}. {model.tiles.length} kalem; bilinen toplam {formatMetricA11y(knownTotal, fmt)}, min{" "}
+        {formatMetricA11y(minVal, fmt)}, maks {formatMetricA11y(maxVal, fmt)}, eksik/bilinmeyen (NULL) kayıt:{" "}
+        {missingTileCount}.
+      </p>
+
+      <table className="sr-only" aria-label={`${model.title} — Eşdeğer dağılım tablosu`}>
+        <caption>
+          {model.title} ({model.asOf} itibarıyla, kaynak: {model.sourceLabel})
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Kalem</th>
+            <th scope="col">Tutar / Değer</th>
+            <th scope="col">Pay (%)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {model.tiles.map((t) => (
+            <tr key={t.key}>
+              <td>{t.label}</td>
+              <td data-null-point={t.value == null ? "true" : undefined}>{formatMetricA11y(t.value, fmt)}</td>
+              <td>%{(t.share * 100).toFixed(1)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row">Özet (Toplam / Min / Maks / Eksik NULL)</th>
+            <td colSpan={2}>
+              Toplam: {formatMetricA11y(knownTotal, fmt)} · Min: {formatMetricA11y(minVal, fmt)} · Maks:{" "}
+              {formatMetricA11y(maxVal, fmt)} · Eksik (NULL): {missingTileCount}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12.5px]" style={{ color: "var(--text-2)" }}>
           {model.description}
@@ -760,9 +1024,12 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
         <svg
           ref={ref}
           viewBox={`0 0 ${W} ${H}`}
-          className="block w-full min-w-[500px]"
+          className="block w-full min-w-[500px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
           role="img"
+          tabIndex={0}
           aria-label={`${model.title} ağaç haritası`}
+          aria-describedby={summaryId}
+          onKeyDown={handleKeyDown}
         >
           {squarified.map(({ tile: t, px, py, pw, ph }) => {
             const pad = 2;
@@ -811,15 +1078,16 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
           className="mt-2 flex flex-wrap items-center justify-between gap-2 border px-3 py-1.5 text-[12px]"
           style={{ background: "var(--surface-2)", borderColor: "var(--line)", borderRadius: "var(--radius-md)" }}
           role="status"
+          aria-live="polite"
         >
           <strong style={{ color: "var(--text-1)" }}>{hoveredTile.label}</strong>
           <span className="tabular-nums" style={{ color: "var(--text-2)" }}>
-            <b>{formatMetric(hoveredTile.value, fmt)}</b> · Toplam pay: <b>%{(hoveredTile.share * 100).toFixed(1)}</b>
+            <b>{formatMetricA11y(hoveredTile.value, fmt)}</b> · Toplam pay: <b>%{(hoveredTile.share * 100).toFixed(1)}</b>
           </span>
         </div>
       )}
 
       <Footer source={model.sourceLabel} asOf={model.asOf} unknown={model.unknownCount} />
-    </div>
+    </section>
   );
 }

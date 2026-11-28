@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { AlertTriangle, ChevronRight, Inbox, Info } from "lucide-react";
 import Link from "@/components/ui/app-link";
 import { ActionSubBar } from "@/components/ui/action-sub-bar";
+import { fmtAmountTRY } from "@/components/ui/panel";
 
 /**
  * Splits a formatted financial string (e.g. "1.250.000 TL", "₺420.000", "14,2 gün", "%18,4")
@@ -166,12 +167,22 @@ export function StatBox({ k, v, tone }: { k: ReactNode; v: ReactNode; tone?: "ne
   );
 }
 
-/* ── ChartShell: Editorial serif title + warm flax-linen header band + accessible summary + empty state ── */
+export interface ChartShellRow {
+  period: string;
+  series?: string;
+  value: number | null;
+  currency?: string | null;
+}
+
+/* ── ChartShell: Editorial serif title + warm flax-linen header band + accessible summary/sr-only table + empty state ── */
 export function ChartShell({
   title,
   hint,
   source,
   summary,
+  rows,
+  a11yTable,
+  ariaLabel,
   empty,
   children,
 }: {
@@ -179,11 +190,29 @@ export function ChartShell({
   hint?: ReactNode;
   source?: ReactNode;
   summary?: string;
+  rows?: ReadonlyArray<ChartShellRow>;
+  a11yTable?: ReactNode;
+  ariaLabel?: string;
   empty?: boolean;
   children: ReactNode;
 }) {
+  const summaryId = useId();
+  const resolvedLabel = ariaLabel ?? (typeof title === "string" ? title : "Finansal grafik");
+
+  const knownValues = (rows ?? [])
+    .map((r) => r.value)
+    .filter((v): v is number => v != null && Number.isFinite(v));
+  const missingCount = (rows ?? []).filter((r) => r.value == null || !Number.isFinite(r.value)).length;
+  const knownTotal = knownValues.length > 0 ? knownValues.reduce((acc, v) => acc + v, 0) : null;
+  const minVal = knownValues.length > 0 ? Math.min(...knownValues) : null;
+  const maxVal = knownValues.length > 0 ? Math.max(...knownValues) : null;
+  const defaultCurrency = rows?.[0]?.currency ?? "TRY";
+
   return (
     <figure
+      role="region"
+      aria-label={resolvedLabel}
+      aria-describedby={!empty && summary ? summaryId : undefined}
       className="card-hover command-surface overflow-hidden border"
       style={{
         borderColor: "var(--line-card)",
@@ -220,7 +249,50 @@ export function ChartShell({
           <EmptyState>Grafik için yeterli veri yok.</EmptyState>
         ) : (
           <>
-            {summary && <span className="sr-only">{summary}</span>}
+            {summary && (
+              <p id={summaryId} className="sr-only">
+                {summary}
+              </p>
+            )}
+            {rows && rows.length > 0 && (
+              <table className="sr-only" aria-label={`${resolvedLabel} — Eşdeğer veri tablosu`}>
+                <caption>{resolvedLabel}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Dönem</th>
+                    <th scope="col">Seri</th>
+                    <th scope="col">Değer</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, idx) => (
+                    <tr key={`${row.period}-${row.series ?? "s"}-${idx}`}>
+                      <td>{row.period}</td>
+                      <td>{row.series ?? "Ana seri"}</td>
+                      <td>
+                        {row.value == null
+                          ? "TUTAR EKSİK (Bilinmiyor)"
+                          : fmtAmountTRY(row.value, { currency: row.currency ?? defaultCurrency })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <th scope="row" colSpan={2}>
+                      Seri Özeti (Bilinen Toplam / Min / Maks / Eksik NULL)
+                    </th>
+                    <td>
+                      Toplam: {fmtAmountTRY(knownTotal, { currency: defaultCurrency, nullLabel: "Bilinmiyor" })} · Min:{" "}
+                      {fmtAmountTRY(minVal, { currency: defaultCurrency, nullLabel: "Bilinmiyor" })} · Maks:{" "}
+                      {fmtAmountTRY(maxVal, { currency: defaultCurrency, nullLabel: "Bilinmiyor" })} · Eksik (NULL):{" "}
+                      {missingCount} nokta
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
+            {a11yTable}
             {children}
           </>
         )}
@@ -248,6 +320,9 @@ export function EmptyState({
 }) {
   return (
     <div
+      role="status"
+      aria-live="polite"
+      data-empty-state=""
       className="flex flex-col items-center gap-2.5 border border-dashed px-4 py-6 text-center"
       style={{
         borderColor: "var(--line-strong)",
@@ -365,10 +440,21 @@ export function ModuleEmptyState({
   );
 }
 
-/* ── TableShell: horizontal-scroll wrapper with a clear affordance on overflow ── */
-export function TableShell({ children }: { children: ReactNode }) {
+/* ── TableShell: keyboard-focusable horizontal-scroll wrapper with visible focus ring ── */
+export function TableShell({
+  children,
+  label = "veri tablosu",
+}: {
+  children: ReactNode;
+  label?: string;
+}) {
   return (
-    <div className="-mx-3.5 overflow-x-auto px-3.5" role="region" aria-label="veri tablosu" tabIndex={0}>
+    <div
+      className="-mx-3.5 overflow-x-auto px-3.5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+    >
       {children}
     </div>
   );

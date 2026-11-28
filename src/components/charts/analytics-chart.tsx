@@ -1,6 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -103,6 +112,7 @@ export function AnalyticsChart({
   height?: number;
 }) {
   const router = useRouter();
+  const summaryTextId = useId();
   const periodOptions = useMemo(
     () => (model.timeDirection === "categorical" ? PERIODS.filter(([value]) => value === "all") : PERIODS),
     [model.timeDirection],
@@ -441,16 +451,50 @@ export function AnalyticsChart({
     setPointerX(offsetPx);
   };
 
-  const handleSvgClick = () => {
-    if (hoverIdx == null) return;
-    const activeKey = keys[hoverIdx];
-    if (!activeKey) return;
-    for (const s of shown) {
-      const pt = s.points.find((p) => p.key === activeKey);
-      if (pt?.href && (pt.value ?? 0) !== 0) {
-        router.push(pt.href);
-        return;
+  const handleSvgClick = useCallback(
+    (targetIdx?: number | null) => {
+      const idx = targetIdx !== undefined ? targetIdx : hoverIdx;
+      if (idx == null) return;
+      const activeKey = keys[idx];
+      if (!activeKey) return;
+      for (const s of shown) {
+        const pt = s.points.find((p) => p.key === activeKey);
+        if (pt?.href && (pt.value ?? 0) !== 0) {
+          router.push(pt.href);
+          return;
+        }
       }
+    },
+    [hoverIdx, keys, router, shown],
+  );
+
+  const handleSvgKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
+    if (keys.length === 0) return;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      const next = hoverIdx == null ? 0 : Math.min(keys.length - 1, hoverIdx + 1);
+      setHoverIdx(next);
+      setPointerX(x(next));
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      const prev = hoverIdx == null ? keys.length - 1 : Math.max(0, hoverIdx - 1);
+      setHoverIdx(prev);
+      setPointerX(x(prev));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setHoverIdx(0);
+      setPointerX(x(0));
+    } else if (event.key === "End") {
+      event.preventDefault();
+      const last = keys.length - 1;
+      setHoverIdx(last);
+      setPointerX(x(last));
+    } else if (event.key === "Escape" && hoverIdx != null) {
+      event.preventDefault();
+      setHoverIdx(null);
+    } else if (event.key === "Enter" && hoverIdx != null) {
+      event.preventDefault();
+      handleSvgClick(hoverIdx);
     }
   };
 
@@ -465,7 +509,7 @@ export function AnalyticsChart({
     return shown
       .map((s) => {
         const pt = s.points.find((p) => p.key === hoveredKey);
-        if (!pt || pt.value == null) return null;
+        if (!pt) return null;
         const isProj = pt.projectionKind === "projected" || s.projectionKind === "projected" || Boolean(s.dashed);
         return {
           id: s.id,
@@ -488,7 +532,8 @@ export function AnalyticsChart({
     <section
       className={`analytics-chart ${focus ? "chart-focus-mode" : ""}`}
       aria-label={model.title}
-      role={focus ? "dialog" : undefined}
+      aria-describedby={summaryTextId}
+      role={focus ? "dialog" : "region"}
       aria-modal={focus || undefined}
     >
       {/* Header + Primary Period & Export Toolbar */}
@@ -763,7 +808,22 @@ export function AnalyticsChart({
         })}
       </div>
 
-      <p className="sr-only">{chartSummary(view)}</p>
+      <p id={summaryTextId} className="sr-only">
+        {chartSummary(view)}
+      </p>
+      <AccessibleChartTable
+        model={{ ...view, series: shown }}
+        currencyCode={model.currencyCode}
+        srOnly
+      />
+      {hoveredLabel && hoveredRows.length > 0 && (
+        <p className="sr-only" aria-live="polite">
+          {hoveredLabel}:{" "}
+          {hoveredRows
+            .map((row) => `${row.label} ${formatChartValue(row.value, row.format, model.currencyCode)}`)
+            .join(", ")}
+        </p>
+      )}
 
       {/* Main Responsive SVG Canvas */}
       {shown.length === 0 || keys.length === 0 ? (
@@ -778,12 +838,15 @@ export function AnalyticsChart({
           <svg
             ref={svgRef}
             viewBox={`0 0 ${W} ${H}`}
-            className="block w-full cursor-crosshair"
+            className="block w-full cursor-crosshair outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
             role="img"
+            tabIndex={0}
             aria-label={chartSummary(view)}
+            aria-describedby={summaryTextId}
             onPointerMove={handleSvgPointerMove}
             onPointerLeave={() => setHoverIdx(null)}
-            onClick={handleSvgClick}
+            onKeyDown={handleSvgKeyDown}
+            onClick={() => handleSvgClick()}
           >
             <defs>
               <pattern id="unknown-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -1281,46 +1344,116 @@ function GroupedBars({
   );
 }
 
+function computeSeriesAccessibilityStats(
+  series: ChartSeries,
+  keys: string[],
+  summaryMode?: ChartModel["summaryMode"],
+  currencyCode?: ChartModel["currencyCode"],
+) {
+  const knownValues: number[] = [];
+  let missingCount = 0;
+  for (const key of keys) {
+    const pt = series.points.find((item) => item.key === key);
+    if (!pt || pt.value == null || !Number.isFinite(pt.value)) {
+      missingCount += 1;
+      const metaMissing = Number(pt?.meta?.unknownAmountCount ?? 0);
+      if (metaMissing > 1) {
+        missingCount += metaMissing - 1;
+      }
+    } else {
+      knownValues.push(pt.value);
+    }
+  }
+  const aggregateValue =
+    knownValues.length === 0
+      ? null
+      : summaryMode === "endpoint"
+        ? knownValues[knownValues.length - 1]
+        : knownValues.reduce((acc, v) => acc + v, 0);
+  const minVal = knownValues.length > 0 ? Math.min(...knownValues) : null;
+  const maxVal = knownValues.length > 0 ? Math.max(...knownValues) : null;
+
+  return {
+    aggregateLabel: summaryMode === "endpoint" ? "Dönem Sonu" : "Bilinen Toplam",
+    aggregateFormatted: formatChartValue(aggregateValue, series.format, currencyCode),
+    minFormatted: formatChartValue(minVal, series.format, currencyCode),
+    maxFormatted: formatChartValue(maxVal, series.format, currencyCode),
+    missingCount,
+  };
+}
+
 function AccessibleChartTable({
   model,
   currencyCode,
+  srOnly = false,
 }: {
   model: ChartModel;
   currencyCode?: ChartModel["currencyCode"];
+  srOnly?: boolean;
 }) {
   const keys = [...new Set(model.series.flatMap((series) => series.points.map((point) => point.key)))].sort();
-  return (
-    <div className="mt-2 overflow-x-auto">
-      <table className="w-full text-xs">
-        <thead>
-          <tr>
-            <th>Dönem</th>
-            {model.series.map((series) => (
-              <th key={series.id} className="text-right">
-                {series.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {keys.map((key) => (
-            <tr key={key} className="border-t border-line-faint">
-              <td className="py-1.5">
-                {model.series.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key}
-              </td>
-              {model.series.map((series) => {
-                const point = series.points.find((item) => item.key === key);
-                return (
-                  <td key={series.id} className="text-right tabular-nums">
-                    {formatChartValue(point?.value ?? null, series.format, currencyCode)}
-                    {Number(point?.meta?.unknownAmountCount ?? 0) > 0 ? " · tutar eksik" : ""}
-                  </td>
-                );
-              })}
-            </tr>
+  const tableEl = (
+    <table
+      className={srOnly ? "sr-only" : "w-full text-xs"}
+      aria-label={`${model.title} — Eşdeğer veri ve seri özeti tablosu`}
+    >
+      <caption className="sr-only">
+        {model.title} ({model.asOf} itibarıyla, kaynak: {model.sourceLabel})
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Dönem</th>
+          {model.series.map((series) => (
+            <th key={series.id} scope="col" className="text-right">
+              {series.label}
+            </th>
           ))}
-        </tbody>
-      </table>
-    </div>
+        </tr>
+      </thead>
+      <tbody>
+        {keys.map((key) => (
+          <tr key={key} className="border-t border-line-faint">
+            <td className="py-1.5">
+              {model.series.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key}
+            </td>
+            {model.series.map((series) => {
+              const point = series.points.find((item) => item.key === key);
+              const val = point?.value ?? null;
+              const unknownExtra = Number(point?.meta?.unknownAmountCount ?? 0);
+              return (
+                <td key={series.id} className="text-right tabular-nums" data-null-point={val == null ? "true" : undefined}>
+                  {formatChartValue(val, series.format, currencyCode)}
+                  {unknownExtra > 0 ? " · tutar eksik" : ""}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+      {model.series.length > 0 && (
+        <tfoot>
+          <tr className="border-t border-line font-semibold">
+            <th scope="row" className="py-1.5 text-left">
+              Seri Özeti (Toplam / Min / Maks / Eksik NULL)
+            </th>
+            {model.series.map((series) => {
+              const stats = computeSeriesAccessibilityStats(series, keys, model.summaryMode, currencyCode);
+              return (
+                <td key={`summary-${series.id}`} className="py-1.5 text-right tabular-nums">
+                  {stats.aggregateLabel}: {stats.aggregateFormatted} · Min: {stats.minFormatted} · Maks:{" "}
+                  {stats.maxFormatted} · Eksik (NULL): {stats.missingCount}
+                </td>
+              );
+            })}
+          </tr>
+        </tfoot>
+      )}
+    </table>
   );
+
+  if (srOnly) {
+    return tableEl;
+  }
+
+  return <div className="mt-2 overflow-x-auto">{tableEl}</div>;
 }

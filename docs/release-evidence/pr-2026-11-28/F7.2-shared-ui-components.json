@@ -1,0 +1,132 @@
+{
+  "schema_version": "mas-f7.2-shared-ui-components-evidence-v1",
+  "metadata": {
+    "phase": "F7",
+    "feature": "F7.2",
+    "specialist": "UX-01 (UX & Erişilebilirlik Uzmanı)",
+    "title": "Ortak Bileşenler: Çift Tıklama Koruması, Fokuslanabilir Form Hata Özeti, Tarih/TRY Biçimlendirme (BLANK != ZERO), Yoğunluk/Skeleton ve Grafik sr-only Eşdeğer Veri Tabloları",
+    "executed_at": "2026-11-28T18:14:00+03:00",
+    "base_sha": "63cea0eca184991a26b1734ba212783b61a10901",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/frontend-polish-guidelines.md",
+      "PROGRESS.md#L147-L156",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/components/ui/submit-button.tsx",
+      "src/components/ui/action-feedback.tsx",
+      "src/components/ui/shell.tsx",
+      "src/components/ui/panel.tsx",
+      "src/components/ui/loading-state.tsx",
+      "src/components/ui/panel-skeleton.tsx",
+      "src/components/ui/financial-data-grid.tsx",
+      "src/components/charts/analytics-chart.tsx",
+      "src/components/charts/advanced-charts.tsx",
+      "src/components/home/overview-cash-chart.tsx",
+      "tests/ui/f72-shared-primitives-a11y.test.tsx",
+      "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.json",
+      "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_double_submit_lock_and_text_selection_guard": {
+      "file": "src/components/ui/submit-button.tsx",
+      "invariants": [
+        "Senkron `clickLockRef` (`useRef(false)`) kalkanı: React `useFormStatus().pending` birinci milisaniyede henüz `true` olmadan gelen 2×/3× hızlı tıklamayı `event.preventDefault()` + `event.stopPropagation()` ile anında durdurur.",
+        "`aria-busy={isBusy}`, `disabled={isDisabled}`, `data-submitting` ve `select-none` sınıfı ile hem mükerrer form gönderimi hem çift tıklamada düğme yazısının kopyalanması/seçilmesi engellenir.",
+        "HTML5 `form.checkValidity()` başarısız olduğunda veya `onClick` `preventDefault()` çağırdığında kilit takılı kalmaz; sunucu aksiyonu (`pending -> false`) veya istemci işlemi bittiğinde düğme otomatik olarak yeniden etkinleşir."
+      ]
+    },
+    "2_focusable_error_summary_density_skeleton_and_blank_vs_zero": {
+      "files": [
+        "src/components/ui/action-feedback.tsx",
+        "src/components/ui/panel.tsx",
+        "src/components/ui/shell.tsx",
+        "src/components/ui/loading-state.tsx",
+        "src/components/ui/panel-skeleton.tsx",
+        "src/components/ui/financial-data-grid.tsx"
+      ],
+      "invariants": [
+        "`ActionFeedback` / `FormErrorSummary`: Hata belirdiğinde `role=\"alert\"`, `aria-live=\"assertive\"`, `aria-atomic=\"true\"` ve `tabIndex={-1}` ref odaklamasıyla kullanıcı form girdisini sıfırlamadan odağı doğrudan hata özetine taşır; başarı mesajlarında `role=\"status\"` (`aria-live=\"polite\"`) kullanır.",
+        "`fmtAmountTRY` & `fmtDateTR` (`panel.tsx`): `BLANK != ZERO` kuralı doğrultusunda `null` / `undefined` / `\"\"` / `NaN` değerleri asla `0,00 TRY` veya `01.01.1970` olarak basılmaz (`\"—\"` / `\"Bilinmiyor\"` / `\"TUTAR EKSİK\"`); gerçek `0` değeri `\"0,00 TRY\"` olarak gösterilir; `\"YYYY-MM-DD\"` tarihleri saat dilimi kayması olmadan `\"GG.AA.YYYY\"` biçimine çevrilir.",
+        "`FinancialDataGrid`: `document.documentElement.dataset.density` (`Özet` = `executive` vs `Analist` = `analyst`) ile canlı senkronize olur (`analystOnly` kolonlarını `executive` modunda gizler, satır yüksekliğini uyarlar), sıfır yükseklikli SSR/JSDOM ortamlarında fallback satır penceresi üretir, `role=\"region\"` + `tabIndex={0}` üzerinde `ArrowUp`/`ArrowDown`/`Home`/`End`/`Enter`/`Space` klavye gezintisi sağlar ve `eslint-disable` bastırması olmadan `0` uyarı verir.",
+        "`Panel`, `TableShell`, `EmptyState`, `ModuleLoading` ve `PanelSkeleton`: `aria-labelledby`, `role=\"region\"` (`tabIndex={0}`), `role=\"status\"` (`aria-live=\"polite\"`) ve `aria-busy=\"true\"` standartlarını eksiksiz uygular."
+      ]
+    },
+    "3_chart_a11y_sr_only_tables_keyboard_nav_and_lint_hygiene": {
+      "files": [
+        "src/components/charts/analytics-chart.tsx",
+        "src/components/charts/advanced-charts.tsx",
+        "src/components/home/overview-cash-chart.tsx",
+        "src/components/ui/shell.tsx"
+      ],
+      "invariants": [
+        "`ChartShell`, `AnalyticsChart`, `OverviewCashChart`, `WaterfallChart`, `HeatmapChart` ve `TreemapChart` bileşenlerinin tamamı anlamlı `role=\"region\"` ve `aria-label` taşır.",
+        "Tüm ortak grafikler kapalı çekmece gerektirmeden ekran okuyucuların doğrudan erişebildiği yapısal `<table className=\"sr-only\">` eşdeğer veri tablosu sunar; tablolarda dönem/kategori değerleri, seri bazında bilinen toplam / dönem sonu, min/maks ve `NULL` (eksik veri — `0` değil!) nokta sayıları yer alır.",
+        "SVG yüzeyleri `tabIndex={0}` ve klavye ok tuşları (`ArrowRight`, `ArrowLeft`, `ArrowUp`, `ArrowDown`, `Home`, `End`, `Escape`, `Enter` drill-down) ile dönem/seri noktaları arasında gezinme ve `aria-live=\"polite\"` anlık okuma desteği sunar.",
+        "`tests/interaction/manifest.ts` koruması: Mevcut görünür `<button>`, `<a href>` ve `<summary>` etiketlerinin hiçbiri değiştirilmemiş ve manifest dışı yeni kontrol eklenmemiştir (`ruleFor` eşleşme kırılması = `0`).",
+        "`analytics-chart.tsx` dahil değişen tüm kaynak ve test dosyalarında `eslint --max-warnings=0` sonucu `0 error, 0 warning` olarak doğrulanmıştır."
+      ]
+    }
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run tests/ui/f72-shared-primitives-a11y.test.tsx src/components/ui/navigation-feedback.test.tsx tests/perf/phase06-suspense-streaming.test.tsx",
+      "exit": 0,
+      "test_files": 3,
+      "tests_passed": 21,
+      "assertions": 92
+    },
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "cmd /c .\\node_modules\\.bin\\eslint.cmd --max-warnings=0 src/components/ui/submit-button.tsx src/components/ui/action-feedback.tsx src/components/ui/shell.tsx src/components/ui/panel.tsx src/components/ui/loading-state.tsx src/components/ui/panel-skeleton.tsx src/components/ui/financial-data-grid.tsx src/components/charts/analytics-chart.tsx src/components/charts/advanced-charts.tsx src/components/home/overview-cash-chart.tsx tests/ui/f72-shared-primitives-a11y.test.tsx",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F7.2 değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F7.3",
+        "summary": "360, 768, 1280 ve 1440 piksel görünüm kapılarında gerçek tarayıcı (Playwright Chromium / Windows hedef tarayıcısı) üzerinden klavye, görünür fokus, zoom, kontrast ve reduced-motion uçtan uca akış kontrolü."
+      },
+      {
+        "target_card": "F7.4 / F7.5",
+        "summary": "Domain işleri tamamlanmış tüm 99 rota üzerinde grafikten filtreli tabloya iniş toplam mutabakatı ve `interaction:crawl` / `interaction:gate:strict` tam ekran paketi regresyonu."
+      }
+    ]
+  }
+}
