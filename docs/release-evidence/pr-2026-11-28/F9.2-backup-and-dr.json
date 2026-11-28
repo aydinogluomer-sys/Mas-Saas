@@ -1,0 +1,320 @@
+{
+  "schemaVersion": "mas-f9.2-backup-and-dr-evidence-v1",
+  "metadata": {
+    "feature": "F9.2",
+    "title": "MAS Nakit Radar — Günlük DB + Doküman Kasası (CAS) Yedeği, Checksum & Retention Kalkanı, RTO/RPO İzole Geri Yükleme Tatbikatı ve Bağımsız Fiziksel Hedef (Off-Device) Doğrulaması",
+    "generated_at": "2026-11-28T16:48:00+03:00",
+    "base_sha": "66c883dc884c438ecbde8fc331bd0471087c0f33",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md",
+      "docs/operations/financial-source-recovery-runbook.md",
+      "docs/backup-restore-policy.md",
+      "docs/release-evidence/pr-2026-11-28/F0.2-schema-and-test-baseline.md",
+      "docs/release-evidence/pr-2026-11-28/F9.1-install-and-restart.md"
+    ],
+    "data_class": [
+      "REAL_READ_ONLY",
+      "DISPOSABLE_REDACTED_CLONE",
+      "DISPOSABLE_SYNTHETIC"
+    ],
+    "status": "BLOCKED",
+    "local_software_and_dr_drill_status": "PASS",
+    "physical_offdevice_hardware_status": "PENDING_PHYSICAL_DRIVE_OR_NAS_MOUNT",
+    "status_reason": "Günlük DB + Doküman Kasası (CAS 36/36 dosya) yedeği, .sha256/.stage07.json/-documents.manifest.json fail-closed sağlama denetimi, grandfather-father-son retention + sole_verified_backup_protected + IMMUTABLE koruması ve izole mas_radar_f92_dr_verify_test veritabanı + izole CAS doküman kasası tam geri yükleme tatbikatı (125/0125 şema paritesi, 132/132 RLS tablo, 91/91 security_invoker görünüm, 12/12 tablo satır sayısı ve 11/11 parasal toplam birebir eşleşmesi, RTO=20.623 ms, isolatedDbDropped=true) eksiksiz PASS olarak doğrulandı. Ancak hedef Windows makinesinde MAS_OFFDEVICE_BACKUP_DIR=D:\\MAS-Backups\\mas_radar_dev tanımlı olmasına karşın fiziksel harici sürücü (D:\\ USB SSD veya bağımsız NAS/SMB paylaşımı) şu an takılı olmadığı için (yalnız dahili Disk 0 RAID C: birimi bağlı, classifyOffDeviceTarget=LOCAL_STANDIN, offDeviceSatisfied=false, strict off-device doğrulaması exit 1 BLOCKED) Master Plan §2/§4 ve RG-03 / F-11 dürüstlük kuralı gereği sahte .offdevice.json üretilmemiş ve F9.2 kart durumu BLOCKED olarak işaretlenmiştir."
+  },
+  "safety_and_disk_guarantees": {
+    "live_db_target": "mas_radar_dev",
+    "live_db_read_only_enforced": true,
+    "live_db_read_only_negative_sqlstate": "25006",
+    "live_db_mutations": 0,
+    "audit_logs_count_before": 983,
+    "audit_logs_count_after": 983,
+    "audit_logs_latest_utc": "2026-11-27 21:00:14.070623+00",
+    "existing_verified_backups_deleted_manually": 0,
+    "fake_c_drive_offdevice_receipts_created": 0,
+    "isolated_restore_db_name": "mas_radar_f92_dr_verify_test",
+    "isolated_restore_db_dropped_with_force": true,
+    "isolated_restore_db_remaining_in_pg_database": 0,
+    "isolated_document_vault_temp_cleaned": true,
+    "host_c_drive_free_bytes_after": 3961221120,
+    "pnpm_install_executed": false,
+    "secrets_or_connection_strings_logged": 0,
+    "workstation_user_paths_logged": 0
+  },
+  "code_defects_found_and_remediated": [
+    {
+      "id": "BUG-F92-01",
+      "severity": "high",
+      "file": "scripts/ops/backup-daily.ts",
+      "defect": "resolveDailyBackupConfig varsayılan doküman kasası yolunu path.join(cwd, '.data', 'documents') olarak çözüyor ve MAS_DOCUMENT_ROOT değişkenini yok sayıyordu; oysa uygulama çalışma zamanı (src/lib/documents/storage.ts:28-33) MAS_DOCUMENT_STORAGE_DIR ?? MAS_DOCUMENT_ROOT ?? path.join(process.cwd(), 'data', 'documents') yolunu kullanıyor. Canlı makinede <REPO_ROOT>/data/documents içinde 36 adet gerçek CAS dosyası bulunmasına rağmen .data/documents var olmadığı için önceki tüm günlük yedeklerde (daily-2026-11-28T04-29-30-193Z.dump dahil) documents_archive_path=null ve documents_file_count=0 kalmıştı.",
+      "fix": "resolveDailyBackupConfig kanonik öncelik zincirini MAS_DOCUMENT_STORAGE_DIR -> MAS_DOCUMENT_ROOT -> data/documents (yalnız eski kurulumda mevcutsa .data/documents yedek kolu) olarak storage.ts ile birebir eşitledi; ayrıca arşiv sonrası diskten SHA-256 geri okuma doğrulaması ve LOCAL_STANDIN hedeflere sahte .offdevice.json yazmama kilidi eklendi.",
+      "measured_proof": "Düzeltme sonrası canlı koşuda daily-2026-11-28T08-28-08-563Z-documents.tar.gz (36 CAS dosyası, 2.593 bayt, sha256=f423d06def38fcfe0d56c2147b306a86ea36cc21d55035c025712b42dc9eb2ee) ve manifest dosyası üretildi."
+    },
+    {
+      "id": "BUG-F92-02",
+      "severity": "high",
+      "file": "scripts/ops/verify-offdevice-backup.ts",
+      "defect": "verifyOffDeviceBackup .dump dosyasının o anki SHA-256 özetini hesaplıyor ancak yanında bulunan .sha256 yan dosyası, .stage07.json makbuzu ve -documents.manifest.json / -documents.tar.gz eşlikçi arşivinin SHA-256/boyut bütünlüğünü karşılaştırmıyordu; TOC başlığı bozulmamış bir veri sayfası bit-rot durumunda local_fallback kipi sahte PASS dönebiliyordu.",
+      "fix": ".sha256 yan dosyası, .stage07.json (sha256, file_size, documents_archive_sha256) ve -documents.manifest.json <-> -documents.tar.gz eşlikçi çifti için tam fail-closed sağlama ve boyut doğrulaması eklendi."
+    },
+    {
+      "id": "BUG-F92-03",
+      "severity": "high",
+      "file": "scripts/ops/offdevice-copy.ts",
+      "defect": "offdevice-copy.ts CLI (--dry-run dışı) çalıştırıldığında kaynak .dump/.tar.gz yan dosya sağlamalarını kopyalama öncesinde denetlemiyor ve hedef LOCAL_STANDIN (offDeviceSatisfied=false) olduğunda dahi aynı diske kopya alıp .offdevice.json yazabiliyordu.",
+      "fix": "assertSourceBackupChecksumsIntact() kopyalama öncesi fail-closed kapısı eklendi ve CLI modunda offDeviceSatisfied=false hedeflere kopyalama ile .offdevice.json üretimi exit 1 GÜVENLİK DURDURMASI ile engellendi."
+    },
+    {
+      "id": "BUG-F92-04",
+      "severity": "medium",
+      "file": "scripts/ops/verify-restore-drill-fast.ts",
+      "defect": "Hızlı izole DR tatbikatı doküman kasasını (.tar.gz + manifest) arşivleyip izole geçici klasöre geri yüklemiyor, CAS dosyalarını readStored/verifyStored ve public.attachments ile doğrulamıyor, 91/91 security_invoker görünüm paritesini ve açık RTO/RPO metriklerini kaydetmiyor, ayrıca --disposable-db parametresi sunmuyordu (F0.2 DOC-11 bulgusu dahil).",
+      "fix": "Saf Node.js tar.gz çıkarıcı ve CAS SHA-256 doğrulayıcısı (restoreAndVerifyDocumentVaultArchive), 125/0125 + 132/132 RLS + 91/91 security_invoker + mas_radar_app (NOSUPERUSER+NOBYPASSRLS+NOINHERIT) paritesi, tek bağlantılı atomik snapshot okuması, açık RTO/RPO metrikleri, --disposable-db desteği ve DROP DATABASE IF EXISTS ... WITH (FORCE) + pg_database=0 doğrulaması eklendi."
+    }
+  ],
+  "live_measurements": {
+    "disk_and_offdevice_topology": {
+      "logical_disks": [
+        {
+          "deviceId": "C:",
+          "driveType": 3,
+          "sizeBytes": 254950084608,
+          "freeBytesAfter": 3961221120
+        }
+      ],
+      "physical_disks": [
+        {
+          "diskNumber": 0,
+          "busType": "RAID",
+          "isBoot": true,
+          "isSystem": true,
+          "operationalStatus": "Online",
+          "sizeBytes": 256060514304
+        }
+      ],
+      "configured_offdevice_env_source": "Windows User Environment (MAS_OFFDEVICE_BACKUP_DIR=D:\\MAS-Backups\\mas_radar_dev; absent from .env.local)",
+      "d_drive_mounted": false,
+      "offdevice_dry_run": {
+        "command": "node --env-file=<REPO_ROOT>/.env.local --import tsx scripts/ops/offdevice-copy.ts --dry-run",
+        "exitCode": 0,
+        "targetDir": "D:\\MAS-Backups\\mas_radar_dev",
+        "targetKind": "LOCAL_STANDIN",
+        "offDeviceSatisfied": false,
+        "toolingStatus": "READY",
+        "physicalTargetStatus": "BLOCKED"
+      }
+    },
+    "daily_backup_and_vault_verification": {
+      "pre_fix_daily_backup": {
+        "dumpFile": "daily-2026-11-28T04-29-30-193Z.dump",
+        "timestamp": "2026-11-28T04:29:32.952Z",
+        "sizeBytes": 2106631,
+        "sha256": "fc8f1d686484d6524ad3528f93fbc8e91e2b4c6ef9d8492074d411910fa175ee",
+        "schemaLedger": "125/0125",
+        "documentsFileCount": 0,
+        "note": "BUG-F92-01 öncesi .data/documents yol kayması nedeniyle doküman kasası atlanmıştı."
+      },
+      "post_fix_daily_backup": {
+        "command": "node --env-file=<REPO_ROOT>/.env.local --import tsx scripts/ops/backup-daily.ts",
+        "exitCode": 3,
+        "exitCodeMeaning": "Yerel DB + CAS doküman kasası yedeği ve sağlamaları TAMAM; harici fiziksel hedef bağlı olmadığı için dürüst TEK KOPYA uyarısı (exit 3).",
+        "dumpFile": "daily-2026-11-28T08-28-08-563Z.dump",
+        "timestamp": "2026-11-28T08:28:08.563Z",
+        "sizeBytes": 2106637,
+        "sha256": "6d8a36443c12a253466efa3c13f3b25672b420cb733e88ee8bd1fe7b269adca4",
+        "tocEntryCount": 2368,
+        "schemaLedger": "125/0125",
+        "documentsArchiveFile": "daily-2026-11-28T08-28-08-563Z-documents.tar.gz",
+        "documentsArchiveBytes": 2593,
+        "documentsArchiveSha256": "f423d06def38fcfe0d56c2147b306a86ea36cc21d55035c025712b42dc9eb2ee",
+        "documentsFileCount": 36,
+        "stage07ReceiptSha256Prefix": "8c1cdf254c16fd34"
+      },
+      "verify_local_fallback_mode": {
+        "command": "node --env-file=<REPO_ROOT>/.env.local --import tsx scripts/ops/verify-offdevice-backup.ts --json",
+        "exitCode": 0,
+        "ok": true,
+        "mode": "local_fallback",
+        "offDeviceConfigured": true,
+        "offDeviceReachable": false,
+        "offDeviceSatisfied": false,
+        "offDeviceGateStatus": "BLOCKED",
+        "freshEnough": true,
+        "ageHours": 0,
+        "maxAgeHours": 48,
+        "restoreListable": true,
+        "tocEntryCount": 2368,
+        "criticalTablesPresent": {
+          "paymentInstances": true,
+          "payments": true,
+          "auditLogs": true,
+          "schemaMigrations": true
+        }
+      },
+      "verify_strict_offdevice_negative_proof": {
+        "command": "node --env-file=<REPO_ROOT>/.env.local --import tsx scripts/ops/verify-offdevice-backup.ts --strict-offdevice --json",
+        "exitCode": 1,
+        "ok": false,
+        "mode": "offdevice",
+        "offDeviceConfigured": true,
+        "offDeviceReachable": false,
+        "offDeviceSatisfied": false,
+        "offDeviceGateStatus": "BLOCKED",
+        "errors": [
+          "Harici yedek dizini erişilebilir değil: D:\\MAS-Backups\\mas_radar_dev"
+        ]
+      },
+      "retention_prune_dry_run": {
+        "command": "node --env-file=<REPO_ROOT>/.env.local --import tsx scripts/ops/backup-prune.ts --dir <REPO_ROOT>/backups",
+        "exitCode": 0,
+        "policy": {
+          "daily": 7,
+          "weekly": 4,
+          "monthly": 3,
+          "minAgeHours": 24
+        },
+        "totalDumpsInspected": 127,
+        "immutableProtectedCount": 26,
+        "keptCount": 38,
+        "prunableCountDryRun": 89,
+        "prunableBytesDryRun": "93.5 MB",
+        "filesDeleted": 0
+      }
+    },
+    "isolated_full_restore_drill": {
+      "command": "node --env-file=<REPO_ROOT>/.env.local --import tsx scripts/ops/verify-restore-drill-fast.ts --disposable-db mas_radar_f92_dr_verify_test --backup-dir <REPO_ROOT>/backups --document-dir <REPO_ROOT>/data/documents",
+      "exitCode": 0,
+      "passed": true,
+      "verifiedAt": "2026-11-28T13:46:40.542Z",
+      "backupCreatedAt": "2026-11-28T13:46:09.807Z",
+      "sourceDb": "mas_radar_dev",
+      "isolatedDb": "mas_radar_f92_dr_verify_test",
+      "isolatedDbDropped": true,
+      "dumpFile": "dr-verify-2026-11-28T13-41-35-807Z.dump",
+      "dumpBytes": 2106738,
+      "dumpSha256": "e3b7d9296249c3865cc1deba4ec8ef5d7a3bb5a27bc940e5d241599c5a1180af",
+      "tocEntryCount": 2364,
+      "schemaLedger": "125/0125",
+      "checksumDigest": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+      "tablesVerified": 132,
+      "rlsTablesVerified": 132,
+      "viewsVerified": 91,
+      "securityInvokerViewsVerified": 91,
+      "countsMatched": true,
+      "aggregatesMatched": true,
+      "runtimeRoleParityVerified": true,
+      "rtoMetrics": {
+        "dumpDurationMs": 64773,
+        "dbRestoreDurationMs": 20353,
+        "documentRestoreDurationMs": 270,
+        "restoreDurationMs": 20623,
+        "endToEndDrillDurationMs": 304752
+      },
+      "rpoMetrics": {
+        "backupCreatedAt": "2026-11-28T13:46:09.807Z",
+        "rpoAgeSecondsAtDrillCompletion": 30.735,
+        "latestValidWorkbookImportAt": "2026-07-17 13:14:28.804296+00",
+        "latestAuditLogAt": "2026-11-27 21:00:14.070623+00",
+        "latestDocumentCreatedAt": null,
+        "latestAttachmentUploadedAt": null
+      },
+      "documentVaultRestore": {
+        "archived": true,
+        "archiveFile": "dr-verify-2026-11-28T13-41-35-807Z-documents.tar.gz",
+        "archiveBytes": 2593,
+        "archiveSha256": "f423d06def38fcfe0d56c2147b306a86ea36cc21d55035c025712b42dc9eb2ee",
+        "manifestFile": "dr-verify-2026-11-28T13-41-35-807Z-documents.manifest.json",
+        "manifestSha256": "c763c02d2d822d41d91d8baa2a10bb01563f4dbe71302e02ab9f6b6d4d89a616",
+        "filesArchived": 36,
+        "filesRestored": 36,
+        "totalRestoredBytes": 2237,
+        "allManifestHashesMatched": true,
+        "casReadBackVerifiedCount": 36,
+        "dbAttachmentRowsChecked": 0,
+        "dbAttachmentsPresentInVault": 0,
+        "dbAttachmentsShaMatched": true,
+        "restoreDurationMs": 270,
+        "isolatedVaultCleaned": true
+      },
+      "counts": {
+        "payments": 19,
+        "payment_instances": 536,
+        "invoices": 0,
+        "checks": 7,
+        "loans": 1,
+        "loan_installments": 48,
+        "cashflow_months": 35,
+        "cash_accounts": 6,
+        "bank_transactions": 0,
+        "audit_logs": 983,
+        "documents": 0,
+        "attachments": 0
+      },
+      "aggregates": {
+        "payments.default_amount": "540000.00",
+        "payment_instances.amount": "16080000.00",
+        "payment_instances.paid_amount": "167000.00",
+        "invoices.gross_amount": "0",
+        "checks.amount": "590000.00",
+        "loans.principal": "1500000.00",
+        "loan_installments.amount": "3443717.76",
+        "cashflow_months.closing_balance": "-53839702.88",
+        "cash_accounts.opening_balance": "0",
+        "bank_transactions.amount": "0",
+        "attachments.byte_size": "0"
+      }
+    }
+  },
+  "authorized_operator_unblock_commands": [
+    "1. Bağımsız fiziksel USB SSD (BusType=USB, DiskNumber != 0, IsBoot=false, IsSystem=false) veya bağımsız kurumsal NAS/SMB paylaşımı bağlayın.",
+    "2. S4U zamanlanmış görevlerin de hedefi görmesi için .env.local içine MAS_OFFDEVICE_BACKUP_DIR=D:\\MAS-Backups\\mas_radar_dev (veya \\\\<nas>\\<paylasim>\\mas_radar_dev) satırını ekleyin.",
+    "3. pnpm exec tsx scripts/ops/offdevice-copy.ts --dry-run komutuyla 'OFF_DEVICE PHYSICAL TARGET = OK' çıktısını doğrulayın.",
+    "4. pnpm ops:backup:daily komutunu çalıştırarak exit 0 + <dump>.offdevice.json + latest-verified-offdevice.json üretimini tamamlayın.",
+    "5. pnpm backup:offdevice:verify -- --strict-offdevice --json komutuyla ok=true, offDeviceSatisfied=true, offDeviceGateStatus=PASS sonucunu doğrulayın."
+  ],
+  "verification_gates": [
+    {
+      "command": "vitest run tests/ops/f92-backup-and-dr.test.ts",
+      "exit": 0,
+      "assertions": 5,
+      "result": "PASS (5/5 F9.2 unit & fault-injection suites; plus 40/40 regression tests in backup-telemetry-and-guards & agent03-backup-dr)"
+    },
+    {
+      "command": "tsc --noEmit",
+      "exit": 0,
+      "assertions": 1,
+      "result": "PASS"
+    },
+    {
+      "command": "eslint scripts/ops/backup-daily.ts scripts/ops/offdevice-copy.ts scripts/ops/verify-offdevice-backup.ts scripts/ops/verify-restore-drill-fast.ts tests/ops/f92-backup-and-dr.test.ts",
+      "exit": 0,
+      "assertions": 5,
+      "result": "PASS (0 errors, 0 warnings)"
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9,
+      "result": "PASS (9/9)"
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13,
+      "result": "PASS (13/13)"
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8,
+      "result": "PASS (8/8)"
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "assertions": 13,
+      "result": "PASS (0 leaks)"
+    }
+  ]
+}

@@ -24,12 +24,13 @@ import { pathToFileURL } from "node:url";
 import { createListVerifier, withPgRuntimeConfig } from "../db/backup-adapter";
 import { readEnvLocal } from "../db/app-url";
 import {
-  DEFAULT_RETENTION, classifyOffDeviceTarget, copyToTargetVerified, detectBackupPathOverlap, executePrune, formatBytes,
+  DEFAULT_RETENTION, classifyOffDeviceTarget, copyToTargetVerified, detectBackupPathOverlap, documentCompanionPaths, executePrune, formatBytes,
   listDumps, newestDump, normalizeBackupPath, planPrune, pruneUnverifiedQuarantinedDumps, sha256OfFile,
   writeBufferAtomic,
   type CopyVerifyResult,
   type OffDeviceCopyRecord,
   type OffDeviceTargetKind,
+  type Stage07Receipt,
   OFFDEVICE_RECORD_KIND,
 } from "./backup-lib";
 
@@ -84,6 +85,106 @@ export function assertDistinctOffDeviceTarget(targetDir: string, sourceDir: stri
     throw new Error(
       `GÜVENLİK DURDURMASI: Off-device hedef dizini kaynak dizinle çakışıyor (${overlap}: '${targetDir}' <-> '${sourceDir}'). ` +
         "Hiçbir dosyaya dokunulmadan durduruldu.",
+    );
+  }
+}
+
+/**
+ * Kaynak `.dump` ve eşlikçi doküman kasası arşivinin kendi `.sha256` / `.stage07.json` /
+ * `-documents.manifest.json` sağlamalarıyla birebir tutarlı olduğunu kopyalama ÖNCESİNDE doğrular.
+ * Disk üzerinde sonradan bozulmuş (bit-rot) bir kaynak arşivin sağlam harici yedeğin üzerine
+ * kopyalanmasını fail-closed engeller (`F9.2`).
+ */
+export function assertSourceBackupChecksumsIntact(dumpPath: string): void {
+  if (!existsSync(dumpPath)) {
+    throw new Error(`Kaynak yedek dosyası bulunamadı: ${dumpPath}`);
+  }
+  const dumpBytes = statSync(dumpPath).size;
+  if (dumpBytes <= 0) {
+    throw new Error(`Kaynak yedek dosyası boş (0 bayt): ${dumpPath}`);
+  }
+  const actualDumpSha = sha256OfFile(dumpPath);
+
+  const shaSidecarPath = `${dumpPath}.sha256`;
+  if (existsSync(shaSidecarPath)) {
+    const rawSidecar = readFileSync(shaSidecarPath, "utf8").trim();
+    const recordedSha = rawSidecar.split(/\s+/)[0]?.toLowerCase() ?? "";
+    if (!/^[0-9a-f]{64}$/.test(recordedSha) || recordedSha !== actualDumpSha) {
+      throw new Error(
+        `GÜVENLİK DURDURMASI: Kaynak .dump SHA-256 özeti .sha256 yan dosyasıyla eşleşmiyor ` +
+          `(yan dosya=${recordedSha.slice(0, 12) || "geçersiz"}…, diskte=${actualDumpSha.slice(0, 12)}…).`,
+      );
+    }
+  }
+
+  const stage07Path = `${dumpPath}.stage07.json`;
+  let stage07DocSha: string | null = null;
+  if (existsSync(stage07Path)) {
+    let parsedStage07: Partial<Stage07Receipt>;
+    try {
+      parsedStage07 = JSON.parse(readFileSync(stage07Path, "utf8")) as Partial<Stage07Receipt>;
+    } catch (err) {
+      throw new Error(
+        `GÜVENLİK DURDURMASI: Kaynak .stage07.json makbuzu bozuk (${stage07Path}): ${(err as Error).message}`,
+      );
+    }
+    if (typeof parsedStage07.sha256 !== "string" || parsedStage07.sha256 !== actualDumpSha) {
+      throw new Error(
+        `GÜVENLİK DURDURMASI: Kaynak .dump SHA-256 özeti .stage07.json makbuzuyla eşleşmiyor ` +
+          `(makbuz=${String(parsedStage07.sha256 ?? "").slice(0, 12)}…, diskte=${actualDumpSha.slice(0, 12)}…).`,
+      );
+    }
+    if (typeof parsedStage07.file_size === "number" && parsedStage07.file_size !== dumpBytes) {
+      throw new Error(
+        `GÜVENLİK DURDURMASI: Kaynak .dump boyutu .stage07.json makbuzuyla eşleşmiyor ` +
+          `(makbuz=${parsedStage07.file_size}, diskte=${dumpBytes}).`,
+      );
+    }
+    if (typeof parsedStage07.documents_archive_sha256 === "string" && parsedStage07.documents_archive_sha256.length > 0) {
+      stage07DocSha = parsedStage07.documents_archive_sha256;
+    }
+  }
+
+  const [docArchivePath, docManifestPath] = documentCompanionPaths(dumpPath);
+  const hasDocArchive = existsSync(docArchivePath);
+  const hasDocManifest = existsSync(docManifestPath);
+  if (hasDocArchive !== hasDocManifest) {
+    throw new Error(
+      `GÜVENLİK DURDURMASI: Doküman kasası eşlikçi çifti eksik (arşiv=${hasDocArchive}, manifest=${hasDocManifest}).`,
+    );
+  }
+  if (hasDocArchive && hasDocManifest) {
+    let manifest: {
+      manifestKind?: string;
+      archiveBytes?: number;
+      archiveSha256?: string;
+    };
+    try {
+      manifest = JSON.parse(readFileSync(docManifestPath, "utf8")) as {
+        manifestKind?: string;
+        archiveBytes?: number;
+        archiveSha256?: string;
+      };
+    } catch (err) {
+      throw new Error(
+        `GÜVENLİK DURDURMASI: Doküman kasası manifesti bozuk (${docManifestPath}): ${(err as Error).message}`,
+      );
+    }
+    const actualArchiveBytes = statSync(docArchivePath).size;
+    const actualArchiveSha = sha256OfFile(docArchivePath);
+    if (
+      manifest.manifestKind !== "mas-document-vault-manifest-v1" ||
+      manifest.archiveBytes !== actualArchiveBytes ||
+      manifest.archiveSha256 !== actualArchiveSha ||
+      (stage07DocSha !== null && stage07DocSha !== actualArchiveSha)
+    ) {
+      throw new Error(
+        `GÜVENLİK DURDURMASI: Doküman kasası arşivi SHA-256/boyut doğrulaması başarısız (${docArchivePath}).`,
+      );
+    }
+  } else if (stage07DocSha !== null) {
+    throw new Error(
+      `GÜVENLİK DURDURMASI: .stage07.json doküman arşivi bildiriyor ancak arşiv diskte yok (${docArchivePath}).`,
     );
   }
 }
@@ -345,6 +446,23 @@ async function main(): Promise<void> {
     console.log(`OFF_DEVICE TOOLING         = READY`);
     console.log(`OFF_DEVICE PHYSICAL TARGET = ${classification.offDeviceSatisfied ? "OK" : "BLOCKED"}`);
     return;
+  }
+
+  if (!classification.offDeviceSatisfied) {
+    console.error(
+      `GÜVENLİK DURDURMASI: Off-device hedef dizini fiziksel olarak ayrı bir aygıt değil (${classification.kind}).\n` +
+        `Kanıt: ${classification.evidence}\n` +
+        "Aynı fiziksel diskteki ikinci bir klasör veya bölüm bağımsız off-device hedef sayılmaz; " +
+        "kopya alınmadı ve sahte .offdevice.json makbuzu ÜRETİLMEDİ.",
+    );
+    process.exit(1);
+  }
+
+  try {
+    assertSourceBackupChecksumsIntact(dumpPath);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
   }
 
   let result: CopyVerifyResult;

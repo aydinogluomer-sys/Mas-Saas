@@ -27,12 +27,14 @@ import { createListVerifier, withPgRuntimeConfig } from "../db/backup-adapter";
 import { readEnvLocal } from "../db/app-url";
 import {
   classifyOffDeviceTarget,
+  documentCompanionPaths,
   formatBytes,
   newestDump,
   offDeviceCleanupBlockers,
   sha256OfFile,
   type OffDeviceClassification,
   type OffDeviceCopyRecord,
+  type Stage07Receipt,
 } from "./backup-lib";
 import {
   LATEST_OFFDEVICE_POINTER_FILENAME,
@@ -297,6 +299,96 @@ export function verifyOffDeviceBackup(opts: VerifyOffDeviceOptions = {}): Verify
   }
 
   const sha256 = sizeBytes > 0 ? sha256OfFile(dumpPath) : null;
+
+  const sha256SidecarPath = `${dumpPath}.sha256`;
+  if (existsSync(sha256SidecarPath) && sha256) {
+    try {
+      const rawSidecar = readFileSync(sha256SidecarPath, "utf8").trim();
+      const expectedSidecarSha = rawSidecar.split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (!/^[0-9a-f]{64}$/.test(expectedSidecarSha) || expectedSidecarSha !== sha256) {
+        errors.push(
+          `Yedek .sha256 yan dosyası diskteki .dump özetiyle uyuşmuyor (${sha256SidecarPath}): beklenen=${expectedSidecarSha.slice(0, 12) || "geçersiz"}…, bulunan=${sha256.slice(0, 12)}…`,
+        );
+      }
+    } catch (err) {
+      errors.push(
+        `Yedek .sha256 yan dosyası okunamadı (${sha256SidecarPath}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  const stage07ReceiptPath = `${dumpPath}.stage07.json`;
+  let expectedDocArchiveShaFromStage07: string | null = null;
+  if (existsSync(stage07ReceiptPath) && sha256) {
+    try {
+      const parsedStage07 = JSON.parse(readFileSync(stage07ReceiptPath, "utf8")) as Partial<Stage07Receipt>;
+      if (typeof parsedStage07.sha256 !== "string" || parsedStage07.sha256 !== sha256) {
+        errors.push(
+          `Stage-07 makbuz SHA-256 özeti diskteki .dump dosyasıyla uyuşmuyor: ${stage07ReceiptPath}`,
+        );
+      }
+      if (typeof parsedStage07.file_size === "number" && parsedStage07.file_size !== sizeBytes) {
+        errors.push(
+          `Stage-07 makbuz dosya boyutu (${parsedStage07.file_size}) diskteki .dump boyutuyla (${sizeBytes}) uyuşmuyor: ${stage07ReceiptPath}`,
+        );
+      }
+      if (
+        typeof parsedStage07.documents_archive_sha256 === "string" &&
+        parsedStage07.documents_archive_sha256.length > 0
+      ) {
+        expectedDocArchiveShaFromStage07 = parsedStage07.documents_archive_sha256;
+      }
+    } catch (err) {
+      errors.push(
+        `Stage-07 makbuzu okunamadı (${stage07ReceiptPath}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  const [docArchivePath, docManifestPath] = documentCompanionPaths(dumpPath);
+  const hasDocArchive = existsSync(docArchivePath);
+  const hasDocManifest = existsSync(docManifestPath);
+  if (hasDocArchive !== hasDocManifest) {
+    errors.push(
+      `Doküman kasası yedek eşlikçisi eksik (arşiv=${hasDocArchive}, manifest=${hasDocManifest}): ${dumpPath}`,
+    );
+  } else if (hasDocArchive && hasDocManifest) {
+    try {
+      const parsedManifest = JSON.parse(readFileSync(docManifestPath, "utf8")) as {
+        manifestKind?: string;
+        archiveBytes?: number;
+        archiveSha256?: string;
+      };
+      const diskArchiveBytes = statSync(docArchivePath).size;
+      const diskArchiveSha = diskArchiveBytes > 0 ? sha256OfFile(docArchivePath) : "";
+      if (parsedManifest.manifestKind !== "mas-document-vault-manifest-v1") {
+        errors.push(`Doküman kasası manifest türü geçersiz: ${docManifestPath}`);
+      }
+      if (diskArchiveBytes <= 0 || parsedManifest.archiveBytes !== diskArchiveBytes) {
+        errors.push(
+          `Doküman kasası arşiv boyutu manifest ile uyuşmuyor (${docArchivePath}): manifest=${String(parsedManifest.archiveBytes)}, disk=${diskArchiveBytes}`,
+        );
+      }
+      if (!diskArchiveSha || parsedManifest.archiveSha256 !== diskArchiveSha) {
+        errors.push(
+          `Doküman kasası arşiv SHA-256 özeti manifest ile uyuşmuyor (${docArchivePath})`,
+        );
+      }
+      if (expectedDocArchiveShaFromStage07 && expectedDocArchiveShaFromStage07 !== diskArchiveSha) {
+        errors.push(
+          `Doküman kasası arşiv SHA-256 özeti Stage-07 makbuzuyla uyuşmuyor (${docArchivePath})`,
+        );
+      }
+    } catch (err) {
+      errors.push(
+        `Doküman kasası manifest doğrulaması başarısız (${docManifestPath}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  } else if (expectedDocArchiveShaFromStage07) {
+    errors.push(
+      `Stage-07 makbuzu doküman kasası arşivi bildiriyor ancak arşiv diskte yok: ${docArchivePath}`,
+    );
+  }
 
   const offDeviceReceiptPath = `${dumpPath}.offdevice.json`;
   const offDeviceReceiptPresent = existsSync(offDeviceReceiptPath);

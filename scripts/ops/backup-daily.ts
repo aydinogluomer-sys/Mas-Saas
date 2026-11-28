@@ -79,6 +79,12 @@ export function resolveDailyBackupConfig(
   const pick = (key: string): string => (processEnv[key] ?? "").trim() || (envLocal[key] ?? "").trim();
   const backupDir = pick("MAS_BACKUP_DIR") || "backups";
   const label = pick("MAS_BACKUP_LABEL") || "daily";
+  const explicitDocDir = pick("MAS_DOCUMENT_STORAGE_DIR") || pick("MAS_DOCUMENT_ROOT");
+  const canonicalDocDir = path.join(cwd, "data", "documents");
+  const legacyDotDocDir = path.join(cwd, ".data", "documents");
+  const documentStorageDir =
+    explicitDocDir ||
+    (existsSync(canonicalDocDir) || !existsSync(legacyDotDocDir) ? canonicalDocDir : legacyDotDocDir);
   return {
     ownerUrl: pick("MIGRATION_DATABASE_URL"),
     backupDir,
@@ -88,7 +94,7 @@ export function resolveDailyBackupConfig(
     secondaryVaultDir: pick("MAS_LOCAL_SECONDARY_VAULT_DIR"),
     pruneApply: pick("MAS_BACKUP_PRUNE_APPLY") === "1",
     acknowledgedMissing: pick("MAS_OFFDEVICE_ACKNOWLEDGED_MISSING") === "1",
-    documentStorageDir: pick("MAS_DOCUMENT_STORAGE_DIR") || path.join(cwd, ".data", "documents"),
+    documentStorageDir,
   };
 }
 
@@ -237,6 +243,12 @@ export async function runDailyBackup(): Promise<number> {
     stage = "receipt";
     if (existsSync(cfg.documentStorageDir)) {
       docArchive = archiveDocumentVault(cfg.documentStorageDir, backup.path);
+      const rereadArchiveSha = sha256OfFile(docArchive.archivePath);
+      if (rereadArchiveSha !== docArchive.archiveSha256) {
+        throw new Error(
+          `Doküman kasası arşivi disk doğrulaması başarısız (${docArchive.archivePath}): beklenen=${docArchive.archiveSha256.slice(0, 12)}…, diskte=${rereadArchiveSha.slice(0, 12)}…`,
+        );
+      }
     }
 
     const git = gitState();
@@ -296,23 +308,31 @@ export async function runDailyBackup(): Promise<number> {
 
   if (targetDir) {
     const classification = classifyOffDeviceTarget(targetDir, backupDir);
-    try {
-      const copied = copyToTargetVerified(dumpPath, classification.targetDir, {
-        verifyListable: (p) => adapter.verifyRestoreListable(p),
-        sourceDir: backupDir,
-      });
-      writeOffDeviceRecord(copied);
-      offDeviceOk = copied.sha256Match && copied.bytesMatch && copied.destRestoreListable && classification.offDeviceSatisfied;
-      offDeviceNote = `${classification.kind} — sha256 hedefte ${copied.sha256Match ? "eşleşti" : "EŞLEŞMEDİ"}; ${classification.evidence}`;
-      console.log(`Off-device: ${copied.destPath} (${classification.kind})`);
-      console.log(`            hedefte sha256 doğrulaması: ${copied.sha256Match ? "EŞLEŞTİ" : "EŞLEŞMEDİ"}`);
-      console.log(`            hedefte pg_restore --list : ${copied.destRestoreListable ? `${copied.destTocEntryCount} TOC girdisi` : "OKUNAMADI"}`);
-      if (copied.sidecarsCopied.length > 0) {
-        console.log(`            eşlikçi dosyalar          : ${copied.sidecarsCopied.join(", ")}`);
+    if (!classification.offDeviceSatisfied) {
+      offDeviceOk = false;
+      offDeviceNote =
+        `hedef ayrı fiziksel aygıt değil (${classification.kind}): ${classification.evidence} — ` +
+        "sahte .offdevice.json makbuzu ÜRETİLMEDİ";
+      console.error(`Off-device hedef REDDEDİLDİ: ${offDeviceNote}`);
+    } else {
+      try {
+        const copied = copyToTargetVerified(dumpPath, classification.targetDir, {
+          verifyListable: (p) => adapter.verifyRestoreListable(p),
+          sourceDir: backupDir,
+        });
+        writeOffDeviceRecord(copied);
+        offDeviceOk = copied.sha256Match && copied.bytesMatch && copied.destRestoreListable && classification.offDeviceSatisfied;
+        offDeviceNote = `${classification.kind} — sha256 hedefte ${copied.sha256Match ? "eşleşti" : "EŞLEŞMEDİ"}; ${classification.evidence}`;
+        console.log(`Off-device: ${copied.destPath} (${classification.kind})`);
+        console.log(`            hedefte sha256 doğrulaması: ${copied.sha256Match ? "EŞLEŞTİ" : "EŞLEŞMEDİ"}`);
+        console.log(`            hedefte pg_restore --list : ${copied.destRestoreListable ? `${copied.destTocEntryCount} TOC girdisi` : "OKUNAMADI"}`);
+        if (copied.sidecarsCopied.length > 0) {
+          console.log(`            eşlikçi dosyalar          : ${copied.sidecarsCopied.join(", ")}`);
+        }
+      } catch (err) {
+        offDeviceNote = `kopya başarısız: ${(err as Error).message}`;
+        console.error(`Off-device kopya BAŞARISIZ: ${(err as Error).message}`);
       }
-    } catch (err) {
-      offDeviceNote = `kopya başarısız: ${(err as Error).message}`;
-      console.error(`Off-device kopya BAŞARISIZ: ${(err as Error).message}`);
     }
   } else {
     console.warn(
