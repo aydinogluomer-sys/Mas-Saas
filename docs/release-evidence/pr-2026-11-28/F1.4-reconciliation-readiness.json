@@ -1,0 +1,762 @@
+{
+  "schemaVersion": "mas-f1.4-reconciliation-readiness-v1",
+  "feature": "F1.4",
+  "measuredAtISO": "2026-11-28T06:55:21.168Z",
+  "gitBaseSha": "3163ed8ba97f8ea3f63a798eb40092695033fe30",
+  "dataClass": "REAL_READ_ONLY",
+  "databaseTarget": "mas_radar_dev",
+  "status": "BLOCKED",
+  "gateExitCode": 2,
+  "blockerReasonCodes": [
+    "STALE_WORKBOOK_IMPORT",
+    "MISSING_OPENING_BALANCES_FIN03",
+    "MISSING_BANK_PROFILES_OR_VERIFIED_IBANS",
+    "ZERO_BANK_STATEMENT_TRANSACTIONS",
+    "OPEN_BLOCKING_MAPPING_REVIEWS",
+    "DUPLICATE_CHECK_HUMAN_TRIAGE_PENDING",
+    "ACTIVE_CHECKS_MISSING_SERIAL_NO",
+    "HISTORICAL_APPROVAL_BYPASS_SIGN_OFF_PENDING",
+    "OPEN_CRITICAL_CONTROL_ALERTS",
+    "FOUR_WAY_SUBLEDGER_NOT_ALIGNED",
+    "MISSING_STATUTORY_TRIAL_BALANCE_RECONCILIATION"
+  ],
+  "readOnlyProof": {
+    "readOnlyEnforced": true,
+    "transactionReadOnlySetting": "on",
+    "defaultTransactionReadOnlySetting": "on",
+    "ddlNegativeProbeRejected": true,
+    "ddlNegativeProbeSqlState": "25006",
+    "dmlNegativeProbeRejected": true,
+    "dmlNegativeProbeSqlState": "25006",
+    "auditLogsCountBefore": 983,
+    "auditLogsCountAfter": 983,
+    "auditLogsUnchanged": true,
+    "immutabilityDigestBefore": "a077f7e0a00cc0a92ce06df44cc417df3c636e7c1315a7465675fe8afb84fa46",
+    "immutabilityDigestAfter": "a077f7e0a00cc0a92ce06df44cc417df3c636e7c1315a7465675fe8afb84fa46",
+    "immutabilityMatched": true,
+    "mutationsPerformed": 0
+  },
+  "schemaParity": {
+    "aligned": true,
+    "expectedCount": 125,
+    "expectedLatestVersion": "0125",
+    "actualCount": 125,
+    "actualLatestVersion": "0125",
+    "checksumDigestPrefix": "e72837330855c2a4..."
+  },
+  "metrics": {
+    "workbookFreshness": {
+      "totalWorkbooks": 1,
+      "validWorkbooks": 1,
+      "emptyWorkbooksExcluded": 0,
+      "failedOrPendingExcluded": 0,
+      "viewParityVerified": true,
+      "latestValidWorkbookIdPrefix": "f7af8764-...",
+      "latestValidWorkbookMaskedName": "[WORKBOOK_REDACTED_1]",
+      "latestValidFileSha256Prefix": "d725390a17e81d63...",
+      "latestValidImportedAtISO": "2026-07-17T13:14:28.804Z",
+      "latestValidImportRowCount": 1601,
+      "ageDays": 134,
+      "exactAgeDays": 133.74,
+      "staleThresholdDays": 45,
+      "daysOverThreshold": 89,
+      "isStale": true,
+      "paymentTemplatesActive": 18,
+      "paymentTemplatesMissingDefaultAmount": 12,
+      "paymentInstancesActiveOutflow": 511,
+      "paymentInstancesMissingAmount": 330,
+      "comparisonWithNov20Baseline": {
+        "baselineReferenceDoc": "docs/operations/financial-source-recovery-runbook.md",
+        "baselineMeasuredAtISO": "2026-11-20T04:48:46.083Z",
+        "baselineAgeDays": 126,
+        "baselineExactAgeDays": 125.65,
+        "currentMeasuredAtISO": "2026-11-28T06:55:21.168Z",
+        "currentAgeDays": 134,
+        "currentExactAgeDays": 133.74,
+        "elapsedCalendarDaysDelta": 8,
+        "newValidWorkbooksSinceBaseline": 0
+      }
+    },
+    "cashAndBankAccounts": {
+      "totalAccounts": 6,
+      "activeAccounts": 6,
+      "archivedOrInactiveAccounts": 0,
+      "knownOpeningBalanceCount": 0,
+      "nullOpeningBalanceCount": 6,
+      "knownZeroOpeningBalanceCount": 0,
+      "openingJournalLinkedCount": 0,
+      "posted50099BridgeCount": 0,
+      "activeBankTypeAccountsCount": 2,
+      "bankAccountProfilesCount": 0,
+      "bankAccountsWithIbanCount": 0,
+      "bankAccountsMod97ValidCount": 0,
+      "ibansVaultTotalCount": 0,
+      "ibansVaultActiveCount": 0,
+      "ibansVaultApprovedVerifiedCount": 0,
+      "ibansVaultPendingApprovalCount": 0,
+      "accounts": [
+        {
+          "maskedCode": "[CASH_ACCOUNT_REDACTED_1]",
+          "idPrefix": "3796caeb-...",
+          "accountType": "cash",
+          "currency": "TRY",
+          "isActive": true,
+          "openingBalanceKnown": false,
+          "openingBalanceTryOrNative": null,
+          "openingBalanceDate": "2026-11-12",
+          "hasOpeningJournalId": false,
+          "openingJournalIdPrefix": null,
+          "openingJournalPosted50099": false,
+          "requiresBankProfile": false,
+          "hasBankAccountProfile": false,
+          "hasIban": false,
+          "ibanMasked": null,
+          "ibanMod97Valid": null,
+          "ibanVaultApproved": false
+        },
+        {
+          "maskedCode": "[CASH_ACCOUNT_REDACTED_2]",
+          "idPrefix": "620b9f31-...",
+          "accountType": "check_account",
+          "currency": "TRY",
+          "isActive": true,
+          "openingBalanceKnown": false,
+          "openingBalanceTryOrNative": null,
+          "openingBalanceDate": "2026-11-12",
+          "hasOpeningJournalId": false,
+          "openingJournalIdPrefix": null,
+          "openingJournalPosted50099": false,
+          "requiresBankProfile": false,
+          "hasBankAccountProfile": false,
+          "hasIban": false,
+          "ibanMasked": null,
+          "ibanMod97Valid": null,
+          "ibanVaultApproved": false
+        },
+        {
+          "maskedCode": "[CASH_ACCOUNT_REDACTED_3]",
+          "idPrefix": "7be95a92-...",
+          "accountType": "bank_account",
+          "currency": "TRY",
+          "isActive": true,
+          "openingBalanceKnown": false,
+          "openingBalanceTryOrNative": null,
+          "openingBalanceDate": "2026-11-12",
+          "hasOpeningJournalId": false,
+          "openingJournalIdPrefix": null,
+          "openingJournalPosted50099": false,
+          "requiresBankProfile": true,
+          "hasBankAccountProfile": false,
+          "hasIban": false,
+          "ibanMasked": null,
+          "ibanMod97Valid": null,
+          "ibanVaultApproved": false
+        },
+        {
+          "maskedCode": "[CASH_ACCOUNT_REDACTED_4]",
+          "idPrefix": "b2167ee0-...",
+          "accountType": "credit_card",
+          "currency": "TRY",
+          "isActive": true,
+          "openingBalanceKnown": false,
+          "openingBalanceTryOrNative": null,
+          "openingBalanceDate": "2026-11-12",
+          "hasOpeningJournalId": false,
+          "openingJournalIdPrefix": null,
+          "openingJournalPosted50099": false,
+          "requiresBankProfile": false,
+          "hasBankAccountProfile": false,
+          "hasIban": false,
+          "ibanMasked": null,
+          "ibanMod97Valid": null,
+          "ibanVaultApproved": false
+        },
+        {
+          "maskedCode": "[CASH_ACCOUNT_REDACTED_5]",
+          "idPrefix": "d4c5bdef-...",
+          "accountType": "bank_account",
+          "currency": "TRY",
+          "isActive": true,
+          "openingBalanceKnown": false,
+          "openingBalanceTryOrNative": null,
+          "openingBalanceDate": "2026-11-12",
+          "hasOpeningJournalId": false,
+          "openingJournalIdPrefix": null,
+          "openingJournalPosted50099": false,
+          "requiresBankProfile": true,
+          "hasBankAccountProfile": false,
+          "hasIban": false,
+          "ibanMasked": null,
+          "ibanMod97Valid": null,
+          "ibanVaultApproved": false
+        },
+        {
+          "maskedCode": "[CASH_ACCOUNT_REDACTED_6]",
+          "idPrefix": "f19bdfa8-...",
+          "accountType": "credit_card",
+          "currency": "TRY",
+          "isActive": true,
+          "openingBalanceKnown": false,
+          "openingBalanceTryOrNative": null,
+          "openingBalanceDate": "2026-11-12",
+          "hasOpeningJournalId": false,
+          "openingJournalIdPrefix": null,
+          "openingJournalPosted50099": false,
+          "requiresBankProfile": false,
+          "hasBankAccountProfile": false,
+          "hasIban": false,
+          "ibanMasked": null,
+          "ibanMod97Valid": null,
+          "ibanVaultApproved": false
+        }
+      ]
+    },
+    "bankTransactions": {
+      "totalRows": 0,
+      "activeNonIgnoredRows": 0,
+      "ignoredRows": 0,
+      "earliestTxnDate": null,
+      "latestTxnDate": null,
+      "unmatchedRows": 0,
+      "suggestedRows": 0,
+      "unmatchedActionableRows": 0,
+      "matchedRows": 0,
+      "reconciledRows": 0,
+      "matchConflictCount": 0
+    },
+    "mappingReviews": {
+      "importRowsTotal": 1601,
+      "importRowsByStatus": {
+        "mapped": 1021,
+        "needs_review": 55,
+        "unmapped": 525
+      },
+      "totalReviews": 62,
+      "openReviews": 52,
+      "rejectedReviews": 1,
+      "blockingReviews": 53,
+      "acceptedReviews": 2,
+      "resolvedReviews": 7,
+      "openByIssueType": {
+        "unlabeled_side_tracker": 34,
+        "orphan_amount": 14,
+        "unlabeled_amount": 2,
+        "negative_amount": 1,
+        "personal_data_mixed": 1,
+        "amount_alignment": 1
+      },
+      "distribution": [
+        {
+          "status": "accepted",
+          "issueType": "amount_alignment",
+          "severity": "high",
+          "count": 1
+        },
+        {
+          "status": "accepted",
+          "issueType": "missing_due_day",
+          "severity": "high",
+          "count": 1
+        },
+        {
+          "status": "open",
+          "issueType": "unlabeled_side_tracker",
+          "severity": "medium",
+          "count": 34
+        },
+        {
+          "status": "open",
+          "issueType": "orphan_amount",
+          "severity": "medium",
+          "count": 14
+        },
+        {
+          "status": "open",
+          "issueType": "unlabeled_amount",
+          "severity": "high",
+          "count": 2
+        },
+        {
+          "status": "open",
+          "issueType": "negative_amount",
+          "severity": "high",
+          "count": 1
+        },
+        {
+          "status": "open",
+          "issueType": "personal_data_mixed",
+          "severity": "high",
+          "count": 1
+        },
+        {
+          "status": "rejected",
+          "issueType": "amount_alignment",
+          "severity": "high",
+          "count": 1
+        },
+        {
+          "status": "resolved",
+          "issueType": "duplicate_check",
+          "severity": "medium",
+          "count": 4
+        },
+        {
+          "status": "resolved",
+          "issueType": "loan_field_ambiguous",
+          "severity": "low",
+          "count": 1
+        },
+        {
+          "status": "resolved",
+          "issueType": "missing_operation_time",
+          "severity": "medium",
+          "count": 1
+        },
+        {
+          "status": "resolved",
+          "issueType": "stale_rate",
+          "severity": "medium",
+          "count": 1
+        }
+      ]
+    },
+    "duplicateChecks": {
+      "totalChecks": 7,
+      "activeChecks": 6,
+      "archivedOrCancelledChecks": 1,
+      "activeMissingSerialNoCount": 6,
+      "activeWithSerialNoCount": 0,
+      "controlDuplicateCheckPairCount": 4,
+      "controlDuplicateCheckInvolvedCount": 5,
+      "controlDuplicatePaymentPairCount": 0,
+      "autoMergedCount": 0,
+      "autoDeletedCount": 0,
+      "clusters": [
+        {
+          "clusterIndex": 1,
+          "maskedCounterparty": "[COUNTERPARTY_REDACTED_1]",
+          "partyIdPrefix": "4c4abc50-...",
+          "allHavePartyFk": true,
+          "maturityDate": "2026-08-31",
+          "amount": "100000.00",
+          "currency": "TRY",
+          "direction": "outflow",
+          "checkCount": 3,
+          "pairCount": 3,
+          "missingSerialCount": 3,
+          "members": [
+            {
+              "checkIdPrefix": "528f6b52-...",
+              "rowIndex": 7,
+              "status": "planned",
+              "serialNoPresent": false,
+              "hasPartyFk": true
+            },
+            {
+              "checkIdPrefix": "4aa4a727-...",
+              "rowIndex": 11,
+              "status": "planned",
+              "serialNoPresent": false,
+              "hasPartyFk": true
+            },
+            {
+              "checkIdPrefix": "78db5fe2-...",
+              "rowIndex": 18,
+              "status": "planned",
+              "serialNoPresent": false,
+              "hasPartyFk": true
+            }
+          ]
+        },
+        {
+          "clusterIndex": 2,
+          "maskedCounterparty": "[COUNTERPARTY_REDACTED_2]",
+          "partyIdPrefix": null,
+          "allHavePartyFk": false,
+          "maturityDate": "2026-07-31",
+          "amount": "45000.00",
+          "currency": "TRY",
+          "direction": "outflow",
+          "checkCount": 2,
+          "pairCount": 1,
+          "missingSerialCount": 2,
+          "members": [
+            {
+              "checkIdPrefix": "bba2d423-...",
+              "rowIndex": 3,
+              "status": "cleared",
+              "serialNoPresent": false,
+              "hasPartyFk": false
+            },
+            {
+              "checkIdPrefix": "0e172cec-...",
+              "rowIndex": 17,
+              "status": "planned",
+              "serialNoPresent": false,
+              "hasPartyFk": false
+            }
+          ]
+        }
+      ]
+    },
+    "approvalBypassAndAlerts": {
+      "controlApprovalBypassCount": 1,
+      "bypasses": [
+        {
+          "paymentInstanceIdPrefix": "33ad79cf-...",
+          "maskedPaymentLabel": "[PAYMENT_REDACTED_1]",
+          "dueDate": "2026-06-09",
+          "amount": "120000.00",
+          "currency": "TRY",
+          "thresholdAmount": "100000.00",
+          "tryEquivalent": "120000.00",
+          "needsFxReview": false,
+          "instanceStatus": "paid",
+          "paidAtISO": "2026-07-17T13:14:33.165Z",
+          "approvalStatus": "not_required"
+        }
+      ],
+      "allowSingleOperatorSelfApproval": false,
+      "activeApproverCount": 2,
+      "strictFourEyesActive": true,
+      "openControlAlertsCount": 5,
+      "openCriticalControlAlertsCount": 1,
+      "activeControlAlerts": [
+        {
+          "alertIdPrefix": "759f030b-...",
+          "checkCode": "approval_bypass",
+          "severity": "critical",
+          "status": "open",
+          "subjectTable": null,
+          "subjectIdPrefix": null,
+          "occurrenceCount": 17,
+          "amount": null,
+          "hasActionItem": false,
+          "hasResolutionNote": false
+        },
+        {
+          "alertIdPrefix": "51091db0-...",
+          "checkCode": "payment_without_invoice",
+          "severity": "warning",
+          "status": "open",
+          "subjectTable": null,
+          "subjectIdPrefix": null,
+          "occurrenceCount": 17,
+          "amount": null,
+          "hasActionItem": false,
+          "hasResolutionNote": false
+        },
+        {
+          "alertIdPrefix": "8bfdf827-...",
+          "checkCode": "large_payment",
+          "severity": "warning",
+          "status": "open",
+          "subjectTable": null,
+          "subjectIdPrefix": null,
+          "occurrenceCount": 17,
+          "amount": null,
+          "hasActionItem": false,
+          "hasResolutionNote": false
+        },
+        {
+          "alertIdPrefix": "d979b6f2-...",
+          "checkCode": "unknown_counterparty",
+          "severity": "warning",
+          "status": "open",
+          "subjectTable": null,
+          "subjectIdPrefix": null,
+          "occurrenceCount": 17,
+          "amount": null,
+          "hasActionItem": false,
+          "hasResolutionNote": false
+        },
+        {
+          "alertIdPrefix": "e28ee09e-...",
+          "checkCode": "duplicate_check",
+          "severity": "warning",
+          "status": "open",
+          "subjectTable": null,
+          "subjectIdPrefix": null,
+          "occurrenceCount": 10,
+          "amount": null,
+          "hasActionItem": false,
+          "hasResolutionNote": false
+        }
+      ]
+    },
+    "reconciliationAndTrialBalance": {
+      "fourWayHealth": {
+        "alignedCount": 1,
+        "divergentCount": 3,
+        "unknownCount": 1,
+        "failedCount": 0,
+        "pillars": [
+          {
+            "key": "bank_102",
+            "tdhpCodes": "100 / 102",
+            "subledgerTry": null,
+            "glLedgerTry": -71744.12,
+            "deltaTry": null,
+            "aligned": false,
+            "status": "unknown_opening_balance",
+            "unknownOpeningCount": 6
+          },
+          {
+            "key": "ar_ap_120_320",
+            "tdhpCodes": "120 / 320",
+            "subledgerTry": 0,
+            "glLedgerTry": 0,
+            "deltaTry": 0,
+            "aligned": true,
+            "status": "aligned",
+            "unknownOpeningCount": 0
+          },
+          {
+            "key": "checks_101_103",
+            "tdhpCodes": "101 / 103 / 121 / 321",
+            "subledgerTry": -445000,
+            "glLedgerTry": 0,
+            "deltaTry": -445000,
+            "aligned": false,
+            "status": "divergent",
+            "unknownOpeningCount": 0
+          },
+          {
+            "key": "loans_300_400",
+            "tdhpCodes": "300 / 400",
+            "subledgerTry": 1965619.33,
+            "glLedgerTry": -15224.12,
+            "deltaTry": 1980843.45,
+            "aligned": false,
+            "status": "divergent",
+            "unknownOpeningCount": 0
+          }
+        ]
+      },
+      "statutoryTrialBalancesCount": 0,
+      "latestStatutoryAsOfDate": null,
+      "latestStatutorySelfBalanced": null,
+      "trialBalanceReconciliationRunsCount": 0,
+      "latestRunIdPrefix": null,
+      "latestRunAsOfDate": null,
+      "latestRunMatchedGroupCount": null,
+      "latestRunDiscrepancyGroupCount": null,
+      "latestRunUnexplainedResidualTry": null,
+      "reconciliationSignoffsCount": 0
+    }
+  },
+  "stewardTasksSummary": {
+    "totalTasks": 12,
+    "doneTasks": 0,
+    "blockedTasks": 12
+  },
+  "stewardTasks": [
+    {
+      "task_id": "F14-TASK-01",
+      "sequence_order": 1,
+      "finding_ref": "F-15 / FIN-03 / RG-10",
+      "blocker_codes": [
+        "MISSING_OPENING_BALANCES_FIN03"
+      ],
+      "target_entity_ref": "cash_accounts:3796caeb-... ([CASH_ACCOUNT_REDACTED_1], type=cash, ccy=TRY)",
+      "title": "[CASH_ACCOUNT_REDACTED_1] (cash) FIN-03 dönem başı açılış bakiyesi mutabakatı",
+      "owner_role": "Finans Operatörü (Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Kaydeden & 4-Göz Onaylayan: finance_manager / finance_approver)",
+      "ui_route": "/data/documents -> /finance/bank (veya / Fin03OpeningDrawer)",
+      "required_physical_document": "Islak imzalı dönem başı Fiziki Kasa Sayım Tutanağı (TRY) ve kasa defteri devir sayfası (/data/documents kasasına SHA-256 ile arşivlenmiş)",
+      "system_action": "uploadDocumentAction (/data/documents) -> upsertBankOrCashAccountAction / batchSaveOpeningBalancesAction (/finance/bank; BLANK != ZERO kuralıyla gerçek sayım tutarı + opening_balance_date)",
+      "acceptance_check": "[CASH_ACCOUNT_REDACTED_1] (3796caeb-...) için opening_balance IS NOT NULL, opening_balance_date dolu ve sıfır dışı bakiyede opening_journal_entry_id (TDHP 100 ↔ 500.99 posted) bağlı",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-02",
+      "sequence_order": 2,
+      "finding_ref": "F-15 / FIN-03 / RG-10",
+      "blocker_codes": [
+        "MISSING_OPENING_BALANCES_FIN03"
+      ],
+      "target_entity_ref": "cash_accounts:620b9f31-... ([CASH_ACCOUNT_REDACTED_2], type=check_account, ccy=TRY)",
+      "title": "[CASH_ACCOUNT_REDACTED_2] (check_account) FIN-03 dönem başı açılış bakiyesi mutabakatı",
+      "owner_role": "Finans Operatörü (Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Kaydeden & 4-Göz Onaylayan: finance_manager / finance_approver)",
+      "ui_route": "/data/documents -> /finance/bank",
+      "required_physical_document": "Resmi çek/tahsil hesabı dönem başı banka portföy mutabakat cetveli ve hesap özeti (/data/documents kasasına SHA-256 ile arşivlenmiş)",
+      "system_action": "uploadDocumentAction (/data/documents) -> upsertBankOrCashAccountAction (/finance/bank; doğrulanmış dönem başı açılış bakiyesi + opening_balance_date)",
+      "acceptance_check": "[CASH_ACCOUNT_REDACTED_2] (620b9f31-...) için opening_balance IS NOT NULL, opening_balance_date dolu ve sıfır dışı tutarda TDHP 500.99 açılış denkleştirme fişi posted",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-03",
+      "sequence_order": 3,
+      "finding_ref": "F-15 / FIN-03 / RG-10",
+      "blocker_codes": [
+        "MISSING_OPENING_BALANCES_FIN03",
+        "MISSING_BANK_PROFILES_OR_VERIFIED_IBANS"
+      ],
+      "target_entity_ref": "cash_accounts:7be95a92-... ([CASH_ACCOUNT_REDACTED_3], type=bank_account, ccy=TRY)",
+      "title": "[CASH_ACCOUNT_REDACTED_3] (bank_account) FIN-03 dönem başı açılış bakiyesi, MOD-97 IBAN ve 4-göz onay mutabakatı",
+      "owner_role": "Finans Operatörü (Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Kaydeden & 4-Göz Onaylayan: finance_manager / finance_approver)",
+      "ui_route": "/data/documents -> /finance/bank -> /data/approvals",
+      "required_physical_document": "Banka kaşeli/imzalı resmi dönem başı hesap ekstresi (MT940 / camt.053 / PDF-XLSX) ve resmi 26 haneli TR hesap cüzdanı / IBAN teyit belgesi",
+      "system_action": "uploadDocumentAction (/data/documents) -> upsertBankOrCashAccountAction (/finance/bank, MOD-97 TR IBAN + opening_balance + opening_balance_date) -> decideApprovalAction (/data/approvals, 4-göz maker <> checker IBAN onayı)",
+      "acceptance_check": "[CASH_ACCOUNT_REDACTED_3] (7be95a92-...) üzerinde bank_accounts profili + MOD-97 geçerli TR IBAN tanımlı, ibans.approval_status = 'approved' (verified_at dolu), opening_balance IS NOT NULL ve TDHP 102 ↔ 500.99 açılış fişi posted",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-04",
+      "sequence_order": 4,
+      "finding_ref": "F-15 / FIN-03 / RG-10",
+      "blocker_codes": [
+        "MISSING_OPENING_BALANCES_FIN03"
+      ],
+      "target_entity_ref": "cash_accounts:b2167ee0-... ([CASH_ACCOUNT_REDACTED_4], type=credit_card, ccy=TRY)",
+      "title": "[CASH_ACCOUNT_REDACTED_4] (credit_card) FIN-03 dönem başı açılış bakiyesi mutabakatı",
+      "owner_role": "Finans Operatörü (Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Kaydeden & 4-Göz Onaylayan: finance_manager / finance_approver)",
+      "ui_route": "/data/documents -> /finance/bank",
+      "required_physical_document": "Resmi kurumsal kredi kartı dönem başı hesap özeti (ekstre devir borcu/bakiyesi ve kesim tarihi belgesi, /data/documents arşivli)",
+      "system_action": "uploadDocumentAction (/data/documents) -> upsertBankOrCashAccountAction / batchSaveOpeningBalancesAction (/finance/bank; resmi dönem başı devir tutarı + opening_balance_date, NULL -> 0 yasak)",
+      "acceptance_check": "[CASH_ACCOUNT_REDACTED_4] (b2167ee0-...) için opening_balance IS NOT NULL, opening_balance_date dolu ve sıfır dışı tutarda TDHP 500.99 açılış denkleştirme fişi posted",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-05",
+      "sequence_order": 5,
+      "finding_ref": "F-15 / FIN-03 / RG-10",
+      "blocker_codes": [
+        "MISSING_OPENING_BALANCES_FIN03",
+        "MISSING_BANK_PROFILES_OR_VERIFIED_IBANS"
+      ],
+      "target_entity_ref": "cash_accounts:d4c5bdef-... ([CASH_ACCOUNT_REDACTED_5], type=bank_account, ccy=TRY)",
+      "title": "[CASH_ACCOUNT_REDACTED_5] (bank_account) FIN-03 dönem başı açılış bakiyesi, MOD-97 IBAN ve 4-göz onay mutabakatı",
+      "owner_role": "Finans Operatörü (Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Kaydeden & 4-Göz Onaylayan: finance_manager / finance_approver)",
+      "ui_route": "/data/documents -> /finance/bank -> /data/approvals",
+      "required_physical_document": "Banka kaşeli/imzalı resmi dönem başı hesap ekstresi (MT940 / camt.053 / PDF-XLSX) ve resmi 26 haneli TR hesap cüzdanı / IBAN teyit belgesi",
+      "system_action": "uploadDocumentAction (/data/documents) -> upsertBankOrCashAccountAction (/finance/bank, MOD-97 TR IBAN + opening_balance + opening_balance_date) -> decideApprovalAction (/data/approvals, 4-göz maker <> checker IBAN onayı)",
+      "acceptance_check": "[CASH_ACCOUNT_REDACTED_5] (d4c5bdef-...) üzerinde bank_accounts profili + MOD-97 geçerli TR IBAN tanımlı, ibans.approval_status = 'approved' (verified_at dolu), opening_balance IS NOT NULL ve TDHP 102 ↔ 500.99 açılış fişi posted",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-06",
+      "sequence_order": 6,
+      "finding_ref": "F-15 / FIN-03 / RG-10",
+      "blocker_codes": [
+        "MISSING_OPENING_BALANCES_FIN03"
+      ],
+      "target_entity_ref": "cash_accounts:f19bdfa8-... ([CASH_ACCOUNT_REDACTED_6], type=credit_card, ccy=TRY)",
+      "title": "[CASH_ACCOUNT_REDACTED_6] (credit_card) FIN-03 dönem başı açılış bakiyesi mutabakatı",
+      "owner_role": "Finans Operatörü (Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Kaydeden & 4-Göz Onaylayan: finance_manager / finance_approver)",
+      "ui_route": "/data/documents -> /finance/bank",
+      "required_physical_document": "Resmi kurumsal kredi kartı dönem başı hesap özeti (ekstre devir borcu/bakiyesi ve kesim tarihi belgesi, /data/documents arşivli)",
+      "system_action": "uploadDocumentAction (/data/documents) -> upsertBankOrCashAccountAction / batchSaveOpeningBalancesAction (/finance/bank; resmi dönem başı devir tutarı + opening_balance_date, NULL -> 0 yasak)",
+      "acceptance_check": "[CASH_ACCOUNT_REDACTED_6] (f19bdfa8-...) için opening_balance IS NOT NULL, opening_balance_date dolu ve sıfır dışı tutarda TDHP 500.99 açılış denkleştirme fişi posted",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-07",
+      "sequence_order": 7,
+      "finding_ref": "F-15 / RG-09",
+      "blocker_codes": [
+        "STALE_WORKBOOK_IMPORT",
+        "OPEN_BLOCKING_MAPPING_REVIEWS"
+      ],
+      "target_entity_ref": "source_workbooks:f7af8764-... ([WORKBOOK_REDACTED_1], ageDays=134, blockingReviews=53)",
+      "title": "Güncel yetkili V2 iş kitabı aktarımı (<= 45 gün) ve açık mapping_reviews (52 open + 1 rejected) triyajı",
+      "owner_role": "Finans Operatörü (Önizleyen & İnceleme Hazırlayan: finance_operator) -> Finans Yöneticisi / CFO (Referans Sekmeleri & SHA-256 Onaylayan: finance_manager)",
+      "ui_route": "/data/imports/v2 -> /data/reviews",
+      "required_physical_document": "CFO imzalı güncel 17 sekmeli Standart Import V2 çalışma kitabı (.xlsx) ve eksik tutarlı şablon/vade sözleşme-fatura dayanakları (mevcut eksik: 12/18 şablon, 330/511 ödeme kalemi)",
+      "system_action": "previewV2Action (/data/imports/v2 salt-okunur önizleme) -> Maker-Checker kontrolü -> confirmV2Action (expectedSha256 kilitli commit) -> /data/reviews üzerinde tüm açık mapping_reviews kayıtlarının belgeli kabul/ret ile kapatılması",
+      "acceptance_check": "valid_workbook_imports son geçerli aktarım yaşı <= 45 gün (isStale = false) ve mapping_reviews üzerinde open + rejected engelleyici kayıt sayısı = 0",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-08",
+      "sequence_order": 8,
+      "finding_ref": "F-15 / F3.4 / RG-10",
+      "blocker_codes": [
+        "ZERO_BANK_STATEMENT_TRANSACTIONS"
+      ],
+      "target_entity_ref": "bank_transactions (activeRows=0, unmatchedOrSuggested=0)",
+      "title": "Resmi banka hesap ekstrelerinin içe aktarımı, ±90 gün aday eşleştirme ve kapanış bakiye mutabakatı",
+      "owner_role": "Finans Operatörü (Ekstre Yükleyen & Eşleştiren: finance_operator) -> Finans Yöneticisi / Onaylayan (>= 100.000 TRY 4-Göz Onayı & Hesap Mutabakatı: finance_approver / finance_manager)",
+      "ui_route": "/finance/bank -> /data/approvals",
+      "required_physical_document": "Aktif banka hesapları için dönem başından bugüne kesintisiz resmi banka ekstreleri (SWIFT MT940, ISO 20022 camt.053 XML veya resmi banka CSV/XLSX) ve >= 100.000 TRY çıkış dekontları",
+      "system_action": "importStatementAction (/finance/bank, dedupe_hash korumalı) -> runMatcherAction -> acceptMatchAction / manualMatchAction / ignoreTransactionAction (zorunlu gerekçeli) -> >= 100.000 TRY çıkışlar için decideApprovalAction (/data/approvals) -> reconcileAccountAction",
+      "acceptance_check": "bank_transactions.activeNonIgnoredRows > 0, unmatched + suggested bekleyen hareket sayısı = 0, bank_match_conflicts = 0 ve stated_minus_derived = 0,00 TRY",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-09",
+      "sequence_order": 9,
+      "finding_ref": "F-16 / RG-09",
+      "blocker_codes": [
+        "DUPLICATE_CHECK_HUMAN_TRIAGE_PENDING",
+        "ACTIVE_CHECKS_MISSING_SERIAL_NO"
+      ],
+      "target_entity_ref": "control_duplicate_checks:cluster#1 ([COUNTERPARTY_REDACTED_1], maturity=2026-08-31, amount=100000.00 TRY, members=[528f6b52-..., 4aa4a727-..., 78db5fe2-...], alert=e28ee09e-...)",
+      "title": "F-16 Mükerrer çek adayı Küme #1 ([COUNTERPARTY_REDACTED_1] · 3 çek · 100000.00 TRY · vade 2026-08-31) fiziki koçan ve seri no triyajı",
+      "owner_role": "Finans Operatörü (Fiziki Koçan & Dekont İnceleyen: finance_operator) -> Finans Yöneticisi / CFO (İptal veya Seri No Kararını Onaylayan: finance_manager)",
+      "ui_route": "/data/documents -> /finance/checks -> /system/controls",
+      "required_physical_document": "[COUNTERPARTY_REDACTED_1] lehtarına ait fiziki çek dip koçanları (seri/yaprak no), imzalı keşide bordrosu ve banka takas/ödeme dekontları (üyeler: 528f6b52-... (row=7, status=planned, serial=NULL), 4aa4a727-... (row=11, status=planned, serial=NULL), 78db5fe2-... (row=18, status=planned, serial=NULL))",
+      "system_action": "Ayrı fiziki çek yaprakları ise: gerçek serial_no işleme + /data/documents belge bağlama + /system/controls setAlertStatusAction ('false_positive'/'resolved', seri no notlu). İçe aktarım kopyası ise: yalnız fiziki karşılığı olmayan kopya satırda /finance/checks cancelCheckAction (tutanak referanslı cancel_reason; SQL DELETE ve auto-merge kesinlikle yasak) + /system/controls setAlertStatusAction ('resolved')",
+      "acceptance_check": "Küme #1 ([COUNTERPARTY_REDACTED_1]) için control_duplicate_checks çift sayısı = 0, korunan gerçek çeklerde serial_no IS NOT NULL ve /system/controls duplicate_check uyarısı audit_logs izli kapatılmış",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-10",
+      "sequence_order": 10,
+      "finding_ref": "F-16 / RG-09",
+      "blocker_codes": [
+        "DUPLICATE_CHECK_HUMAN_TRIAGE_PENDING",
+        "ACTIVE_CHECKS_MISSING_SERIAL_NO"
+      ],
+      "target_entity_ref": "control_duplicate_checks:cluster#2 ([COUNTERPARTY_REDACTED_2], maturity=2026-07-31, amount=45000.00 TRY, members=[bba2d423-..., 0e172cec-...], alert=e28ee09e-...)",
+      "title": "F-16 Mükerrer çek adayı Küme #2 ([COUNTERPARTY_REDACTED_2] · 2 çek · 45000.00 TRY · vade 2026-07-31) fiziki koçan ve seri no triyajı",
+      "owner_role": "Finans Operatörü (Fiziki Koçan & Dekont İnceleyen: finance_operator) -> Finans Yöneticisi / CFO (İptal veya Seri No Kararını Onaylayan: finance_manager)",
+      "ui_route": "/data/documents -> /finance/checks -> /system/controls",
+      "required_physical_document": "[COUNTERPARTY_REDACTED_2] lehtarına ait fiziki çek dip koçanları (seri/yaprak no), imzalı keşide bordrosu ve banka takas/ödeme dekontları (üyeler: bba2d423-... (row=3, status=cleared, serial=NULL), 0e172cec-... (row=17, status=planned, serial=NULL))",
+      "system_action": "Ayrı fiziki çek yaprakları ise: gerçek serial_no işleme + /data/documents belge bağlama + /system/controls setAlertStatusAction ('false_positive'/'resolved', seri no notlu). İçe aktarım kopyası ise: yalnız fiziki karşılığı olmayan kopya satırda /finance/checks cancelCheckAction (tutanak referanslı cancel_reason; SQL DELETE ve auto-merge kesinlikle yasak) + /system/controls setAlertStatusAction ('resolved')",
+      "acceptance_check": "Küme #2 ([COUNTERPARTY_REDACTED_2]) için control_duplicate_checks çift sayısı = 0, korunan gerçek çeklerde serial_no IS NOT NULL ve /system/controls duplicate_check uyarısı audit_logs izli kapatılmış",
+      "current_status": "BLOCKED_AWAITING_STEWARD_DOCUMENT"
+    },
+    {
+      "task_id": "F14-TASK-11",
+      "sequence_order": 11,
+      "finding_ref": "F-17 / RG-11 / DEC-F04-09",
+      "blocker_codes": [
+        "HISTORICAL_APPROVAL_BYPASS_SIGN_OFF_PENDING",
+        "OPEN_CRITICAL_CONTROL_ALERTS"
+      ],
+      "target_entity_ref": "payment_instances:33ad79cf-... (due=2026-06-09, amount=120000.00 TRY, alert=759f030b-...)",
+      "title": "F-17 Geçmiş dönem onay atlama kaydı (33ad79cf-... · 120000.00 TRY >= 100000.00 TRY) Finans Komitesi / CFO post-facto mutabakat kararı",
+      "owner_role": "Finans Operatörü (Dekont & Ekstre Arşivleyen: finance_operator) -> CFO / Finans Komitesi (Post-Facto Denetim Notuyla Onaylayan: finance_manager / admin)",
+      "ui_route": "/data/documents -> /system/controls -> /data/approvals",
+      "required_physical_document": "2026-06-09 dönemi ilgili kredi kartı ekstresi, banka ödeme dekontu (120000.00 TRY) ve imzalı Finans Komitesi / CFO Post-Facto Mutabakat Tutanağı",
+      "system_action": "uploadDocumentAction (/data/documents dekont arşivi; payment_instances veya approvals tablosuna geriye dönük yapay satır/silme kesinlikle yapılmaz) -> /system/controls üzerinde approval_bypass kritik uyarısında setAlertStatusAction ('acknowledged' -> 'resolved', belge ID ve komite karar no içeren zorunlu resolution_note ile)",
+      "acceptance_check": "approval_bypass kritik kontrol uyarısı /system/controls üzerinde komite karar numarası ve dekont SHA-256 referansıyla 'resolved' durumunda, audit_logs izi tam ve allow_single_operator_self_approval = false (strictFourEyesActive = true)",
+      "current_status": "BLOCKED_AWAITING_COMMITTEE_SIGN_OFF"
+    },
+    {
+      "task_id": "F14-TASK-12",
+      "sequence_order": 12,
+      "finding_ref": "F-15 / F4.3 / F4.4 / RG-10",
+      "blocker_codes": [
+        "FOUR_WAY_SUBLEDGER_NOT_ALIGNED",
+        "MISSING_STATUTORY_TRIAL_BALANCE_RECONCILIATION"
+      ],
+      "target_entity_ref": "four_way_health (1/4 aligned: bank_102=unknown_opening_balance(delta=null), ar_ap_120_320=aligned(delta=0.00), checks_101_103=divergent(delta=-445000.00), loans_300_400=divergent(delta=1980843.45)) & trial_balance_reconciliation_runs (runs=0)",
+      "title": "4 yönlü alt defter ↔ TDHP yönetim defteri (100/102, 120/320, 101/103, 300/400) kapanışı, SMMM yasal mizan köprüsü ve dönem imzası",
+      "owner_role": "Finans Operatörü (SMMM Mizan Yükleyen & Fark Dosyası Hazırlayan: finance_operator) -> Finans Yöneticisi / İç Kontrol (Fark Çözümü & Dönem İmzası: finance_manager / finance_approver)",
+      "ui_route": "/finance/ledger -> /data/trial-balance-bridge -> /data/reconciliation",
+      "required_physical_document": "SMMM onaylı resmi dönem sonu Yasal Mizan (.xlsx / .csv / .xml — Luca/Logo/Mikro/Paraşüt), çek keşide/portföy açılış bordroları (101/103) ve banka kredi geri ödeme/anapara açılış planları (300/400)",
+      "system_action": "FIN-03 açılışları ve çek/kredi yönetim fişlerinin tamamlanması (/finance/bank, /finance/checks, /finance/loans, /finance/ledger) -> importAndReconcileMizanAction (/data/trial-balance-bridge) -> signOffReconciliationAction (/data/reconciliation append-only dönem imzası)",
+      "acceptance_check": "loadFourWaySubledgerHealth alignedCount = 4 (unknownCount = 0, divergentCount = 0, failedCount = 0), trial_balance_reconciliation_runs >= 1 koşuda açıklanamayan fark = 0,00 TRY ve reconciliation_signoffs dönem imzası mevcut",
+      "current_status": "BLOCKED_AWAITING_UPSTREAM_OPENING_AND_STATEMENTS"
+    }
+  ],
+  "redactionGuarantee": {
+    "rawEntityNamesExposed": 0,
+    "fullIbansExposed": 0,
+    "fullUuidsExposed": 0,
+    "connectionStringsExposed": 0,
+    "registeredRedactedEntitiesCount": 10,
+    "gitleaksPolicyVerified": true
+  }
+}
