@@ -1,0 +1,349 @@
+{
+  "metadata": {
+    "feature": "F0.3",
+    "title": "MAS Nakit Radar — Depo Yönetişimi, Canlı GitHub Denetimi, Gizlilik Sınırı, AI Dış Veri Politikası ve Zorunlu PR Kontrol Sözleşmesi",
+    "generated_at": "2026-11-28T09:20:00+03:00",
+    "review_reference_sha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "base_sha": "5cae3cb5bb0241ad07d27ec39d6a2d8847c01d2d",
+    "target_branch": "release/production-readiness-2026-11-28",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "github_mutations_executed": 0,
+    "status": "BLOCKED",
+    "status_reason": "Master Plan §4 F0.3 kabul kriteri ('Açık karar varsa BLOCKED') gereği depo görünürlüğünün PUBLIC -> PRIVATE geçişi (G-01), master/main dal koruması ve 8 zorunlu CI check aktivasyonu (G-02), özel depo Actions dakika kotası plan seçimi (G-03) ve hedef Windows host .env.local üzerindeki AI dış veri (AI_FORCE_DETERMINISTIC=0 -> 1 veya açık onay) ile yerel otomatik giriş (MAS_LOCAL_WORKSTATION_AUTOLOGIN=1 -> 0) kararları (G-04, G-05) depo sahibinin açık onay ve komut icrasını beklemektedir."
+  },
+  "github_governance_audit": {
+    "repository": {
+      "nameWithOwner": "aydinogluomer-sys/Mas-Saas",
+      "account_type": "User",
+      "visibility": "PUBLIC",
+      "isPrivate": false,
+      "expected_visibility": "PRIVATE",
+      "defaultBranch": "master",
+      "pushedAt": "2026-11-28T04:26:29Z",
+      "forkCount": 0,
+      "stargazerCount": 0,
+      "subscribersCount": 0,
+      "networkCount": 0,
+      "hasPages": false,
+      "allowForking": true,
+      "deleteBranchOnMerge": false,
+      "webCommitSignoffRequired": false,
+      "remoteBranches": [
+        "feature/standard-import-v2",
+        "fix/p1-prepare-runtime-audit-amplification",
+        "integration/import-v2-release-acceptance",
+        "main",
+        "master",
+        "ops/phase7-operations",
+        "phase17-38-review",
+        "release/production-readiness-hardening",
+        "remediation/v2-hardening",
+        "wave0/stabilize"
+      ],
+      "securityAndAnalysis": {
+        "secret_scanning": "enabled",
+        "secret_scanning_push_protection": "enabled",
+        "dependabot_security_updates": "disabled"
+      }
+    },
+    "branch_protection_and_rulesets": {
+      "master_protection_http_status": 404,
+      "master_protection_message": "Branch not protected",
+      "main_protection_http_status": 404,
+      "main_protection_message": "Branch not protected",
+      "rulesets_http_status": 200,
+      "rulesets_count": 0,
+      "historical_waiver_reference": "docs/release-evidence/governance-waiver.md (2026-08-25, Seçenek C — repo özel ve ücretsiz plandayken HTTP 403 kısıtı nedeniyle alınmıştı; ancak repo şu an PUBLIC olduğu için Seçenek C önkoşulu geçersizdir)",
+      "plan_entitlement_constraint": "GitHub kişisel (User) ücretsiz planında PUBLIC -> PRIVATE geçişi yapıldığında klasik branch protection ve rulesets uçları HTTP 403 ('Upgrade to GitHub Pro or make this repository public to enable this feature') döndürür. Özel depoda sunucu-tarafı 8 zorunlu check ve force-push engeli için GitHub Pro/Team yükseltmesi (Seçenek A — Önerilen) gerekir."
+    },
+    "access_and_collaborators": {
+      "total_collaborators": 1,
+      "owner_admin_count": 1,
+      "external_collaborators_count": 0,
+      "pending_invitations_count": 0,
+      "deploy_keys_count": 0,
+      "webhooks_count": 0,
+      "roles_summary": [
+        {
+          "actor_class": "repository_owner",
+          "account_type": "User",
+          "role_name": "admin",
+          "permissions": {
+            "admin": true,
+            "maintain": true,
+            "push": true,
+            "triage": true,
+            "pull": true
+          }
+        }
+      ]
+    },
+    "actions_permissions_and_ci_quota": {
+      "actions_enabled": true,
+      "allowed_actions": "all",
+      "sha_pinning_required": false,
+      "default_workflow_permissions": "read",
+      "can_approve_pull_request_reviews": false,
+      "billing_api_probe": "HTTP 404 (mevcut gh CLI oturumunda 'user' scope bulunmadığından hesap fatura kotası API üzerinden okunamadı; salt-okunur koşu sürelerinden hesaplandı)",
+      "reference_ci_runs_verified": [
+        {
+          "runId": 46107551790,
+          "branch": "remediation/v2-hardening",
+          "headSha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+          "status": "completed",
+          "conclusion": "success",
+          "createdAt": "2026-11-28T04:26:31Z",
+          "updatedAt": "2026-11-28T04:42:42Z",
+          "wallClockSec": 971,
+          "totalJobDurationSec": 1603,
+          "estimatedBillableUbuntuMinutes": 31,
+          "passedJobs": "8/8",
+          "url": "https://github.com/aydinogluomer-sys/Mas-Saas/actions/runs/46107551790",
+          "jobs": [
+            { "name": "static", "jobId": 140863582774, "conclusion": "success", "durationSec": 87, "estBillableMin": 2 },
+            { "name": "database-migration", "jobId": 140863582609, "conclusion": "success", "durationSec": 110, "estBillableMin": 2 },
+            { "name": "runtime-role-security", "jobId": 140863582840, "conclusion": "success", "durationSec": 45, "estBillableMin": 1 },
+            { "name": "phase-verifies", "jobId": 140863582859, "conclusion": "success", "durationSec": 202, "estBillableMin": 4 },
+            { "name": "build", "jobId": 140863582873, "conclusion": "success", "durationSec": 157, "estBillableMin": 3 },
+            { "name": "e2e-authz", "jobId": 140864217275, "conclusion": "success", "durationSec": 131, "estBillableMin": 3 },
+            { "name": "legacy-semantic-smoke", "jobId": 140864217321, "conclusion": "success", "durationSec": 63, "estBillableMin": 2 },
+            { "name": "interaction-gate", "jobId": 140864217306, "conclusion": "success", "durationSec": 808, "estBillableMin": 14 }
+          ]
+        },
+        {
+          "runId": 46107551450,
+          "branch": "main",
+          "headSha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+          "status": "completed",
+          "conclusion": "success",
+          "wallClockSec": 914,
+          "totalJobDurationSec": 1548,
+          "estimatedBillableUbuntuMinutes": 29,
+          "passedJobs": "8/8",
+          "url": "https://github.com/aydinogluomer-sys/Mas-Saas/actions/runs/46107551450"
+        },
+        {
+          "runId": 46063865635,
+          "branch": "master",
+          "headSha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+          "status": "completed",
+          "conclusion": "success",
+          "wallClockSec": 956,
+          "totalJobDurationSec": 1614,
+          "estimatedBillableUbuntuMinutes": 30,
+          "passedJobs": "8/8",
+          "url": "https://github.com/aydinogluomer-sys/Mas-Saas/actions/runs/46063865635"
+        }
+      ],
+      "mandatory_8_ci_checks": [
+        "static",
+        "database-migration",
+        "runtime-role-security",
+        "phase-verifies",
+        "build",
+        "e2e-authz",
+        "legacy-semantic-smoke",
+        "interaction-gate"
+      ],
+      "private_repo_quota_impact": {
+        "avg_billable_minutes_per_8_job_run": 30,
+        "github_free_monthly_minutes": 2000,
+        "github_free_est_full_runs_per_month": 64,
+        "github_pro_monthly_minutes": 3000,
+        "github_pro_est_full_runs_per_month": 96,
+        "dual_trigger_note": ".github/workflows/ci.yml içinde hem 'push' hem 'pull_request' filtresiz açık olduğundan açık bir PR dalına yapılan her push 2 koşu (~60 dk) tüketebilir; özel depoya geçiş sonrası push tetikleyicisinin yalnız [master, main, 'release/**'] dallarıyla sınırlandırılması önerilir."
+      }
+    }
+  },
+  "secret_and_sensitive_data_boundary": {
+    "automated_secret_scan": {
+      "command": "tsx scripts/ci/verify-secret-exposure.ts",
+      "policy_file": ".gitleaks.toml",
+      "compiled_rules_count": 12,
+      "self_test_positive_detected": "8/8",
+      "self_test_negative_allowlisted": "5/5",
+      "tracked_files_scanned": 1671,
+      "text_files_evaluated": 1367,
+      "forbidden_tracked_paths": 0,
+      "secret_findings": 0,
+      "verdict": "PASS"
+    },
+    "directory_boundary_audit": [
+      {
+        "scope": "docs/release-evidence/pr-2026-11-28/**",
+        "classification": "NEW_RELEASE_EVIDENCE",
+        "unmasked_full_ibans": 0,
+        "contextual_vkn_tckn": 0,
+        "secrets_or_tokens": 0,
+        "real_company_counterparty_names": 0,
+        "workstation_user_paths": 0,
+        "verdict": "CLEAN_PUBLIC_SAFE"
+      },
+      {
+        "scope": "docs/operations/**",
+        "classification": "V2_OPERATIONS_RUNBOOK",
+        "files_count": 1,
+        "unmasked_full_ibans": 0,
+        "contextual_vkn_tckn": 0,
+        "secrets_or_tokens": 0,
+        "real_company_counterparty_names": 0,
+        "workstation_user_paths": 0,
+        "verdict": "CLEAN_REDACTED"
+      },
+      {
+        "scope": "docs/remediation/** & docs/release-evidence/** (pre-2026-11-28 historical)",
+        "classification": "HISTORICAL_BASELINE_ARTIFACTS",
+        "unmasked_full_ibans": 0,
+        "contextual_vkn_tckn": 0,
+        "secrets_or_tokens": 0,
+        "historical_category_b_c_exposure": "V1 adli raporları (docs/remediation/*.md, SHA 399f110b) ve eski p24b keşif dökümleri (docs/release-evidence/final-production-readiness/p24b-discovery/*.json) gerçek operasyonel cari/kart hamili etiketleri, TRY tutarları, canlı DB satır UUID'leri ve iş istasyonu dosya yolları içerir (bkz. docs/security/repository-exposure-review.md). Git geçmişini yeniden yazmak (git filter-repo) denetim SHA zincirini bozacağından, yetkili sınır koruması deponun PRIVATE yapılmasıyla (G-01) sağlanır.",
+        "verdict": "CONTAINED_UPON_PRIVATE_REPO"
+      }
+    ]
+  },
+  "env_and_ai_external_data_policy": {
+    "code_contract": {
+      "env_module": "src/lib/env.ts",
+      "ai_engine_module": "src/lib/ai/engine.ts",
+      "ai_rules_module": "src/lib/ai/rules.ts",
+      "template_file": ".env.example",
+      "default_ai_force_deterministic": true,
+      "missing_openai_key_behavior": "OPENAI_API_KEY tanımsız veya boş olduğunda callOpenAI() ağ çağrısı yapmadan null döner ve yanıt yerel deterministik şablondan (buildDeterministicAnswer) üretilir.",
+      "mutation_intent_guard": "mutationIntent(question) eşleştiğinde AI_FORCE_DETERMINISTIC=0 olsa dahi dış model çağrılmaz; yalnız yerel deterministik açıklama döner ve finansal tablolar mutasyona uğratılmaz.",
+      "role_scoping_guard": "scopeFactsForRole(role, facts) yetkisiz rotalara ait DecisionFact kayıtlarını hem deterministik metinden hem dış model isteminden (en fazla 7 seçili fact özeti) çıkarır.",
+      "boundary_verify_gate": {
+        "command": "tsx scripts/boundary-verify.ts",
+        "checks_passed": "8/8",
+        "egress_allowlist": [
+          "src/lib/ai/engine.ts",
+          "src/lib/fx/provider.ts",
+          "src/lib/integrations/types.ts",
+          "src/lib/reminders/transport.ts"
+        ]
+      }
+    },
+    "target_host_env_local_audit": {
+      "target_path": "<HOST_REPO_ROOT>/.env.local",
+      "exists": true,
+      "git_ignored": true,
+      "raw_values_read_or_logged": false,
+      "defined_key_count": 17,
+      "boolean_and_mode_flags": {
+        "AI_FORCE_DETERMINISTIC": "0",
+        "MAS_LOCAL_PASSWORDLESS": "1",
+        "MAS_LOCAL_WORKSTATION_AUTOLOGIN": "1",
+        "MAS_TCMB_AUTO_SYNC": "<unset>",
+        "MAS_TRUST_PROXY": "<unset>",
+        "MAS_QA_BYPASS_AUTH": "<unset>",
+        "MAS_PG_RUNTIME": "<unset>"
+      },
+      "key_presence": {
+        "DATABASE_URL": true,
+        "MIGRATION_DATABASE_URL": true,
+        "MAS_RADAR_APP_DB_PASSWORD": true,
+        "MAS_PG_RUNTIME": false,
+        "MAS_PG_BIN_DIR": true,
+        "SEED_ADMIN_PASSWORD": false,
+        "MAS_TRUST_PROXY": false,
+        "MAS_QA_BYPASS_AUTH": false,
+        "MAS_LOCAL_PASSWORDLESS": true,
+        "MAS_LOCAL_WORKSTATION_AUTOLOGIN": true,
+        "MAS_TCMB_AUTO_SYNC": false,
+        "TELEGRAM_BOT_TOKEN": true,
+        "TELEGRAM_CHAT_ID": true,
+        "TELEGRAM_INTERNAL_API_KEY": true,
+        "MAS_APP_BASE_URL": true,
+        "EMAIL_API_URL": false,
+        "MAS_ALLOWED_EMAIL_HOSTS": false,
+        "EMAIL_API_KEY": false,
+        "EMAIL_TO": false,
+        "EMAIL_FROM": false,
+        "SMS_API_URL": false,
+        "SMS_API_KEY": false,
+        "WHATSAPP_API_URL": false,
+        "WHATSAPP_API_TOKEN": false,
+        "MAS_ALLOWED_INTEGRATION_HOSTS": false,
+        "OPENAI_API_KEY": true,
+        "OPENAI_MODEL": true,
+        "AI_FORCE_DETERMINISTIC": true,
+        "APP_COMMIT_SHA": false,
+        "APP_BUILD_TIME": false,
+        "DATABASE_POOL_MAX": true,
+        "MAS_ALERT_CHANNELS": true,
+        "POSTGRES_PASSWORD": true,
+        "POSTGRES_USER": true
+      },
+      "governance_drift_findings": [
+        {
+          "id": "ENV-DRIFT-01",
+          "severity": "high",
+          "summary": "Kod ve .env.example varsayılanı AI_FORCE_DETERMINISTIC=1 (kapalı devre) iken hedef host .env.local içinde AI_FORCE_DETERMINISTIC=0 ve OPENAI_API_KEY tanımlıdır; bu durumda mutasyon içermeyen CFO soru-cevap / rapor yorum istekleri seçili DecisionFact özetlerini https://api.openai.com/v1/responses ucuna gönderir. Sahip onayı (kapalı devreye çekme veya açık dış sağlayıcı onayı) zorunludur."
+        },
+        {
+          "id": "ENV-DRIFT-02",
+          "severity": "high",
+          "summary": "Hedef host .env.local içinde MAS_LOCAL_PASSWORDLESS=1 ve MAS_LOCAL_WORKSTATION_AUTOLOGIN=1 aktiftir. localPasswordless NODE_ENV=production altında devre dışı kalsa da src/lib/env.ts içindeki localWorkstationAutologin yalnız NODE_ENV=test kontrolü yaptığından üretim sunucusunda (pnpm start) açık kalır; çok rollü / ikinci operatör geçişi öncesinde kapatılmalıdır."
+        },
+        {
+          "id": "ENV-DRIFT-03",
+          "severity": "low",
+          "summary": "scripts/ops/background-worker.ts tarafından okunan MAS_TCMB_AUTO_SYNC ile host .env.local içinde bulunan MAS_ALERT_CHANNELS, POSTGRES_USER ve POSTGRES_PASSWORD anahtarları src/lib/env.ts şemasında yer almamaktadır (F8.4 / F9.2 devir notu)."
+        }
+      ]
+    }
+  },
+  "owner_decisions_required": [
+    {
+      "id": "G-01",
+      "area": "Depo Görünürlüğü (PUBLIC -> PRIVATE)",
+      "current_state": "visibility=PUBLIC, isPrivate=false, forkCount=0",
+      "blocking": true,
+      "owner_command": "gh repo edit aydinogluomer-sys/Mas-Saas --visibility private --accept-visibility-change-consequences",
+      "verification_command": "gh repo view aydinogluomer-sys/Mas-Saas --json nameWithOwner,visibility,isPrivate"
+    },
+    {
+      "id": "G-02",
+      "area": "Dal Koruması / Ruleset & 8 Zorunlu CI Check (master ve main)",
+      "current_state": "master=404 (korumasız), main=404 (korumasız), rulesets=[] (0 kural)",
+      "blocking": true,
+      "prerequisite": "Özel depoda sunucu-tarafı koruma için GitHub Pro/Team planı aktif olmalıdır (aksi halde GitHub API HTTP 403 döndürür).",
+      "owner_command": "gh api --method PUT repos/aydinogluomer-sys/Mas-Saas/branches/master/protection --input <protection-payload.json> ; gh api --method PUT repos/aydinogluomer-sys/Mas-Saas/branches/main/protection --input <protection-payload.json>",
+      "verification_command": "gh api repos/aydinogluomer-sys/Mas-Saas/branches/master/protection --jq '{strict:.required_status_checks.strict,contexts:.required_status_checks.contexts,enforce_admins:.enforce_admins.enabled,force_push:.allow_force_pushes.enabled,deletions:.allow_deletions.enabled}'"
+    },
+    {
+      "id": "G-03",
+      "area": "Özel Depo GitHub Actions CI Dakika Kotası",
+      "current_state": "8 işli tam CI koşusu ~30-31 ubuntu-latest dakikası tüketiyor (run 46107551790 = 31 dk)",
+      "blocking": true,
+      "owner_command": "gh auth refresh -h github.com -s user ; gh api users/aydinogluomer-sys/settings/billing/actions",
+      "verification_command": "gh run list --repo aydinogluomer-sys/Mas-Saas --limit 1 --json databaseId,status,conclusion"
+    },
+    {
+      "id": "G-04",
+      "area": "AI Dış Veri Politikası (Host .env.local AI_FORCE_DETERMINISTIC)",
+      "current_state": "Host .env.local üzerinde AI_FORCE_DETERMINISTIC=0 ve OPENAI_API_KEY tanımlı (bulut çıkışı açık)",
+      "blocking": true,
+      "owner_command": "Kapalı devre kararı için .env.local içinde AI_FORCE_DETERMINISTIC=1 olarak güncelleyin (veya dış OpenAI API kullanımını kurumsal veri saklama politikasıyla yazılı onaylayın).",
+      "verification_command": "powershell -NoProfile -Command \"Select-String -Path '.env.local' -Pattern '^AI_FORCE_DETERMINISTIC=(0|1)$'\""
+    },
+    {
+      "id": "G-05",
+      "area": "Yerel Parolasız / Otomatik İş İstasyonu Girişi (Host .env.local)",
+      "current_state": "MAS_LOCAL_PASSWORDLESS=1 ve MAS_LOCAL_WORKSTATION_AUTOLOGIN=1 tanımlı",
+      "blocking": true,
+      "owner_command": "Üretim ve ikinci operatör kabulü öncesi .env.local içinde MAS_LOCAL_PASSWORDLESS=0 ve MAS_LOCAL_WORKSTATION_AUTOLOGIN=0 yapın.",
+      "verification_command": "powershell -NoProfile -Command \"Select-String -Path '.env.local' -Pattern '^MAS_LOCAL_(PASSWORDLESS|WORKSTATION_AUTOLOGIN)=(0|1)$'\""
+    }
+  ],
+  "deliverables": [
+    ".github/pull_request_template.md",
+    "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.json",
+    "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.md"
+  ],
+  "rollback": {
+    "git_command": "git revert <result_commit>",
+    "data_impact": "Sıfır veritabanı, sıfır GitHub uzak ayar ve sıfır .env.local mutasyonu; yalnız 3 doküman/şablon dosyası geri alınır."
+  }
+}
