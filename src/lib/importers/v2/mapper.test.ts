@@ -782,3 +782,83 @@ describe("F2.6 · 15_MALIYET kanonik kategori sözlüğü, bilinmeyen kategori i
     expect(paramReviews.some((v) => String(v[5]).includes("15_MALIYET"))).toBe(true);
   });
 });
+
+describe("F2.7 · 16_MAKINE_ROI → machine_assets + machine_roi_snapshots köprüsü ve unrated_foreign_roi_item kalkanı", () => {
+  const ACTOR = "00000000-0000-0000-0000-000000000001";
+
+  it("16_MAKINE_ROI hazır makine satırında machine_assets ile birlikte 12x yıllık machine_roi_snapshots üretir ve perTable sözleşmesini korur", async () => {
+    const fakeWrite = new RecordingFakeClient();
+    const written = await mapWorkbook(asWriter(fakeWrite), parsed, {
+      filename: "f27-roi.xlsx",
+      actorId: ACTOR,
+      evaluationYear: 2026,
+    });
+
+    expect(written.perTable.machine_assets).toEqual({ inserted: 1, updated: 0 });
+    expect("machine_roi_snapshots" in written.perTable).toBe(false);
+
+    const roiSnaps = fakeWrite.inserts("machine_roi_snapshots");
+    expect(roiSnaps).toHaveLength(1);
+    // Awea in fixture: monthly_revenue=40000 (12x=480000), monthly_operating_cost=12000 (12x=144000), net=336000
+    const snapVals = roiSnaps[0]!;
+    expect(snapVals[1]).toBe(2026);
+    expect(snapVals[2]).toBe(480000);
+    expect(snapVals[3]).toBe(144000);
+    expect(snapVals[4]).toBe(336000);
+    expect(snapVals[5]).toBe("calculated");
+    expect(snapVals[9]).toBe(10); // 120 ay / 12 = 10 yıl
+  });
+
+  it("16_MAKINE_ROI kursuz yabancı para (USD) satırında unrated_foreign_roi_item açar, 1:1 TRY snapshot üretmez ve dryRun=write paritesini korur", async () => {
+    const wb = await buildFixtureWorkbook();
+    const ws = wb.getWorksheet("16_MAKINE_ROI")!;
+    const spec = sheetByName("16_MAKINE_ROI")!;
+    const usdRow: Record<string, unknown> = {
+      external_id: "MKN-USD-NORATE",
+      makine_adi: "Mazak 5 Eksen USD",
+      makine_kodu: "MZK-USD-01",
+      alis_tarihi: "2026-06-01",
+      alis_bedeli: 100000,
+      para_birimi: "USD",
+      aylik_gelir: 8000,
+      aylik_operasyon_maliyeti: 3000,
+      yillik_bakim_maliyeti: 2000,
+      faydali_omur_ay: 120,
+      aktif: "EVET",
+    };
+    ws.addRow(spec.columns.map((c) => (c.key in usdRow ? usdRow[c.key] : null)));
+    const p = parseWorkbook(wb);
+
+    const preview = await mapWorkbook(asClient(new ReadOnlyFakeClient()), p, {
+      filename: "unrated-roi.xlsx",
+      actorId: ACTOR,
+      dryRun: true,
+      evaluationYear: 2026,
+    });
+    const fakeWrite = new RecordingFakeClient();
+    const written = await mapWorkbook(asWriter(fakeWrite), p, {
+      filename: "unrated-roi.xlsx",
+      actorId: ACTOR,
+      evaluationYear: 2026,
+    });
+
+    expect(preview.rowsMapped).toBe(written.rowsMapped);
+    expect(preview.reviewsOpened).toBe(written.reviewsOpened);
+    expect(preview.perTable.machine_assets).toEqual(written.perTable.machine_assets);
+
+    const fxRoiReviews = fakeWrite
+      .inserts("mapping_reviews")
+      .filter((v) => v[3] === "unrated_foreign_roi_item");
+    expect(fxRoiReviews).toHaveLength(1);
+    expect(fxRoiReviews[0]![4]).toBe("medium");
+    expect(String(fxRoiReviews[0]![5])).toContain("USD");
+
+    const roiSnaps = fakeWrite.inserts("machine_roi_snapshots");
+    expect(roiSnaps).toHaveLength(2);
+    const usdSnap = roiSnaps[1]!;
+    expect(usdSnap[2]).toBeNull(); // revenue TRY = null (asla 1:1 96.000 değil!)
+    expect(usdSnap[3]).toBeNull(); // cost TRY = null
+    expect(usdSnap[4]).toBeNull(); // remaining TRY = null
+    expect(usdSnap[5]).toBe("needs_review");
+  });
+});

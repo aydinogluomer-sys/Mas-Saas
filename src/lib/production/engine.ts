@@ -14,7 +14,16 @@ import {
 import type { CellVal, RowJson } from "@/lib/importers/row-utils";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
 import { decimal, divOrNull, formatMoney, money, moneyOrNull, mul, rate, rateOrNull, ratioOrNull } from "@/lib/money";
-import { breakEvenTLPerMin, partProfitability } from "./rules";
+import {
+  breakEvenTLPerMin,
+  evaluateMachineAnnualizedRoi,
+  partProfitability,
+  resolveMachinePeriodBasis,
+  type MachinePeriodBasis,
+  type MachineRoiApplicability,
+  type MachineRoiMissingField,
+} from "./rules";
+import { istanbulDateISO } from "@/lib/time/istanbul";
 import { isMissingSchemaError, sourceRevenue } from "./source-revenue";
 import { loadBomSummaries } from "./bom";
 import {
@@ -1241,21 +1250,343 @@ export async function loadFinanceCostAllocations(pool: Pool) {
   }>;
 }
 
-export async function loadMachineRoi(pool: Pool) {
+export interface MachineRoiRow {
+  id: string;
+  name: string;
+  machine_code: string | null;
+  currency: string;
+  native_purchase_cost: number | null;
+  purchase_cost: number | null;
+  purchase_date: string | null;
+  monthly_revenue: number | null;
+  monthly_operating_cost: number | null;
+  annual_maintenance_cost: number | null;
+  utilization_rate: number | null;
+  useful_life_months: number | null;
+  is_active: boolean;
+  snapshot_year: number | null;
+  revenue: number | null;
+  cost: number | null;
+  net: number | null;
+  confidence: string | null;
+  simple_roi_ratio: number | null;
+  simple_roi_pct: number | null;
+  payback_years: number | null;
+  payback_months: number | null;
+  period_basis: MachinePeriodBasis;
+  active_months_in_year: number;
+  partial_year_revenue_try: number | null;
+  partial_year_cost_try: number | null;
+  partial_year_net_try: number | null;
+  missing_fields: MachineRoiMissingField[];
+  missing_fx_rate: boolean;
+  review_status: "ready" | "needs_review";
+  applicability: MachineRoiApplicability;
+  comparison_note: string | null;
+  notes: string | null;
+  source_workbook_id: string | null;
+  source_sheet_id: string | null;
+  source_row_id: string | null;
+}
+
+interface RawMachineRoiQueryRow {
+  id: string;
+  name: string;
+  machine_code?: string | null;
+  currency?: string | null;
+  purchase_cost: string | null;
+  purchase_date?: string | null;
+  monthly_revenue?: string | null;
+  monthly_operating_cost?: string | null;
+  annual_maintenance_cost?: string | null;
+  utilization_rate?: string | null;
+  useful_life_months?: number | null;
+  is_active?: boolean | null;
+  snapshot_year: number | null;
+  revenue: string | null;
+  cost: string | null;
+  net: string | null;
+  confidence: string | null;
+  notes?: string | null;
+  source_workbook_id?: string | null;
+  source_sheet_id?: string | null;
+  source_row_id?: string | null;
+}
+
+export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRoiRow[]> {
   try {
-  const r = await pool.query(
-    `select ma.name, ma.purchase_cost,
-            s.snapshot_year, s.revenue, s.cost,
-            s.net_after_tax as net, s.confidence
-     from public.machine_assets ma
-     left join public.machine_roi_snapshots s on s.machine_asset_id = ma.id
-     order by ma.name`,
-  );
-    return r.rows.map((x) => ({
-      ...x,
-      purchase_cost: moneyOrNull(x.purchase_cost), revenue: moneyOrNull(x.revenue),
-      cost: moneyOrNull(x.cost), net: moneyOrNull(x.net),
-    })) as Array<{ name: string; purchase_cost: number | null; snapshot_year: number | null; revenue: number | null; cost: number | null; net: number | null; confidence: string | null }>;
+    const defaultEvalYear = Number(istanbulDateISO().slice(0, 4));
+    const r = await pool
+      .query<RawMachineRoiQueryRow>(
+        `select
+           ma.id::text as id,
+           ma.name,
+           ma.machine_code,
+           ma.currency,
+           ma.purchase_cost::text as purchase_cost,
+           to_char(ma.purchase_date, 'YYYY-MM-DD') as purchase_date,
+           ma.monthly_revenue::text as monthly_revenue,
+           ma.monthly_operating_cost::text as monthly_operating_cost,
+           ma.annual_maintenance_cost::text as annual_maintenance_cost,
+           ma.utilization_rate::text as utilization_rate,
+           ma.useful_life_months,
+           ma.is_active,
+           s.snapshot_year,
+           s.revenue::text as revenue,
+           s.cost::text as cost,
+           s.net_after_tax::text as net,
+           s.confidence,
+           coalesce(s.notes, ma.notes) as notes,
+           s.source_workbook_id::text as source_workbook_id,
+           s.source_sheet_id::text as source_sheet_id,
+           ir.id::text as source_row_id
+         from public.machine_assets ma
+         left join lateral (
+           select ms.*
+             from public.machine_roi_snapshots ms
+            where ms.machine_asset_id = ma.id
+            order by ms.snapshot_year desc nulls last, ms.created_at desc
+            limit 1
+         ) s on true
+         left join lateral (
+           select r2.id
+             from public.import_rows r2
+            where r2.mapped_entity_table = 'machine_assets'
+              and r2.mapped_entity_id = ma.id
+              and (s.source_sheet_id is null or r2.sheet_id = s.source_sheet_id)
+            order by r2.created_at desc
+            limit 1
+         ) ir on true
+         order by ma.name`,
+      )
+      .catch(async (err: unknown) => {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === "42703") {
+          return pool.query<RawMachineRoiQueryRow>(
+            `select ma.id::text as id, ma.name, ma.purchase_cost::text as purchase_cost,
+                    s.snapshot_year, s.revenue::text as revenue, s.cost::text as cost,
+                    s.net_after_tax::text as net, s.confidence
+               from public.machine_assets ma
+               left join public.machine_roi_snapshots s on s.machine_asset_id = ma.id
+              order by ma.name`,
+          );
+        }
+        throw err;
+      });
+
+    const hasForeign = r.rows.some((row) => normalizeCurrency(row.currency) !== "TRY");
+    const spotRates = hasForeign
+      ? await loadLatestSpotRatesToTry(pool)
+      : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+
+    return r.rows.map((x) => {
+      const currency = normalizeCurrency(x.currency);
+      const nativePurchaseCost = moneyOrNull(x.purchase_cost);
+      const monthlyRevenue = moneyOrNull(x.monthly_revenue ?? null);
+      const monthlyOperatingCost = moneyOrNull(x.monthly_operating_cost ?? null);
+      const annualMaintenanceCost = moneyOrNull(x.annual_maintenance_cost ?? null);
+      const utilizationRate = rateOrNull(x.utilization_rate ?? null);
+      const usefulLifeMonths = x.useful_life_months ?? null;
+      const isActive = x.is_active == null ? true : Boolean(x.is_active);
+      const purchaseDate = x.purchase_date ?? null;
+      const evalYear = x.snapshot_year ?? defaultEvalYear;
+
+      const isV2MonthlyModel =
+        monthlyRevenue !== null ||
+        monthlyOperatingCost !== null ||
+        annualMaintenanceCost !== null ||
+        (x.source_row_id != null && x.revenue == null && x.cost == null);
+
+      const fxEntry = currency === "TRY" ? { rate: 1 } : spotRates[currency] ?? null;
+      const missingFxRate = currency !== "TRY" && (!fxEntry || !(fxEntry.rate > 0));
+
+      if (isV2MonthlyModel || currency !== "TRY") {
+        const evalRoi = evaluateMachineAnnualizedRoi({
+          purchaseCost: nativePurchaseCost,
+          monthlyRevenue,
+          monthlyOperatingCost,
+          annualMaintenanceCost,
+          purchaseDate,
+          evaluationYear: evalYear,
+          currency,
+          fxRateToTry: fxEntry?.rate ?? null,
+        });
+
+        // If an operator explicitly overrode annual figures on a TRY machine via manual/CAPEX form,
+        // respect stored snapshot revenue/cost/net; otherwise use the exact V2 evaluation.
+        const hasManualOverrideOnTry =
+          currency === "TRY" &&
+          (x.confidence === "reviewed" || (x.confidence === "calculated" && x.source_sheet_id == null)) &&
+          (x.revenue != null || x.cost != null);
+
+        const revenue = missingFxRate
+          ? null
+          : hasManualOverrideOnTry
+            ? moneyOrNull(x.revenue)
+            : (moneyOrNull(x.revenue) ?? evalRoi.annualRevenueTry);
+        const cost = missingFxRate
+          ? null
+          : hasManualOverrideOnTry
+            ? moneyOrNull(x.cost)
+            : (moneyOrNull(x.cost) ?? evalRoi.annualCostTry);
+        const net = missingFxRate
+          ? null
+          : hasManualOverrideOnTry
+            ? moneyOrNull(x.net)
+            : (moneyOrNull(x.net) ?? evalRoi.annualNetBenefitTry);
+        const purchaseCostTry = evalRoi.purchaseCostTry;
+
+        const capexPos = purchaseCostTry != null && purchaseCostTry > 0;
+        const simpleRoiRatio =
+          capexPos && net != null
+            ? Number(decimal(net).div(purchaseCostTry).round(4, 1).toFixed(4))
+            : null;
+        const simpleRoiPct =
+          capexPos && net != null
+            ? money(decimal(net).div(purchaseCostTry).times(100).toString())
+            : null;
+        const paybackYears =
+          capexPos && net != null && net > 0
+            ? money(decimal(purchaseCostTry).div(net).toString())
+            : null;
+        const paybackMonths =
+          capexPos && net != null && net > 0
+            ? money(decimal(purchaseCostTry).div(net).times(12).toString())
+            : null;
+
+        const reviewStatus: "ready" | "needs_review" =
+          missingFxRate ||
+          (!hasManualOverrideOnTry && evalRoi.reviewStatus === "needs_review") ||
+          revenue == null ||
+          cost == null ||
+          purchaseCostTry == null
+            ? "needs_review"
+            : "ready";
+
+        return {
+          id: x.id,
+          name: x.name,
+          machine_code: x.machine_code ?? null,
+          currency,
+          native_purchase_cost: nativePurchaseCost,
+          purchase_cost: purchaseCostTry,
+          purchase_date: purchaseDate,
+          monthly_revenue: monthlyRevenue,
+          monthly_operating_cost: monthlyOperatingCost,
+          annual_maintenance_cost: annualMaintenanceCost,
+          utilization_rate: utilizationRate,
+          useful_life_months: usefulLifeMonths,
+          is_active: isActive,
+          snapshot_year: x.snapshot_year,
+          revenue,
+          cost,
+          net,
+          confidence: x.confidence,
+          simple_roi_ratio: simpleRoiRatio,
+          simple_roi_pct: simpleRoiPct,
+          payback_years: paybackYears,
+          payback_months: paybackMonths,
+          period_basis: evalRoi.periodBasis,
+          active_months_in_year: evalRoi.activeMonthsInYear,
+          partial_year_revenue_try: evalRoi.partialYearRevenueTry,
+          partial_year_cost_try: evalRoi.partialYearCostTry,
+          partial_year_net_try: evalRoi.partialYearNetTry,
+          missing_fields: hasManualOverrideOnTry ? [] : evalRoi.missingFields,
+          missing_fx_rate: missingFxRate,
+          review_status: reviewStatus,
+          applicability: hasManualOverrideOnTry
+            ? net != null && net > 0 && capexPos
+              ? "applicable_full_run_rate"
+              : "non_positive_net_benefit"
+            : evalRoi.applicability,
+          comparison_note: evalRoi.comparisonNote,
+          notes: x.notes ?? null,
+          source_workbook_id: x.source_workbook_id ?? null,
+          source_sheet_id: x.source_sheet_id ?? null,
+          source_row_id: x.source_row_id ?? null,
+        };
+      }
+
+      // Legacy 9C (`tablo`) or Manual annual-only TRY entry
+      const period = resolveMachinePeriodBasis(purchaseDate, evalYear);
+      const revenue = moneyOrNull(x.revenue);
+      const cost = moneyOrNull(x.cost);
+      const net = moneyOrNull(x.net);
+      const missingLegacyFields: MachineRoiMissingField[] = [];
+      if (nativePurchaseCost == null) missingLegacyFields.push("alis_bedeli");
+      if (revenue == null) missingLegacyFields.push("aylik_gelir");
+      if (cost == null) missingLegacyFields.push("aylik_operasyon_maliyeti");
+
+      const capexPos = nativePurchaseCost != null && nativePurchaseCost > 0;
+      const bothAnnualKnown = revenue != null && cost != null;
+      const simpleRoiRatio =
+        capexPos && bothAnnualKnown && net != null
+          ? Number(decimal(net).div(nativePurchaseCost).round(4, 1).toFixed(4))
+          : null;
+      const simpleRoiPct =
+        capexPos && bothAnnualKnown && net != null
+          ? money(decimal(net).div(nativePurchaseCost).times(100).toString())
+          : null;
+      const paybackYears =
+        capexPos && bothAnnualKnown && net != null && net > 0
+          ? money(decimal(nativePurchaseCost).div(net).toString())
+          : null;
+      const paybackMonths =
+        capexPos && bothAnnualKnown && net != null && net > 0
+          ? money(decimal(nativePurchaseCost).div(net).times(12).toString())
+          : null;
+
+      const reviewStatus: "ready" | "needs_review" =
+        x.confidence === "needs_review" || x.confidence == null || !bothAnnualKnown || !capexPos
+          ? "needs_review"
+          : "ready";
+
+      return {
+        id: x.id,
+        name: x.name,
+        machine_code: x.machine_code ?? null,
+        currency: "TRY",
+        native_purchase_cost: nativePurchaseCost,
+        purchase_cost: nativePurchaseCost,
+        purchase_date: purchaseDate,
+        monthly_revenue: null,
+        monthly_operating_cost: null,
+        annual_maintenance_cost: null,
+        utilization_rate: utilizationRate,
+        useful_life_months: usefulLifeMonths,
+        is_active: isActive,
+        snapshot_year: x.snapshot_year,
+        revenue,
+        cost,
+        net,
+        confidence: x.confidence,
+        simple_roi_ratio: simpleRoiRatio,
+        simple_roi_pct: simpleRoiPct,
+        payback_years: paybackYears,
+        payback_months: paybackMonths,
+        period_basis: period.periodBasis,
+        active_months_in_year: period.activeMonthsInYear,
+        partial_year_revenue_try: null,
+        partial_year_cost_try: null,
+        partial_year_net_try: null,
+        missing_fields: missingLegacyFields,
+        missing_fx_rate: false,
+        review_status: reviewStatus,
+        applicability: !bothAnnualKnown || !capexPos
+          ? "incomplete_monthly_basis"
+          : net != null && net > 0
+            ? "applicable_full_run_rate"
+            : "non_positive_net_benefit",
+        comparison_note:
+          period.periodBasis === "partial_year"
+            ? `Kısmi yıl (${evalYear} içinde ${period.activeMonthsInYear}/12 aktif ay)`
+            : null,
+        notes: x.notes ?? null,
+        source_workbook_id: x.source_workbook_id ?? null,
+        source_sheet_id: x.source_sheet_id ?? null,
+        source_row_id: x.source_row_id ?? null,
+      };
+    });
   } catch (err: unknown) {
     if (isMissingSchemaError(err)) return [];
     throw err;

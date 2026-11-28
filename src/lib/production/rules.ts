@@ -1,7 +1,9 @@
-// Production capacity & cost rules (Phase 7). Pure & deterministic — sources:
-// docs/calculation-rules.md §Capacity/cost + .claude/skills/mas-cost-capacity-analyst.
+// Production capacity & cost rules (Phase 7 + F2.7 Machine ROI). Pure & deterministic — sources:
+// docs/calculation-rules.md §Capacity/cost + .claude/skills/mas-cost-capacity-analyst + DEC-F04-05 (G09).
 // ANALYTICS ONLY: outputs are planning estimates, never accounting truth. null stays
 // null (never 0); stale rates and missing operation time are FLAGGED, never fixed.
+
+import { roundMoney, toDecimal, toDecimalOrNull, type Decimal } from "@/lib/money";
 
 /** Effective monthly minutes = machines × per-machine monthly minutes × efficiency.
  *  Any null input ⇒ null (unknown capacity, never silently 0). */
@@ -195,6 +197,388 @@ export function machineRoi(input: RoiInput): RoiSnapshot {
   const remaining = input.revenue != null && input.cost != null ? input.revenue - input.cost : null;
   const netAfterTax = remaining != null && input.tax != null ? remaining - input.tax : remaining;
   return { remaining, netAfterTax, confidence: "needs_review" };
+}
+
+/* ── F2.7 · V2 16_MAKINE_ROI Annualization, Partial-Year & G09 Contract (DEC-F04-05) ── */
+
+export type MachinePeriodBasis = "full_12m_run_rate" | "partial_year";
+
+export type MachineRoiMissingField =
+  | "alis_bedeli"
+  | "aylik_gelir"
+  | "aylik_operasyon_maliyeti";
+
+export type MachineRoiApplicability =
+  | "applicable_full_run_rate"
+  | "incomplete_monthly_basis"
+  | "partial_year_incomplete"
+  | "non_positive_net_benefit"
+  | "unrated_foreign_currency";
+
+export interface MachinePeriodResolution {
+  periodBasis: MachinePeriodBasis;
+  activeMonthsInYear: number;
+  purchaseYear: number | null;
+  purchaseMonth: number | null;
+}
+
+export interface MachineAnnualizedRoiInput {
+  purchaseCost: number | string | null;
+  monthlyRevenue: number | string | null;
+  monthlyOperatingCost: number | string | null;
+  annualMaintenanceCost?: number | string | null;
+  purchaseDate?: string | null;
+  evaluationYear?: number;
+  observedMonthsCount?: number;
+  currency?: string | null;
+  fxRateToTry?: number | string | null;
+}
+
+export interface MachineAnnualizedRoiEvaluation {
+  currency: string;
+  fxRateUsed: number | null;
+  missingFxRate: boolean;
+  evaluationYear: number;
+  periodBasis: MachinePeriodBasis;
+  activeMonthsInYear: number;
+  missingFields: MachineRoiMissingField[];
+  purchaseCostTry: number | null;
+  annualRevenueTry: number | null;
+  annualCostTry: number | null;
+  annualOperatingNetTry: number | null;
+  annualNetBenefitTry: number | null;
+  partialYearRevenueTry: number | null;
+  partialYearCostTry: number | null;
+  partialYearNetTry: number | null;
+  simpleRoiRatio: number | null;
+  simpleRoiPct: number | null;
+  paybackYears: number | null;
+  paybackMonths: number | null;
+  reviewStatus: "ready" | "needs_review";
+  snapshotConfidence: "calculated" | "needs_review";
+  applicability: MachineRoiApplicability;
+  comparisonNote: string | null;
+}
+
+function roundMoneyNum(value: Decimal): number {
+  return roundMoney(value).toNumber();
+}
+
+function roundRatio4Num(value: Decimal): number {
+  return Number(value.round(4).toFixed(4));
+}
+
+function toBigOrNull(value: number | string | null | undefined): Decimal | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number" && !Number.isFinite(value)) return null;
+  try {
+    return toDecimalOrNull(value);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Distinguishes a full 12-month operating year (`full_12m_run_rate`) from a mid-year / future
+ * acquisition (`partial_year`, `< 12` active months in `evaluationYear`).
+ * - Purchased prior to `evaluationYear` or in January (`YYYY-01-DD`) of `evaluationYear`: 12 active months (`full_12m_run_rate`).
+ * - Purchased in months `02..12` of `evaluationYear`: `13 - month` (`1..11`) active months (`partial_year`).
+ * - Purchased after `evaluationYear`: `0` active months in `evaluationYear` (`partial_year`).
+ */
+export function resolveMachinePeriodBasis(
+  purchaseDateIso: string | null | undefined,
+  evaluationYear: number,
+): MachinePeriodResolution {
+  if (!purchaseDateIso) {
+    return {
+      periodBasis: "full_12m_run_rate",
+      activeMonthsInYear: 12,
+      purchaseYear: null,
+      purchaseMonth: null,
+    };
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(purchaseDateIso.trim());
+  if (!m) {
+    return {
+      periodBasis: "full_12m_run_rate",
+      activeMonthsInYear: 12,
+      purchaseYear: null,
+      purchaseMonth: null,
+    };
+  }
+  const purchaseYear = Number(m[1]);
+  const purchaseMonth = Number(m[2]);
+  if (purchaseMonth < 1 || purchaseMonth > 12) {
+    return {
+      periodBasis: "full_12m_run_rate",
+      activeMonthsInYear: 12,
+      purchaseYear: null,
+      purchaseMonth: null,
+    };
+  }
+  if (purchaseYear < evaluationYear) {
+    return {
+      periodBasis: "full_12m_run_rate",
+      activeMonthsInYear: 12,
+      purchaseYear,
+      purchaseMonth,
+    };
+  }
+  if (purchaseYear > evaluationYear) {
+    return {
+      periodBasis: "partial_year",
+      activeMonthsInYear: 0,
+      purchaseYear,
+      purchaseMonth,
+    };
+  }
+  const activeMonths = 12 - purchaseMonth + 1;
+  return {
+    periodBasis: activeMonths < 12 ? "partial_year" : "full_12m_run_rate",
+    activeMonthsInYear: activeMonths,
+    purchaseYear,
+    purchaseMonth,
+  };
+}
+
+/**
+ * Exact Big.js V2 Machine ROI evaluator (`DEC-F04-05` & `G09`, `BLANK != ZERO`):
+ * - `annualRevenueTry = monthlyRevenue !== null ? 12 × monthlyRevenue : null`
+ * - `annualCostTry = monthlyOperatingCost !== null ? 12 × monthlyOperatingCost + coalesce(annualMaintenanceCost, 0) : null`
+ * - Never assumes 0 for null revenue/cost and never sums unrated foreign currencies 1:1 into TRY.
+ * - Preserves steady-state 12m annual run-rate while explicitly exposing partial-year (`< 12` active months) comparison metrics.
+ */
+export function evaluateMachineAnnualizedRoi(
+  input: MachineAnnualizedRoiInput,
+): MachineAnnualizedRoiEvaluation {
+  const currencyRaw = String(input.currency ?? "TRY").trim().toUpperCase();
+  const currency = /^[A-Z]{3}$/.test(currencyRaw) ? currencyRaw : "TRY";
+  const evaluationYear = input.evaluationYear ?? new Date().getUTCFullYear();
+  const period = resolveMachinePeriodBasis(input.purchaseDate, evaluationYear);
+
+  const capexBig = toBigOrNull(input.purchaseCost);
+  const monthlyRevBig = toBigOrNull(input.monthlyRevenue);
+  const monthlyOpCostBig = toBigOrNull(input.monthlyOperatingCost);
+  const annualMaintBig = toBigOrNull(input.annualMaintenanceCost) ?? toDecimal(0);
+
+  const missingFields: MachineRoiMissingField[] = [];
+  if (capexBig === null) missingFields.push("alis_bedeli");
+  if (monthlyRevBig === null) missingFields.push("aylik_gelir");
+  if (monthlyOpCostBig === null) missingFields.push("aylik_operasyon_maliyeti");
+
+  if (input.observedMonthsCount !== undefined && input.observedMonthsCount < 12) {
+    const obsMonths = Math.max(0, Math.trunc(input.observedMonthsCount));
+    return {
+      currency,
+      fxRateUsed: currency === "TRY" ? 1 : null,
+      missingFxRate: false,
+      evaluationYear,
+      periodBasis: "partial_year",
+      activeMonthsInYear: obsMonths,
+      missingFields,
+      purchaseCostTry: null,
+      annualRevenueTry: null,
+      annualCostTry: null,
+      annualOperatingNetTry: null,
+      annualNetBenefitTry: null,
+      partialYearRevenueTry: null,
+      partialYearCostTry: null,
+      partialYearNetTry: null,
+      simpleRoiRatio: null,
+      simpleRoiPct: null,
+      paybackYears: null,
+      paybackMonths: null,
+      reviewStatus: "needs_review",
+      snapshotConfidence: "needs_review",
+      applicability: "partial_year_incomplete",
+      comparisonNote: `Gözlemlenen dönem ${obsMonths}/12 ay (eksik gözlem yılı; yalın yıllık ROI uygulanmadı).`,
+    };
+  }
+
+  let fxFactor = toDecimal(1);
+  let fxRateUsed: number | null = 1;
+  if (currency !== "TRY") {
+    const rateBig = toBigOrNull(input.fxRateToTry);
+    if (rateBig === null || rateBig.lte(0)) {
+      return {
+        currency,
+        fxRateUsed: null,
+        missingFxRate: true,
+        evaluationYear,
+        periodBasis: period.periodBasis,
+        activeMonthsInYear: period.activeMonthsInYear,
+        missingFields,
+        purchaseCostTry: null,
+        annualRevenueTry: null,
+        annualCostTry: null,
+        annualOperatingNetTry: null,
+        annualNetBenefitTry: null,
+        partialYearRevenueTry: null,
+        partialYearCostTry: null,
+        partialYearNetTry: null,
+        simpleRoiRatio: null,
+        simpleRoiPct: null,
+        paybackYears: null,
+        paybackMonths: null,
+        reviewStatus: "needs_review",
+        snapshotConfidence: "needs_review",
+        applicability: "unrated_foreign_currency",
+        comparisonNote: `${currency} para birimi için güncel TCMB döviz kuru yok; 1:1 TRY çevrimi yapılmadı.`,
+      };
+    }
+    fxFactor = rateBig;
+    fxRateUsed = roundRatio4Num(rateBig);
+  }
+
+  const purchaseCostDec =
+    capexBig !== null ? roundMoney(capexBig.times(fxFactor)) : null;
+  const annualRevDec =
+    monthlyRevBig !== null
+      ? roundMoney(monthlyRevBig.times(12).times(fxFactor))
+      : null;
+  const annualCostDec =
+    monthlyOpCostBig !== null
+      ? roundMoney(
+          monthlyOpCostBig
+            .times(12)
+            .plus(annualMaintBig)
+            .times(fxFactor),
+        )
+      : null;
+
+  const operatingNetDec =
+    annualRevDec !== null && annualCostDec !== null
+      ? roundMoney(annualRevDec.minus(annualCostDec))
+      : null;
+
+  let partialYearRevenueTry: number | null = null;
+  let partialYearCostTry: number | null = null;
+  let partialYearNetTry: number | null = null;
+  if (period.periodBasis === "partial_year") {
+    const mCount = period.activeMonthsInYear;
+    const pRevDec =
+      monthlyRevBig !== null
+        ? roundMoney(monthlyRevBig.times(mCount).times(fxFactor))
+        : null;
+    const pCostDec =
+      monthlyOpCostBig !== null
+        ? roundMoney(
+            monthlyOpCostBig
+              .times(mCount)
+              .plus(annualMaintBig.times(mCount).div(12))
+              .times(fxFactor),
+          )
+        : null;
+    partialYearRevenueTry = pRevDec !== null ? roundMoneyNum(pRevDec) : null;
+    partialYearCostTry = pCostDec !== null ? roundMoneyNum(pCostDec) : null;
+    partialYearNetTry =
+      pRevDec !== null && pCostDec !== null ? roundMoneyNum(pRevDec.minus(pCostDec)) : null;
+  }
+
+  const partialNote =
+    period.periodBasis === "partial_year"
+      ? `Kısmi yıl (${evaluationYear} içinde ${period.activeMonthsInYear}/12 aktif ay; karşılaştırma için 12 ay yıllıklandırılmış çalışma hızı baz alındı)`
+      : null;
+
+  if (purchaseCostDec === null || annualRevDec === null || annualCostDec === null) {
+    const missingNote =
+      missingFields.length > 0 ? `Eksik alan: ${missingFields.join(", ")}` : null;
+    const combinedNote = [partialNote, missingNote].filter(Boolean).join(" · ") || null;
+    return {
+      currency,
+      fxRateUsed,
+      missingFxRate: false,
+      evaluationYear,
+      periodBasis: period.periodBasis,
+      activeMonthsInYear: period.activeMonthsInYear,
+      missingFields,
+      purchaseCostTry: purchaseCostDec !== null ? roundMoneyNum(purchaseCostDec) : null,
+      annualRevenueTry: annualRevDec !== null ? roundMoneyNum(annualRevDec) : null,
+      annualCostTry: annualCostDec !== null ? roundMoneyNum(annualCostDec) : null,
+      annualOperatingNetTry: operatingNetDec !== null ? roundMoneyNum(operatingNetDec) : null,
+      annualNetBenefitTry: null,
+      partialYearRevenueTry,
+      partialYearCostTry,
+      partialYearNetTry,
+      simpleRoiRatio: null,
+      simpleRoiPct: null,
+      paybackYears: null,
+      paybackMonths: null,
+      reviewStatus: "needs_review",
+      snapshotConfidence: "needs_review",
+      applicability: "incomplete_monthly_basis",
+      comparisonNote: combinedNote,
+    };
+  }
+
+  const netDec = operatingNetDec!;
+  const purchaseCostTry = roundMoneyNum(purchaseCostDec);
+  const annualRevenueTry = roundMoneyNum(annualRevDec);
+  const annualCostTry = roundMoneyNum(annualCostDec);
+  const annualNetBenefitTry = roundMoneyNum(netDec);
+
+  if (purchaseCostDec.lte(0) || netDec.lte(0)) {
+    const nonPosRoiRatio = purchaseCostDec.gt(0) ? roundRatio4Num(netDec.div(purchaseCostDec)) : null;
+    const nonPosRoiPct =
+      purchaseCostDec.gt(0) ? roundMoneyNum(netDec.div(purchaseCostDec).times(100)) : null;
+    const hasValidCapex = purchaseCostDec.gt(0);
+    return {
+      currency,
+      fxRateUsed,
+      missingFxRate: false,
+      evaluationYear,
+      periodBasis: period.periodBasis,
+      activeMonthsInYear: period.activeMonthsInYear,
+      missingFields,
+      purchaseCostTry,
+      annualRevenueTry,
+      annualCostTry,
+      annualOperatingNetTry: annualNetBenefitTry,
+      annualNetBenefitTry,
+      partialYearRevenueTry,
+      partialYearCostTry,
+      partialYearNetTry,
+      simpleRoiRatio: nonPosRoiRatio,
+      simpleRoiPct: nonPosRoiPct,
+      paybackYears: null,
+      paybackMonths: null,
+      reviewStatus: hasValidCapex ? "ready" : "needs_review",
+      snapshotConfidence: hasValidCapex ? "calculated" : "needs_review",
+      applicability: "non_positive_net_benefit",
+      comparisonNote: partialNote,
+    };
+  }
+
+  const simpleRoiRatio = roundRatio4Num(netDec.div(purchaseCostDec));
+  const simpleRoiPct = roundMoneyNum(netDec.div(purchaseCostDec).times(100));
+  const paybackYears = roundMoneyNum(purchaseCostDec.div(netDec));
+  const paybackMonths = roundMoneyNum(purchaseCostDec.div(netDec).times(12));
+
+  return {
+    currency,
+    fxRateUsed,
+    missingFxRate: false,
+    evaluationYear,
+    periodBasis: period.periodBasis,
+    activeMonthsInYear: period.activeMonthsInYear,
+    missingFields,
+    purchaseCostTry,
+    annualRevenueTry,
+    annualCostTry,
+    annualOperatingNetTry: annualNetBenefitTry,
+    annualNetBenefitTry,
+    partialYearRevenueTry,
+    partialYearCostTry,
+    partialYearNetTry,
+    simpleRoiRatio,
+    simpleRoiPct,
+    paybackYears,
+    paybackMonths,
+    reviewStatus: "ready",
+    snapshotConfidence: "calculated",
+    applicability: "applicable_full_run_rate",
+    comparisonNote: partialNote,
+  };
 }
 
 /* ── theoretical vs actual revenue gap (capacity revenue vs cashflow income) ── */

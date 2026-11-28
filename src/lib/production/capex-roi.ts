@@ -3,8 +3,20 @@ import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, money, rateOrNull } from "@/lib/money";
+import { istanbulDateISO } from "@/lib/time/istanbul";
 import { parseOrThrow } from "@/lib/validation";
-import type { Queryable } from "./fx-rates";
+import {
+  loadLatestSpotRatesToTry,
+  normalizeCurrency,
+  type Queryable,
+} from "./fx-rates";
+import {
+  evaluateMachineAnnualizedRoi,
+  resolveMachinePeriodBasis,
+  type MachinePeriodBasis,
+  type MachineRoiApplicability,
+  type MachineRoiMissingField,
+} from "./rules";
 
 const round2 = money;
 const numOrNull = rateOrNull;
@@ -219,12 +231,19 @@ export interface CapexRoiSnapshotRow {
   assetId: string;
   machineCode: string | null;
   machineName: string;
+  currency: string;
+  nativePurchaseCost: number | null;
+  purchaseDate: string | null;
   snapshotYear: number | null;
   purchaseCostTry: number | null;
   usefulLifeYears: number | null;
   discountRatePct: number | null;
   annualRevenueTry: number | null;
   annualCostTry: number | null;
+  annualNetBenefitTry: number | null;
+  simpleRoiRatio: number | null;
+  simpleRoiPct: number | null;
+  simplePaybackYears: number | null;
   annualDepreciationTry: number | null;
   taxShieldAmountTry: number | null;
   netAfterTaxTry: number | null;
@@ -232,6 +251,19 @@ export interface CapexRoiSnapshotRow {
   irrPct: number | null;
   paybackMonths: number | null;
   discountedPaybackMonths: number | null;
+  periodBasis: MachinePeriodBasis;
+  activeMonthsInYear: number;
+  partialYearRevenueTry: number | null;
+  partialYearCostTry: number | null;
+  partialYearNetTry: number | null;
+  missingFields: MachineRoiMissingField[];
+  missingFxRate: boolean;
+  reviewStatus: "ready" | "needs_review";
+  applicability: MachineRoiApplicability;
+  comparisonNote: string | null;
+  sourceWorkbookId: string | null;
+  sourceSheetId: string | null;
+  sourceRowId: string | null;
   confidence: string;
   notes: string | null;
 }
@@ -257,11 +289,17 @@ export const capexSimulationFormSchema = z.object({
 
 export async function loadCapexRoiSnapshots(client: Queryable): Promise<CapexRoiSnapshotRow[]> {
   try {
+    const defaultEvalYear = Number(istanbulDateISO().slice(0, 4));
     const res = await client.query<{
       snapshot_id: string;
       asset_id: string;
       machine_code: string | null;
       machine_name: string;
+      currency: string | null;
+      purchase_date: string | null;
+      monthly_revenue: string | null;
+      monthly_operating_cost: string | null;
+      annual_maintenance_cost: string | null;
       snapshot_year: number | null;
       purchase_cost: string | null;
       useful_life_years: number | null;
@@ -274,19 +312,26 @@ export async function loadCapexRoiSnapshots(client: Queryable): Promise<CapexRoi
       net_after_tax: string | null;
       npv_try: string | null;
       irr_pct: string | null;
-      payback_months: string | null;
       discounted_payback_months: string | null;
       confidence: string;
       notes: string | null;
+      source_workbook_id: string | null;
+      source_sheet_id: string | null;
+      source_row_id: string | null;
     }>(
       `select
          s.id::text as snapshot_id,
          a.id::text as asset_id,
          a.machine_code,
          a.name as machine_name,
+         a.currency,
+         to_char(a.purchase_date, 'YYYY-MM-DD') as purchase_date,
+         a.monthly_revenue::text as monthly_revenue,
+         a.monthly_operating_cost::text as monthly_operating_cost,
+         a.annual_maintenance_cost::text as annual_maintenance_cost,
          s.snapshot_year,
          a.purchase_cost::text,
-         coalesce(s.useful_life_years, case when a.useful_life_months is not null and a.useful_life_months >= 12 then round(a.useful_life_months / 12.0)::int else null end) as useful_life_years,
+         coalesce(s.useful_life_years, case when a.useful_life_months is not null and a.useful_life_months >= 12 then least(30, greatest(1, round(a.useful_life_months / 12.0)::int)) else null end) as useful_life_years,
          a.useful_life_months,
          s.discount_rate_pct::text,
          s.revenue::text as annual_revenue,
@@ -298,23 +343,92 @@ export async function loadCapexRoiSnapshots(client: Queryable): Promise<CapexRoi
          s.irr_pct::text,
          s.discounted_payback_months::text,
          s.confidence,
-         coalesce(s.notes, a.notes) as notes
+         coalesce(s.notes, a.notes) as notes,
+         s.source_workbook_id::text as source_workbook_id,
+         s.source_sheet_id::text as source_sheet_id,
+         ir.id::text as source_row_id
        from public.machine_roi_snapshots s
        join public.machine_assets a on a.id = s.machine_asset_id
+       left join lateral (
+         select r2.id
+           from public.import_rows r2
+          where r2.mapped_entity_table = 'machine_assets'
+            and r2.mapped_entity_id = a.id
+            and (s.source_sheet_id is null or r2.sheet_id = s.source_sheet_id)
+          order by r2.created_at desc
+          limit 1
+       ) ir on true
        order by s.created_at desc, a.name asc`,
     );
 
-    return (res.rows ?? []).map((r) => {
-      const purchaseCostTry = numOrNull(r.purchase_cost);
-      const usefulLifeYears = r.useful_life_years != null ? Number(r.useful_life_years) : null;
-      const discountRatePct = numOrNull(r.discount_rate_pct);
-      const annualRevenueTry = numOrNull(r.annual_revenue);
-      const annualCostTry = numOrNull(r.annual_cost);
-      const netAfterTaxRaw = numOrNull(r.net_after_tax);
+    const rows = res.rows ?? [];
+    const hasForeign = rows.some((row) => normalizeCurrency(row.currency) !== "TRY");
+    const spotRates = hasForeign
+      ? await loadLatestSpotRatesToTry(client)
+      : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
 
-      // Compute on-the-fly fallback if legacy snapshot predates 0118 columns AND has purchase_cost + revenue + cost
+    return rows.map((r) => {
+      const currency = normalizeCurrency(r.currency);
+      const nativePurchaseCost = numOrNull(r.purchase_cost);
+      const purchaseDate = r.purchase_date ?? null;
+      const evalYear = r.snapshot_year ?? defaultEvalYear;
+      const monthlyRevenue = numOrNull(r.monthly_revenue);
+      const monthlyOperatingCost = numOrNull(r.monthly_operating_cost);
+      const annualMaintenanceCost = numOrNull(r.annual_maintenance_cost);
+
+      const fxEntry = currency === "TRY" ? { rate: 1 } : spotRates[currency] ?? null;
+      const missingFxRate = currency !== "TRY" && (!fxEntry || !(fxEntry.rate > 0));
+
+      const evalRoi = evaluateMachineAnnualizedRoi({
+        purchaseCost: nativePurchaseCost,
+        monthlyRevenue,
+        monthlyOperatingCost,
+        annualMaintenanceCost,
+        purchaseDate,
+        evaluationYear: evalYear,
+        currency,
+        fxRateToTry: fxEntry?.rate ?? null,
+      });
+
+      const isExplicitCapexOrManualTry =
+        currency === "TRY" &&
+        (r.npv_try != null || r.confidence === "reviewed") &&
+        (r.annual_revenue != null || r.annual_cost != null);
+      const isLegacyTabloTry =
+        currency === "TRY" &&
+        monthlyRevenue == null &&
+        monthlyOperatingCost == null &&
+        annualMaintenanceCost == null &&
+        (r.annual_revenue != null || r.annual_cost != null);
+
+      const purchaseCostTry = missingFxRate
+        ? null
+        : currency === "TRY"
+          ? (nativePurchaseCost != null ? round2(decimal(nativePurchaseCost)) : null)
+          : evalRoi.purchaseCostTry;
+
+      const usefulLifeYears = r.useful_life_years != null ? Number(r.useful_life_years) : null;
+      const discountRatePct = missingFxRate ? null : numOrNull(r.discount_rate_pct);
+      const annualRevenueTry = missingFxRate
+        ? null
+        : isExplicitCapexOrManualTry || isLegacyTabloTry
+          ? numOrNull(r.annual_revenue)
+          : (numOrNull(r.annual_revenue) ?? evalRoi.annualRevenueTry);
+      const annualCostTry = missingFxRate
+        ? null
+        : isExplicitCapexOrManualTry || isLegacyTabloTry
+          ? numOrNull(r.annual_cost)
+          : (numOrNull(r.annual_cost) ?? evalRoi.annualCostTry);
+      const netAfterTaxRaw = missingFxRate
+        ? null
+        : isExplicitCapexOrManualTry || isLegacyTabloTry
+          ? numOrNull(r.net_after_tax)
+          : (numOrNull(r.net_after_tax) ?? evalRoi.annualNetBenefitTry);
+
+      // Compute on-the-fly fallback if snapshot predates/omits 0118 NPV columns AND has complete rated TRY inputs
       let computedFallback: CapexFeasibilityResult | null = null;
       if (
+        !missingFxRate &&
         r.npv_try == null &&
         purchaseCostTry != null &&
         purchaseCostTry > 0 &&
@@ -330,33 +444,111 @@ export async function loadCapexRoiSnapshots(client: Queryable): Promise<CapexRoi
         });
       }
 
-      const netAfterTaxTry = netAfterTaxRaw ?? computedFallback?.annualAfterTaxCashFlowTry ?? null;
+      const annualNetBenefitTry =
+        annualRevenueTry != null && annualCostTry != null
+          ? round2(decimal(annualRevenueTry).minus(annualCostTry))
+          : null;
+      const netAfterTaxTry = missingFxRate
+        ? null
+        : (netAfterTaxRaw ?? computedFallback?.annualAfterTaxCashFlowTry ?? null);
+
+      const capexPos = purchaseCostTry != null && purchaseCostTry > 0;
+      const simpleRoiRatio =
+        capexPos && annualNetBenefitTry != null
+          ? Number(decimal(annualNetBenefitTry).div(purchaseCostTry).round(4, 1).toFixed(4))
+          : null;
+      const simpleRoiPct =
+        capexPos && annualNetBenefitTry != null
+          ? round2(decimal(annualNetBenefitTry).div(purchaseCostTry).times(100))
+          : null;
+      const simplePaybackYears =
+        capexPos && annualNetBenefitTry != null && annualNetBenefitTry > 0
+          ? round2(decimal(purchaseCostTry).div(annualNetBenefitTry))
+          : null;
+
       const derivedPaybackMonths =
-        purchaseCostTry != null && purchaseCostTry > 0 && netAfterTaxTry != null && netAfterTaxTry > 0
+        capexPos && netAfterTaxTry != null && netAfterTaxTry > 0
           ? round2(decimal(purchaseCostTry).div(decimal(netAfterTaxTry)).times(12))
           : null;
+
+      const period = resolveMachinePeriodBasis(purchaseDate, evalYear);
+      const missingFields: MachineRoiMissingField[] =
+        isExplicitCapexOrManualTry || isLegacyTabloTry
+          ? [
+              ...(purchaseCostTry == null ? (["alis_bedeli"] as const) : []),
+              ...(annualRevenueTry == null ? (["aylik_gelir"] as const) : []),
+              ...(annualCostTry == null ? (["aylik_operasyon_maliyeti"] as const) : []),
+            ]
+          : evalRoi.missingFields;
+
+      const reviewStatus: "ready" | "needs_review" =
+        missingFxRate ||
+        (isLegacyTabloTry && r.confidence === "needs_review") ||
+        (!isExplicitCapexOrManualTry && !isLegacyTabloTry && evalRoi.reviewStatus === "needs_review") ||
+        annualRevenueTry == null ||
+        annualCostTry == null ||
+        purchaseCostTry == null
+          ? "needs_review"
+          : "ready";
+
+      const applicability: MachineRoiApplicability = missingFxRate
+        ? "unrated_foreign_currency"
+        : annualRevenueTry == null || annualCostTry == null || purchaseCostTry == null
+          ? "incomplete_monthly_basis"
+          : annualNetBenefitTry != null && annualNetBenefitTry > 0 && capexPos
+            ? "applicable_full_run_rate"
+            : "non_positive_net_benefit";
 
       return {
         snapshotId: r.snapshot_id,
         assetId: r.asset_id,
         machineCode: r.machine_code,
         machineName: r.machine_name,
+        currency,
+        nativePurchaseCost,
+        purchaseDate,
         snapshotYear: r.snapshot_year,
         purchaseCostTry,
         usefulLifeYears: usefulLifeYears ?? computedFallback?.usefulLifeYears ?? null,
-        discountRatePct: discountRatePct ?? computedFallback?.discountRatePct ?? null,
+        discountRatePct: missingFxRate ? null : (discountRatePct ?? computedFallback?.discountRatePct ?? null),
         annualRevenueTry,
         annualCostTry,
-        annualDepreciationTry:
-          numOrNull(r.annual_depreciation) ?? computedFallback?.annualDepreciationTry ?? null,
-        taxShieldAmountTry:
-          numOrNull(r.tax_shield_amount) ?? computedFallback?.taxShieldAmountTry ?? null,
+        annualNetBenefitTry,
+        simpleRoiRatio,
+        simpleRoiPct,
+        simplePaybackYears,
+        annualDepreciationTry: missingFxRate
+          ? null
+          : (numOrNull(r.annual_depreciation) ?? computedFallback?.annualDepreciationTry ?? null),
+        taxShieldAmountTry: missingFxRate
+          ? null
+          : (numOrNull(r.tax_shield_amount) ?? computedFallback?.taxShieldAmountTry ?? null),
         netAfterTaxTry,
-        npvTry: numOrNull(r.npv_try) ?? computedFallback?.npvTry ?? null,
-        irrPct: numOrNull(r.irr_pct) ?? computedFallback?.irrPct ?? null,
-        paybackMonths: derivedPaybackMonths ?? computedFallback?.simplePaybackMonths ?? null,
-        discountedPaybackMonths:
-          numOrNull(r.discounted_payback_months) ?? computedFallback?.discountedPaybackMonths ?? null,
+        npvTry: missingFxRate
+          ? null
+          : (numOrNull(r.npv_try) ?? computedFallback?.npvTry ?? null),
+        irrPct: missingFxRate
+          ? null
+          : (numOrNull(r.irr_pct) ?? computedFallback?.irrPct ?? null),
+        paybackMonths: missingFxRate
+          ? null
+          : (derivedPaybackMonths ?? computedFallback?.simplePaybackMonths ?? null),
+        discountedPaybackMonths: missingFxRate
+          ? null
+          : (numOrNull(r.discounted_payback_months) ?? computedFallback?.discountedPaybackMonths ?? null),
+        periodBasis: period.periodBasis,
+        activeMonthsInYear: period.activeMonthsInYear,
+        partialYearRevenueTry: evalRoi.partialYearRevenueTry,
+        partialYearCostTry: evalRoi.partialYearCostTry,
+        partialYearNetTry: evalRoi.partialYearNetTry,
+        missingFields,
+        missingFxRate,
+        reviewStatus,
+        applicability,
+        comparisonNote: evalRoi.comparisonNote,
+        sourceWorkbookId: r.source_workbook_id,
+        sourceSheetId: r.source_sheet_id,
+        sourceRowId: r.source_row_id,
         confidence: r.confidence,
         notes: r.notes,
       };

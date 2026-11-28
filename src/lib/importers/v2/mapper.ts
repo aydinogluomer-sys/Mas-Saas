@@ -34,6 +34,8 @@ import {
   normalizeCurrency,
   type SpotRateMap,
 } from "../../production/fx-rates";
+import { evaluateMachineAnnualizedRoi } from "../../production/rules";
+import { istanbulDateISO } from "../../time/istanbul";
 import { toDecimal } from "../../money";
 import { sheetByName } from "./contract";
 import type { WorkbookParseResult, SheetResult, ParsedRow, Issue, Severity } from "./parser";
@@ -108,6 +110,11 @@ export interface MapperOptions {
    * gerçeğin zamanla ayrışması demekti.
    */
   dryRun?: boolean;
+  /**
+   * 16_MAKINE_ROI yıllık snapshot baz yılı (`snapshot_year`). Verilmezse cari `Europe/Istanbul`
+   * takvim yılı kullanılır (`DEC-F04-05`).
+   */
+  evaluationYear?: number;
 }
 
 export interface TableOutcome {
@@ -157,7 +164,8 @@ export type MapperIssue = Omit<Issue, "type"> & {
     | Issue["type"]
     | "cross_source_invoice_conflict"
     | "unknown_cost_category"
-    | "unrated_foreign_cost_item";
+    | "unrated_foreign_cost_item"
+    | "unrated_foreign_roi_item";
 };
 
 /**
@@ -241,10 +249,13 @@ export interface WriteContext {
   importRowId: string;
   actorId: string;
   legalEntityId?: string | null;
+  spotRates?: SpotRateMap;
+  evaluationYear?: number;
   seenBankFingerprints?: Map<string, number>;
   seenCrossChannelBankIds?: Set<string>;
   seenPartCodes?: Set<string>;
   seenCostItemKeys?: Set<string>;
+  seenMachineNames?: Set<string>;
 }
 
 /**
@@ -1748,30 +1759,159 @@ const writeProductionPart: FamilyWriter = async (ctx, row, entityId) => {
   }, false);
 };
 
-/* ── 16 · Makine ─────────────────────────────────────────────────────────────────────── */
+/* ── 16 · Makine & Yıllık ROI Snapshot Köprüsü (F2.7 / FND-02 / DEC-F04-05 / G09) ───── */
+
+interface MachineRoiRowInspection {
+  unratedFxIssue: MapperIssue | null;
+}
+
+function inspectMachineRoiSheetRows(
+  sheet: SheetResult,
+  spotRates: SpotRateMap,
+): Map<ParsedRow, MachineRoiRowInspection> {
+  const out = new Map<ParsedRow, MachineRoiRowInspection>();
+  if (sheet.family !== "machine_roi") return out;
+
+  for (const row of sheet.rows) {
+    if (row.status !== "ready") continue;
+    const ccy = normalizeCurrency(str(row.values.para_birimi) ?? "TRY");
+    let unratedFxIssue: MapperIssue | null = null;
+    if (ccy !== "TRY" && !(spotRates[ccy] && spotRates[ccy].rate > 0)) {
+      unratedFxIssue = {
+        type: "unrated_foreign_roi_item",
+        severity: "medium",
+        sheet: sheet.sheet,
+        row: row.rowIndex,
+        column: "Para Birimi",
+        message:
+          `16_MAKINE_ROI satır ${row.rowIndex}: '${ccy}' para birimi için güncel TCMB döviz kuru ` +
+          "bulunamadı. Makine varlığı kaydedildi ancak yıllık ROI snapshot hesabına 1:1 TRY " +
+          "karıştırılmadı (incelemeye alındı); kur güncellendiğinde gerçek TRY karşılığıyla hesaplanacaktır.",
+      };
+    }
+    out.set(row, { unratedFxIssue });
+  }
+  return out;
+}
 
 const writeMachineAsset: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
   const name = str(v.makine_adi) ?? "(adsız makine)";
-  // `machine_assets.name` eşsizdir (0010). Gerçek yedeğin klonunda prova (PHASE 6.2) bunu
-  // birebir yakaladı: "Awea" zaten vardı, INSERT 23505 ile düştü ve tüm import geri alındı.
-  // Ürün/proje/sipariş ile AYNI kural: kod bağlaması yoksa doğal anahtardan bulunur ve
-  // bağlanır — tahmin değil, veritabanının kendi eşsizlik kısıtıyla birebir alan.
-  return upsertRow(ctx.client, "machine_assets",
-    entityId ?? await findByNaturalKey(ctx.client, "machine_assets", { name }), {
-    name,
-    purchase_cost: num(v.alis_bedeli),
-    machine_code: str(v.makine_kodu),
-    purchase_date: v.alis_tarihi ?? null,
-    currency: str(v.para_birimi) ?? "TRY",
-    monthly_revenue: num(v.aylik_gelir),
-    monthly_operating_cost: num(v.aylik_operasyon_maliyeti),
-    annual_maintenance_cost: num(v.yillik_bakim_maliyeti),
-    utilization_rate: normRatio(v.kullanim_orani),
-    useful_life_months: num(v.faydali_omur_ay),
-    is_active: v.aktif === null || v.aktif === undefined ? true : Boolean(v.aktif),
-    notes: str(v.notlar),
-  }, false);
+  const nameKey = name.trim().toLocaleLowerCase("tr-TR");
+  // `machine_assets.name` eşsizdir (0010). Kod bağlaması yoksa doğal anahtardan (büyük/küçük
+  // harf duyarsız ad eşleşmesiyle) bulunur ve bağlanır — aynı dosyada aynı ad çakışması hariç.
+  let resolvedEntityId = entityId;
+  if (!resolvedEntityId) {
+    const collisionInSameSheet = ctx.seenMachineNames?.has(nameKey) ?? false;
+    ctx.seenMachineNames?.add(nameKey);
+    if (!collisionInSameSheet) {
+      const byLower = await ctx.client.query<{ id: string }>(
+        `select id from public.machine_assets where lower(name) = lower($1) order by created_at asc limit 1`,
+        [name],
+      );
+      resolvedEntityId =
+        byLower.rows[0]?.id ?? (await findByNaturalKey(ctx.client, "machine_assets", { name }));
+    }
+  } else {
+    ctx.seenMachineNames?.add(nameKey);
+  }
+
+  const purchaseCost = num(v.alis_bedeli);
+  const purchaseDate = str(v.alis_tarihi);
+  const currency = normalizeCurrency(str(v.para_birimi) ?? "TRY");
+  const monthlyRevenue = num(v.aylik_gelir);
+  const monthlyOperatingCost = num(v.aylik_operasyon_maliyeti);
+  const annualMaintenanceCost = num(v.yillik_bakim_maliyeti);
+  const usefulLifeMonths = num(v.faydali_omur_ay);
+  const rawNotes = str(v.notlar);
+
+  const assetOutcome = await upsertRow(
+    ctx.client,
+    "machine_assets",
+    resolvedEntityId,
+    {
+      name,
+      purchase_cost: purchaseCost,
+      machine_code: str(v.makine_kodu),
+      purchase_date: purchaseDate,
+      currency,
+      monthly_revenue: monthlyRevenue,
+      monthly_operating_cost: monthlyOperatingCost,
+      annual_maintenance_cost: annualMaintenanceCost,
+      utilization_rate: normRatio(v.kullanim_orani),
+      useful_life_months: usefulLifeMonths,
+      is_active: v.aktif === null || v.aktif === undefined ? true : Boolean(v.aktif),
+      notes: rawNotes,
+    },
+    false,
+  );
+
+  // DEC-F04-05 & FND-02: V2 `16_MAKINE_ROI` kaydıyla aynı işlem içinde `machine_roi_snapshots`
+  // yıllık baz kaydı üretilir/güncellenir (`(machine_asset_id, snapshot_year)` üzerinde tekil).
+  const snapshotYear = ctx.evaluationYear ?? Number(istanbulDateISO().slice(0, 4));
+  const fxRateToTry =
+    currency === "TRY" ? 1 : ctx.spotRates?.[currency]?.rate ?? null;
+  const evalRoi = evaluateMachineAnnualizedRoi({
+    purchaseCost,
+    monthlyRevenue,
+    monthlyOperatingCost,
+    annualMaintenanceCost,
+    purchaseDate,
+    evaluationYear: snapshotYear,
+    currency,
+    fxRateToTry,
+  });
+
+  const derivedYears =
+    usefulLifeMonths !== null && usefulLifeMonths > 0
+      ? Math.round(usefulLifeMonths / 12)
+      : null;
+  const usefulLifeYears =
+    derivedYears !== null ? Math.min(30, Math.max(1, derivedYears)) : null;
+
+  const snapshotNotes =
+    [rawNotes, evalRoi.comparisonNote].filter((part): part is string => Boolean(part)).join(" · ") ||
+    null;
+
+  await ctx.client.query(
+    `insert into public.machine_roi_snapshots
+       (machine_asset_id, snapshot_year, revenue, cost, remaining, tax, net_after_tax,
+        confidence, source_workbook_id, source_sheet_id, notes,
+        useful_life_years, discount_rate_pct, annual_depreciation, tax_shield_amount,
+        npv_try, irr_pct, discounted_payback_months)
+     values ($1, $2, $3, $4, $5, null, $5, $6, $7, $8, $9, $10, null, null, null, null, null, null)
+     on conflict (machine_asset_id, snapshot_year) do update
+       set revenue = excluded.revenue,
+           cost = excluded.cost,
+           remaining = excluded.remaining,
+           tax = null,
+           net_after_tax = excluded.net_after_tax,
+           confidence = excluded.confidence,
+           source_workbook_id = excluded.source_workbook_id,
+           source_sheet_id = excluded.source_sheet_id,
+           notes = excluded.notes,
+           useful_life_years = excluded.useful_life_years,
+           discount_rate_pct = null,
+           annual_depreciation = null,
+           tax_shield_amount = null,
+           npv_try = null,
+           irr_pct = null,
+           discounted_payback_months = null`,
+    [
+      assetOutcome.id,
+      snapshotYear,
+      evalRoi.annualRevenueTry,
+      evalRoi.annualCostTry,
+      evalRoi.annualOperatingNetTry,
+      evalRoi.snapshotConfidence,
+      ctx.workbookId,
+      ctx.sheetId,
+      snapshotNotes,
+      usefulLifeYears,
+    ],
+  );
+
+  return assetOutcome;
 };
 
 /* ── 15 · Sabit maliyet kalemleri & kanonik kategori sözlüğü (DEC-F04-04 / F2.6) ────── */
@@ -2543,17 +2683,17 @@ export async function mapWorkbook(
     // YALNIZ okuma yapılır (`CSG-01` ve `CSG-02` dahil tam önizleme = yazma paritesi).
     const dryLegalEntityId = await resolveActiveLegalEntityId(client);
     const dryBankAccountIds = new Map<string, string>();
-    const hasForeignCostRows = ordered.some(
+    const hasForeignProductionRows = ordered.some(
       (s) =>
         s.present &&
-        s.family === "cost" &&
+        (s.family === "cost" || s.family === "machine_roi") &&
         s.rows.some(
           (r) =>
             r.status === "ready" &&
             normalizeCurrency(str(r.values.para_birimi) ?? "TRY") !== "TRY",
         ),
     );
-    const drySpotRates: SpotRateMap = hasForeignCostRows
+    const drySpotRates: SpotRateMap = hasForeignProductionRows
       ? await loadLatestSpotRatesToTry(client)
       : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
 
@@ -2567,6 +2707,7 @@ export async function mapWorkbook(
       const seenDryBankFingerprints = new Map<string, number>();
       const seenDryCrossChannelBankIds = new Set<string>();
       const costInspections = inspectCostSheetRows(sheet, drySpotRates);
+      const roiInspections = inspectMachineRoiSheetRows(sheet, drySpotRates);
 
       for (const row of sheet.rows) {
         result.rowsStaged++;
@@ -2586,6 +2727,11 @@ export async function mapWorkbook(
             result.reviewsOpened++;
           }
           if (costCheck?.unratedFxIssue) {
+            result.reviewsOpened++;
+          }
+        } else if (sheet.family === "machine_roi") {
+          const roiCheck = roiInspections.get(row);
+          if (roiCheck?.unratedFxIssue) {
             result.reviewsOpened++;
           }
         }
@@ -2708,17 +2854,18 @@ export async function mapWorkbook(
   const legalEntityId = await resolveActiveLegalEntityId(client);
   const workbookId = await stageWorkbook(client, opts, parsed);
   result.workbookId = workbookId;
-  const hasForeignCostRows = ordered.some(
+  const evaluationYear = opts.evaluationYear ?? Number(istanbulDateISO().slice(0, 4));
+  const hasForeignProductionRows = ordered.some(
     (s) =>
       s.present &&
-      s.family === "cost" &&
+      (s.family === "cost" || s.family === "machine_roi") &&
       s.rows.some(
         (r) =>
           r.status === "ready" &&
           normalizeCurrency(str(r.values.para_birimi) ?? "TRY") !== "TRY",
       ),
   );
-  const writeSpotRates: SpotRateMap = hasForeignCostRows
+  const writeSpotRates: SpotRateMap = hasForeignProductionRows
     ? await loadLatestSpotRatesToTry(client)
     : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
 
@@ -2736,7 +2883,9 @@ export async function mapWorkbook(
     const seenCrossChannelBankIds = new Set<string>();
     const seenPartCodes = new Set<string>();
     const seenCostItemKeys = new Set<string>();
+    const seenMachineNames = new Set<string>();
     const costInspections = inspectCostSheetRows(sheet, writeSpotRates);
+    const roiInspections = inspectMachineRoiSheetRows(sheet, writeSpotRates);
 
     // ── SAYFA DÜZEYİ SORUNLAR — SATIR SORUNLARI HARİÇ ────────────────────────────────
     for (const issue of sheetLevelIssues(sheet)) {
@@ -2778,6 +2927,12 @@ export async function mapWorkbook(
               await openReview(client, workbookId, sheetId, importRowId, costCheck.unratedFxIssue);
               result.reviewsOpened++;
             }
+          }
+        } else if (sheet.family === "machine_roi") {
+          const roiCheck = roiInspections.get(row);
+          if (roiCheck?.unratedFxIssue) {
+            await openReview(client, workbookId, sheetId, importRowId, roiCheck.unratedFxIssue);
+            result.reviewsOpened++;
           }
         }
 
@@ -2822,10 +2977,13 @@ export async function mapWorkbook(
               importRowId,
               actorId: opts.actorId,
               legalEntityId,
+              spotRates: writeSpotRates,
+              evaluationYear,
               seenBankFingerprints,
               seenCrossChannelBankIds,
               seenPartCodes,
               seenCostItemKeys,
+              seenMachineNames,
             },
             row,
             existing,

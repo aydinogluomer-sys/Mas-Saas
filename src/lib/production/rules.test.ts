@@ -9,9 +9,11 @@ import {
   capacityGap,
   compareScenarios,
   effectiveMinutes,
+  evaluateMachineAnnualizedRoi,
   machineRoi,
   partProfitability,
   priceMargin,
+  resolveMachinePeriodBasis,
   revenueGap,
   theoreticalRevenue,
   utilizationRate,
@@ -196,5 +198,173 @@ describe("buildInsights (deterministic text, not AI)", () => {
     const out = buildInsights({ utilization: 2.49, comparison: null, revenueGapRatio: 0.9, isStaleRate: false, missingPartCount: 0, totalPartCount: 68 });
     expect(out.some((s) => /Talep kapasiteyi aşıyor/.test(s))).toBe(true);
     expect(out.some((s) => /açığı yüksek/.test(s))).toBe(false);
+  });
+});
+
+describe("F2.7 · evaluateMachineAnnualizedRoi & resolveMachinePeriodBasis (DEC-F04-05 & G09)", () => {
+  it("G09 full run-rate: 120.000 TRY capex & 24.000 TRY annual net → 20% simple ROI and 5.00 years payback", () => {
+    const g09 = evaluateMachineAnnualizedRoi({
+      purchaseCost: 120000,
+      monthlyRevenue: 5000,
+      monthlyOperatingCost: 3000,
+      annualMaintenanceCost: 0,
+      purchaseDate: "2026-01-15",
+      evaluationYear: 2026,
+      currency: "TRY",
+    });
+    expect(g09.annualRevenueTry).toBe(60000);
+    expect(g09.annualCostTry).toBe(36000);
+    expect(g09.annualNetBenefitTry).toBe(24000);
+    expect(g09.simpleRoiRatio).toBe(0.2);
+    expect(g09.simpleRoiPct).toBe(20);
+    expect(g09.paybackYears).toBe(5);
+    expect(g09.paybackMonths).toBe(60);
+    expect(g09.periodBasis).toBe("full_12m_run_rate");
+    expect(g09.activeMonthsInYear).toBe(12);
+    expect(g09.reviewStatus).toBe("ready");
+    expect(g09.snapshotConfidence).toBe("calculated");
+    expect(g09.applicability).toBe("applicable_full_run_rate");
+
+    const withMaint = evaluateMachineAnnualizedRoi({
+      purchaseCost: 120000,
+      monthlyRevenue: 12000,
+      monthlyOperatingCost: 9000,
+      annualMaintenanceCost: 12000,
+      purchaseDate: "2024-06-01",
+      evaluationYear: 2026,
+      currency: "TRY",
+    });
+    expect(withMaint.annualRevenueTry).toBe(144000);
+    expect(withMaint.annualCostTry).toBe(120000);
+    expect(withMaint.annualNetBenefitTry).toBe(24000);
+    expect(withMaint.simpleRoiRatio).toBe(0.2);
+    expect(withMaint.simpleRoiPct).toBe(20);
+    expect(withMaint.paybackYears).toBe(5);
+  });
+
+  it("distinguishes 12m full run-rate vs mid-year partial_year acquisition while preserving 12m annual comparison", () => {
+    expect(resolveMachinePeriodBasis("2025-11-20", 2026)).toEqual({
+      periodBasis: "full_12m_run_rate",
+      activeMonthsInYear: 12,
+      purchaseYear: 2025,
+      purchaseMonth: 11,
+    });
+    expect(resolveMachinePeriodBasis("2026-01-31", 2026)).toEqual({
+      periodBasis: "full_12m_run_rate",
+      activeMonthsInYear: 12,
+      purchaseYear: 2026,
+      purchaseMonth: 1,
+    });
+    expect(resolveMachinePeriodBasis("2026-05-01", 2026)).toEqual({
+      periodBasis: "partial_year",
+      activeMonthsInYear: 8,
+      purchaseYear: 2026,
+      purchaseMonth: 5,
+    });
+
+    const partial = evaluateMachineAnnualizedRoi({
+      purchaseCost: 120000,
+      monthlyRevenue: 5000,
+      monthlyOperatingCost: 3000,
+      annualMaintenanceCost: 0,
+      purchaseDate: "2026-05-01",
+      evaluationYear: 2026,
+    });
+    expect(partial.periodBasis).toBe("partial_year");
+    expect(partial.activeMonthsInYear).toBe(8);
+    expect(partial.partialYearRevenueTry).toBe(40000);
+    expect(partial.partialYearCostTry).toBe(24000);
+    expect(partial.partialYearNetTry).toBe(16000);
+    expect(partial.annualRevenueTry).toBe(60000);
+    expect(partial.annualCostTry).toBe(36000);
+    expect(partial.annualNetBenefitTry).toBe(24000);
+    expect(partial.simpleRoiPct).toBe(20);
+    expect(partial.paybackYears).toBe(5);
+    expect(partial.comparisonNote).toContain("8/12 aktif ay");
+  });
+
+  it("BLANK != ZERO: null monthlyRevenue or monthlyOperatingCost stays null (needs_review), explicit 0 is real 0", () => {
+    const missingRev = evaluateMachineAnnualizedRoi({
+      purchaseCost: 90000,
+      monthlyRevenue: null,
+      monthlyOperatingCost: 2500,
+      annualMaintenanceCost: 3000,
+      purchaseDate: "2026-10-01",
+      evaluationYear: 2026,
+    });
+    expect(missingRev.annualRevenueTry).toBeNull();
+    expect(missingRev.annualCostTry).toBe(33000);
+    expect(missingRev.annualNetBenefitTry).toBeNull();
+    expect(missingRev.simpleRoiPct).toBeNull();
+    expect(missingRev.paybackYears).toBeNull();
+    expect(missingRev.missingFields).toEqual(["aylik_gelir"]);
+    expect(missingRev.reviewStatus).toBe("needs_review");
+    expect(missingRev.snapshotConfidence).toBe("needs_review");
+    expect(missingRev.applicability).toBe("incomplete_monthly_basis");
+
+    const missingCost = evaluateMachineAnnualizedRoi({
+      purchaseCost: 90000,
+      monthlyRevenue: 4000,
+      monthlyOperatingCost: null,
+      annualMaintenanceCost: 3000,
+      evaluationYear: 2026,
+    });
+    expect(missingCost.annualRevenueTry).toBe(48000);
+    expect(missingCost.annualCostTry).toBeNull();
+    expect(missingCost.annualNetBenefitTry).toBeNull();
+    expect(missingCost.missingFields).toEqual(["aylik_operasyon_maliyeti"]);
+    expect(missingCost.reviewStatus).toBe("needs_review");
+
+    const explicitZeroRev = evaluateMachineAnnualizedRoi({
+      purchaseCost: 90000,
+      monthlyRevenue: 0,
+      monthlyOperatingCost: 2500,
+      annualMaintenanceCost: 0,
+      evaluationYear: 2026,
+    });
+    expect(explicitZeroRev.annualRevenueTry).toBe(0);
+    expect(explicitZeroRev.annualCostTry).toBe(30000);
+    expect(explicitZeroRev.annualNetBenefitTry).toBe(-30000);
+    expect(explicitZeroRev.paybackYears).toBeNull();
+    expect(explicitZeroRev.applicability).toBe("non_positive_net_benefit");
+  });
+
+  it("never mixes unrated foreign currency 1:1 into TRY, and converts cleanly when TCMB rate exists", () => {
+    const unrated = evaluateMachineAnnualizedRoi({
+      purchaseCost: 10000,
+      monthlyRevenue: 1000,
+      monthlyOperatingCost: 500,
+      annualMaintenanceCost: 0,
+      currency: "USD",
+      fxRateToTry: null,
+      evaluationYear: 2026,
+    });
+    expect(unrated.missingFxRate).toBe(true);
+    expect(unrated.purchaseCostTry).toBeNull();
+    expect(unrated.annualRevenueTry).toBeNull();
+    expect(unrated.annualCostTry).toBeNull();
+    expect(unrated.annualNetBenefitTry).toBeNull();
+    expect(unrated.simpleRoiPct).toBeNull();
+    expect(unrated.paybackYears).toBeNull();
+    expect(unrated.reviewStatus).toBe("needs_review");
+    expect(unrated.applicability).toBe("unrated_foreign_currency");
+
+    const rated = evaluateMachineAnnualizedRoi({
+      purchaseCost: 10000,
+      monthlyRevenue: 1000,
+      monthlyOperatingCost: 500,
+      annualMaintenanceCost: 0,
+      currency: "USD",
+      fxRateToTry: 30,
+      evaluationYear: 2026,
+    });
+    expect(rated.missingFxRate).toBe(false);
+    expect(rated.purchaseCostTry).toBe(300000);
+    expect(rated.annualRevenueTry).toBe(360000);
+    expect(rated.annualCostTry).toBe(180000);
+    expect(rated.annualNetBenefitTry).toBe(180000);
+    expect(rated.simpleRoiPct).toBe(60);
+    expect(rated.paybackYears).toBe(1.67);
+    expect(rated.reviewStatus).toBe("ready");
   });
 });

@@ -43,6 +43,17 @@ export default async function RoiPage({
     capexSnapshots.some((s) => s.annualDepreciationTry != null)
       ? capexSnapshots.reduce((acc, s) => acc + (s.annualDepreciationTry ?? 0), 0)
       : null;
+  const knownMachineNetSumTry =
+    machines.some((m) => m.net != null && !m.missing_fx_rate)
+      ? machines.reduce((acc, m) => acc + (!m.missing_fx_rate && m.net != null ? m.net : 0), 0)
+      : null;
+  const needsReviewMachineCount = machines.filter((m) => m.review_status === "needs_review").length;
+  const classicNetDisplay = total?.net ?? knownMachineNetSumTry;
+  const classicNetNote = total?.snapshot_year
+    ? `Baz yıl: ${total.snapshot_year}`
+    : needsReviewMachineCount > 0
+      ? `Yıllık net fayda (${needsReviewMachineCount} makine incelemede)`
+      : "Toplam yıllık net fayda";
 
   return (
     <>
@@ -102,9 +113,9 @@ export default async function RoiPage({
         />
         <KpiCard
           label="Klasik ROI Vergi Sonrası Net"
-          value={fmtTL(total?.net)}
-          tone={(total?.net ?? 0) < 0 ? "neg" : "pos"}
-          note={total?.snapshot_year ? `Baz yıl: ${total.snapshot_year}` : "Toplam anlık görüntü"}
+          value={fmtTL(classicNetDisplay)}
+          tone={(classicNetDisplay ?? 0) < 0 ? "neg" : "pos"}
+          note={classicNetNote}
         />
       </div>
 
@@ -365,11 +376,37 @@ export default async function RoiPage({
                       style={{ borderColor: "var(--line-faint)", color: "var(--text-1)" }}
                     >
                       <td className="py-2 pr-2">
-                        <span className="font-semibold">{s.machineName}</span>
-                        {s.machineCode ? (
-                          <span className="ml-1 font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
-                            ({s.machineCode})
-                          </span>
+                        <div>
+                          <span className="font-semibold">{s.machineName}</span>
+                          {s.machineCode ? (
+                            <span className="ml-1 font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
+                              ({s.machineCode})
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {s.periodBasis === "partial_year" ? (
+                            <Badge tone="amber">
+                              {`Kısmi yıl (${s.activeMonthsInYear}/12 ay · yıllıklandırılmış)`}
+                            </Badge>
+                          ) : (
+                            <Badge tone="blue">12 ay tam yıl</Badge>
+                          )}
+                          {s.missingFxRate ? (
+                            <Badge tone="red">{`Kur eksik (${s.currency}) · inceleme`}</Badge>
+                          ) : s.missingFields.length > 0 ? (
+                            <Badge tone="amber">{`Eksik veri (${s.missingFields.join(", ")})`}</Badge>
+                          ) : null}
+                          {s.simpleRoiPct != null ? (
+                            <span className="font-mono text-[11px]" style={{ color: "var(--text-2)" }}>
+                              {`Yalın ROI %${s.simpleRoiPct.toFixed(2)}${s.simplePaybackYears != null ? ` · ${s.simplePaybackYears.toFixed(2)} yıl` : ""}`}
+                            </span>
+                          ) : null}
+                        </div>
+                        {s.periodBasis === "partial_year" && s.partialYearNetTry != null ? (
+                          <div className="mt-0.5 font-mono text-[10px]" style={{ color: "var(--text-3)" }}>
+                            {`Dönem içi (${s.activeMonthsInYear} ay) tahmini net: ${fmtTL(s.partialYearNetTry)}`}
+                          </div>
                         ) : null}
                       </td>
                       <td className="py-2 px-2 text-right font-mono tabular-nums">
@@ -412,11 +449,13 @@ export default async function RoiPage({
                         {" / "}
                         {s.discountedPaybackMonths != null
                           ? `${s.discountedPaybackMonths.toFixed(1)} ay`
-                          : "Ömür aşımı"}
+                          : s.npvTry == null
+                            ? "—"
+                            : "Ömür aşımı"}
                       </td>
                       <td className="py-2 pl-2">
-                        {s.npvTry == null ? (
-                          <Badge tone="neutral">{s.confidence}</Badge>
+                        {s.reviewStatus === "needs_review" || s.npvTry == null ? (
+                          <Badge tone="amber">{s.reviewStatus === "needs_review" ? "İnceleme Gerekli" : s.confidence}</Badge>
                         ) : npvPositive ? (
                           <Badge tone="green">Yatırım Uygun</Badge>
                         ) : (
@@ -441,16 +480,44 @@ export default async function RoiPage({
           machines.map((m, i) => (
             <div
               key={`${m.name}-${i}`}
-              className="grid grid-cols-2 gap-2 border-b py-2 text-sm sm:grid-cols-5"
+              className="border-b py-2 text-sm"
               style={{ borderColor: "var(--line-faint)" }}
             >
-              <b>{m.name}</b>
-              <span>Alım {fmtTL(m.purchase_cost)}</span>
-              <span>Gelir {fmtTL(m.revenue)}</span>
-              <span>Maliyet {fmtTL(m.cost)}</span>
-              <span style={{ color: (m.net ?? 0) < 0 ? "var(--neg)" : "var(--pos)" }}>
-                Net {fmtTL(m.net)}
-              </span>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                <b>{m.name}</b>
+                <span>Alım {fmtTL(m.purchase_cost)}</span>
+                <span>Gelir {fmtTL(m.revenue)}</span>
+                <span>Maliyet {fmtTL(m.cost)}</span>
+                <span style={{ color: (m.net ?? 0) < 0 ? "var(--neg)" : "var(--pos)" }}>
+                  Net {fmtTL(m.net)}
+                </span>
+                <span className="font-mono text-xs" style={{ color: "var(--text-2)" }}>
+                  {m.simple_roi_pct != null
+                    ? `ROI %${m.simple_roi_pct.toFixed(2)}${m.payback_years != null ? ` · ${m.payback_years.toFixed(2)} yıl` : ""}`
+                    : "ROI —"}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+                {m.period_basis === "partial_year" ? (
+                  <Badge tone="amber">
+                    {`Kısmi yıl (${m.active_months_in_year}/12 ay · yıllıklandırılmış)`}
+                  </Badge>
+                ) : (
+                  <Badge tone="blue">12 ay tam yıl</Badge>
+                )}
+                {m.missing_fx_rate ? (
+                  <Badge tone="red">{`TCMB ${m.currency} kuru eksik · inceleme gerekli`}</Badge>
+                ) : m.missing_fields.length > 0 ? (
+                  <Badge tone="amber">{`Eksik veri (${m.missing_fields.join(", ")}) · inceleme gerekli`}</Badge>
+                ) : m.review_status === "needs_review" ? (
+                  <Badge tone="amber">İnceleme gerekli</Badge>
+                ) : null}
+                {m.period_basis === "partial_year" && m.partial_year_net_try != null ? (
+                  <span className="font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
+                    {`Dönem içi (${m.active_months_in_year} ay) net: ${fmtTL(m.partial_year_net_try)}`}
+                  </span>
+                ) : null}
+              </div>
             </div>
           ))
         )}

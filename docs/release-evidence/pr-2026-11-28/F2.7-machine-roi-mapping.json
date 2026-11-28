@@ -1,0 +1,242 @@
+{
+  "schema_version": "mas-f2.7-machine-roi-mapping-evidence-v1",
+  "metadata": {
+    "phase": "F2",
+    "feature": "F2.7",
+    "title": "Makine ROI Eşleme (16_MAKINE_ROI → machine_assets + machine_roi_snapshots Köprüsü, DEC-F04-05 Yıllıklandırma, 12 Ay vs Kısmi Yıl Ayrımı, Eksik Ay/Döviz Kalkanı ve G09 Oracle Mutabakatı)",
+    "executed_at": "2026-11-28T20:45:00+03:00",
+    "base_sha": "fecf609106bf4a0ee7e5daa9f9a7227932326ca7",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.json",
+      "tests/fixtures/pr-golden/generator.ts",
+      "tests/fixtures/pr-golden/oracle.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/importers/v2/mapper.ts",
+      "src/lib/importers/v2/mapper.test.ts",
+      "src/lib/production/engine.ts",
+      "src/lib/production/capex-roi.ts",
+      "src/lib/production/rules.ts",
+      "src/lib/production/rules.test.ts",
+      "src/app/(dashboard)/production/roi/page.tsx",
+      "tests/importers/f27-machine-roi-mapping.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F2.7-machine-roi-mapping.json",
+      "docs/release-evidence/pr-2026-11-28/F2.7-machine-roi-mapping.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_v2_machine_roi_snapshot_bridge_and_idempotency": {
+      "gap_closed": "FND-02 & DEC-F04-05 (16_MAKINE_ROI → machine_assets + machine_roi_snapshots Bridge)",
+      "files": [
+        "src/lib/importers/v2/mapper.ts",
+        "src/lib/importers/v2/mapper.test.ts",
+        "tests/importers/f27-machine-roi-mapping.test.ts"
+      ],
+      "lineage_columns_populated": [
+        "source_workbook_id",
+        "source_sheet_id",
+        "source_row_id (via import_rows mapped_entity_table='machine_assets')",
+        "snapshot_year"
+      ],
+      "uniqueness_constraint": "UNIQUE (machine_asset_id, snapshot_year) ON CONFLICT DO UPDATE",
+      "reimport_duplicates_created": 0,
+      "per_table_contract_preserved": true
+    },
+    "2_g09_exact_math_and_oracle_parity": {
+      "gap_closed": "Ek B G09 & DEC-F04-05 Exact Big.js Annualization (MoneyBig via src/lib/money.ts)",
+      "files": [
+        "src/lib/production/rules.ts",
+        "src/lib/production/rules.test.ts",
+        "src/lib/production/engine.ts",
+        "src/lib/production/capex-roi.ts"
+      ],
+      "golden_g09_full_machine": {
+        "external_id": "PR-MKN-G09-FULL",
+        "machine_code": "CNC-01",
+        "purchase_cost_try": 120000,
+        "monthly_revenue_try": 5000,
+        "monthly_operating_cost_try": 3000,
+        "annual_maintenance_cost_try": 0,
+        "annual_revenue_try": 60000,
+        "annual_cost_try": 36000,
+        "annual_net_benefit_try": 24000,
+        "simple_roi_ratio": 0.2,
+        "simple_roi_pct": 20,
+        "payback_years": 5,
+        "payback_months": 60,
+        "useful_life_years": 10,
+        "annual_depreciation_253_257_try": 12000,
+        "tax_shield_25pct_try": 3000,
+        "matches_golden_pr_oracle": true
+      },
+      "g09_maintenance_variant": {
+        "purchase_cost_try": 120000,
+        "monthly_revenue_try": 12000,
+        "monthly_operating_cost_try": 9000,
+        "annual_maintenance_cost_try": 12000,
+        "annual_revenue_try": 144000,
+        "annual_cost_try": 120000,
+        "annual_net_benefit_try": 24000,
+        "simple_roi_ratio": 0.2,
+        "simple_roi_pct": 20,
+        "payback_years": 5
+      }
+    },
+    "3_period_basis_and_blank_not_zero_and_fx_shield": {
+      "gap_closed": "12m Full Run-Rate vs Mid-Year Partial-Year vs Incomplete Monthly Basis (BLANK != ZERO) & Foreign Currency Shield",
+      "files": [
+        "src/lib/production/rules.ts",
+        "src/lib/production/engine.ts",
+        "src/lib/production/capex-roi.ts",
+        "src/app/(dashboard)/production/roi/page.tsx"
+      ],
+      "period_basis_modes": [
+        "full_12m_run_rate",
+        "partial_year"
+      ],
+      "golden_g09_missing_month_machine": {
+        "external_id": "PR-MKN-G09-MISSING",
+        "machine_code": "TRN-02",
+        "purchase_date": "2026-10-01",
+        "period_basis": "partial_year",
+        "active_months_in_year": 3,
+        "monthly_revenue_try": null,
+        "annual_revenue_try": null,
+        "annual_cost_try": 33000,
+        "annual_net_benefit_try": null,
+        "simple_roi_pct": null,
+        "payback_years": null,
+        "missing_fields": [
+          "aylik_gelir"
+        ],
+        "review_status": "needs_review",
+        "applicability": "incomplete_monthly_basis"
+      },
+      "mid_year_partial_example": {
+        "purchase_date": "2026-05-01",
+        "evaluation_year": 2026,
+        "period_basis": "partial_year",
+        "active_months_in_year": 8,
+        "partial_year_revenue_try": 40000,
+        "partial_year_cost_try": 24000,
+        "partial_year_net_try": 16000,
+        "annualized_12m_net_try": 24000,
+        "annualized_simple_roi_pct": 20,
+        "annualized_payback_years": 5
+      },
+      "foreign_currency_shield": {
+        "issue_type_when_unrated": "unrated_foreign_roi_item",
+        "severity": "medium",
+        "unrated_1_to_1_try_leak": 0,
+        "preview_commit_parity": true,
+        "converts_when_tcmb_spot_present": true
+      },
+      "ui_interactive_labels_preserved": [
+        "NPV / IRR Hesapla ve Kaydet",
+        "+ Klasik makine / yıllık ROI kaydı ekle veya güncelle",
+        "Makineyi kaydet"
+      ]
+    }
+  },
+  "disposable_db_lifecycle": {
+    "database_name": "mas_radar_f27_verify",
+    "postgres_version": "16.14",
+    "migrations_applied": 125,
+    "rls_verified_role": "mas_radar_finance_manager",
+    "operator_forbidden_sheet_verified": "16_MAKINE_ROI (FORBIDDEN_SHEETS)",
+    "dropped_with_force": true,
+    "post_drop_pg_database_count": 0
+  },
+  "checks": [
+    {
+      "command": "./node_modules/.bin/tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "./node_modules/.bin/eslint src/lib/importers/v2/mapper.ts src/lib/importers/v2/mapper.test.ts src/lib/production/engine.ts src/lib/production/capex-roi.ts src/lib/production/rules.ts src/lib/production/rules.test.ts src/app/(dashboard)/production/roi/page.tsx tests/importers/f27-machine-roi-mapping.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f27_verify> DATABASE_URL=<swapped:mas_radar_f27_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f27_verify> DATABASE_URL=<swapped:mas_radar_f27_verify> vitest run --fileParallelism=false src/lib/importers/v2/mapper.test.ts src/lib/production/rules.test.ts tests/importers/f27-machine-roi-mapping.test.ts",
+      "exit": 0,
+      "test_files": 3,
+      "tests_passed": 54,
+      "tests_skipped": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f27_verify> DATABASE_URL=<swapped:mas_radar_f27_verify> vitest run --fileParallelism=false tests/importers/f26-capacity-and-cost-mapping.test.ts tests/unit/wave5b-engines.test.ts tests/importers/f23-review-commit-concurrency.test.ts",
+      "exit": 0,
+      "test_files": 3,
+      "tests_passed": 18
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f27_verify> DATABASE_URL=<swapped:mas_radar_f27_verify> node --import tsx scripts/import/v2-currency-safety.ts",
+      "exit": 0,
+      "assertions": 15
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f27_verify> DATABASE_URL=<swapped:mas_radar_f27_verify> node --import tsx scripts/import/v2-import-e2e.ts",
+      "exit": 0,
+      "assertions": 86
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f27_verify> DATABASE_URL=<swapped:mas_radar_f27_verify> node --import tsx scripts/import/v2-concurrency-proof.ts",
+      "exit": 0,
+      "assertions": 18
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "legacy_9c_compatibility": "mapMachineRoi ve loadMachineRoiAggregate değiştirilmedi; legacy tablo yıllık anlık görüntüleri confidence='needs_review' semantiğiyle geriye dönük tam uyumlu korundu.",
+    "interaction_manifest_compatibility": "src/app/(dashboard)/production/roi/page.tsx üzerindeki tüm etkileşimli düğme, form ve summary etiketleri ('NPV / IRR Hesapla ve Kaydet', '+ Klasik makine / yıllık ROI kaydı ekle veya güncelle', 'Makineyi kaydet') dokunulmadan korundu.",
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu worktree'deki F2.7 değişiklikleri henüz kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F2.8",
+        "summary": "İçeri alım makbuzu (import receipt) ekranında 16_MAKINE_ROI yüklemesi sonrası etkilenen /production/roi KPI ve kaynak satır bağlantılarının 3 tıklama hedefiyle bağlanması."
+      },
+      {
+        "target_card": "F5.3",
+        "summary": "/production/roi ekranında makine bazlı süre/borç ve finansman tahsisi değişim senaryolarının bağımsız uçtan uca doğrulanması."
+      }
+    ]
+  }
+}
