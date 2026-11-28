@@ -1,0 +1,580 @@
+{
+  "metadata": {
+    "feature": "F0.4",
+    "title": "MAS Nakit Radar — Rol İş Akışları, Kaynak Otoritesi Matrisi ve Alan Karar Kaydı",
+    "generated_at": "2026-11-28T09:24:00+03:00",
+    "review_reference_sha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "base_sha": "5cae3cb5bb0241ad07d27ec39d6a2d8847c01d2d",
+    "target_branch": "release/production-readiness-2026-11-28",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#1-hedef-ve-bitis-kosulu",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#6-release-karar-tablosu",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md"
+    ],
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "summary_counts": {
+      "total_decisions": 12,
+      "locked_in_code": 5,
+      "implementation_gap_assigned": 5,
+      "owner_sign_off_required": 2,
+      "app_roles": 5,
+      "executive_personas_mapped": 4,
+      "supported_currencies": 4,
+      "v2_reference_forbidden_sheets_for_operator": 6,
+      "v2_cross_table_rls_hazard_sheets_for_operator": 1,
+      "remaining_raw_mixed_currency_surfaces": 7
+    }
+  },
+  "f01_finding_resolutions": [
+    {
+      "finding_id": "FND-02",
+      "decision_ids": ["DEC-F04-05"],
+      "resolution_summary": "16_MAKINE_ROI aylık verileri 12 aylık kararlı çalışma hızı (steady-state run-rate) bazında yıllıklandırılıp machine_roi_snapshots tablosuna otomatik yazılacak; kısmi yıl ve geçmiş dönem gerçekleşen P&L anlık görüntüleri confidence etiketiyle ayrıştırılacak.",
+      "target_cards": ["F2.7", "F2.8", "F5.3"]
+    },
+    {
+      "finding_id": "FND-03",
+      "decision_ids": ["DEC-F04-02", "DEC-F04-04"],
+      "resolution_summary": "V2 sözleşmesinin gerçek kapsamı 17 sekme / 200 kolon (17_KREDI_LIMITLERI dahil) olarak sabitlendi; eski 16 sekme / 187 kolon ifadeleri dokümanlarda güncellenecek.",
+      "target_cards": ["F2.1", "F2.4", "F9.4"]
+    },
+    {
+      "finding_id": "FND-04",
+      "decision_ids": ["DEC-F04-01", "DEC-F04-02"],
+      "resolution_summary": "USD/EUR/GBP çek ve kredilerin V2 ile domain tablolarına kendi para biriminde yazılması (0090 + FINANCE_TRY_ONLY = CURRENCIES) koda kilitli ürün kararıdır; ancak financing/rules.ts, facts/engine.ts, reports/engine.ts+rules.ts, home/overview-snapshot.ts, analytics/snapshots.ts, scenarios/engine.ts ve mapFinanceCostAllocations üzerindeki 7 ham 1:1 SUM(amount) yüzeyi F2.4/F3.5 ve bağlı tüketici kartlarda kapatılmak zorundadır.",
+      "target_cards": ["F2.4", "F3.5", "F5.4", "F6.1", "F6.2", "F6.3", "F9.4"]
+    },
+    {
+      "finding_id": "FND-06",
+      "decision_ids": ["DEC-F04-03", "DEC-F04-04"],
+      "resolution_summary": "15_MALIYET kitabi sabit maliyet otoritesi, TDHP 7xx yönetim defteri ise fiili maliyet ve gizli marj erimesi otoritesidir; confirmV2Action sonrası recalculateActivePartProfitability otomatik tetiklenecek ve recomputeCostModelRollup dövizli maliyet kalemlerini 1:1 toplamayacaktır.",
+      "target_cards": ["F2.6", "F2.8", "F4.3", "F5.1", "F5.2", "F9.4"]
+    },
+    {
+      "finding_id": "FND-07",
+      "decision_ids": ["DEC-F04-08", "DEC-F04-10"],
+      "resolution_summary": "Altı referans sekmesinin (06, 09, 10, 11, 14, 16) finance_operator rolüne kapalı (FORBIDDEN_SHEETS) kalması kasıtlı ana veri güvenlik sınırıdır; 15_MALIYET (cost_model_items -> cost_models) önizleme/onay RLS uyumsuzluğu ise F2.3/F2.6/F8.2 kartlarında giderilecektir.",
+      "target_cards": ["F2.3", "F2.6", "F8.2"]
+    }
+  ],
+  "decisions": [
+    {
+      "decision_id": "DEC-F04-01",
+      "topic": "TRY dışı çek ve kredi saklama + birincil finans panosu konsolidasyonu (FND-04A)",
+      "code_evidence": [
+        "supabase/migrations/0090_check_loan_currency.sql:21-61",
+        "supabase/migrations/0099_view_math_fin03_constraints_and_indexes.sql:99-230",
+        "supabase/migrations/0113_forecast_check_allocation_dedup_guard.sql:17-70",
+        "supabase/migrations/0117_treasury_tax_checks_loans_and_ledger_closure.sql:285-389",
+        "src/lib/importers/v2/contract.ts:80,170",
+        "src/lib/importers/v2/mapper.ts:387,414",
+        "src/lib/financing/engine.ts:641-774",
+        "src/lib/financing/fx-consolidation.ts:34-182,255-685",
+        "src/app/(dashboard)/finance/maturities/page.tsx:37-102,168-192",
+        "src/app/(dashboard)/finance/checks/page.tsx:50-69,89",
+        "scripts/import/v2-currency-safety.ts:77-136"
+      ],
+      "status": "LOCKED_IN_CODE",
+      "assigned_card": ["F2.1", "F2.4", "F3.5"],
+      "binding_acceptance_rule": "02_CEKLER ve 03_KREDILER içindeki TRY, USD, EUR ve GBP satırları incelemeye düşürülmeden gerçek currency kolonlarıyla checks ve loans tablolarına kaydedilir. Saf TRY KPI'ları (summary.due30, summary.remainingAmount, debt_maturity_ladder) yalnız currency = 'TRY' satırlarını toplar; konsolide görünümler (remainingConsolidatedTry, due30ConsolidatedTry, live_fx_exposure_v, loadExposureMatrixWorkspace) fx_rate_snapshots üzerinden TCMB kuruyla çarpım yapar; kuru bulunmayan yabancı paralar asla 1:1 toplanmaz, byCurrency içinde tryEquivalent = null ve missingFxCurrencies listesinde açıkça raporlanır."
+    },
+    {
+      "decision_id": "DEC-F04-02",
+      "topic": "TRY dışı çek ve kredi okuma yüzeylerindeki 7 ham 1:1 SUM(amount) sızıntısının kapatılması ve doküman paritesi (FND-04B / FND-03)",
+      "code_evidence": [
+        "src/lib/financing/engine.ts:476-534,570-616",
+        "src/lib/financing/rules.ts:28-36,78-117,136-155,183-224,329-337",
+        "src/lib/facts/engine.ts:256-265,342-360",
+        "src/lib/reports/engine.ts:59-79,628-641",
+        "src/lib/reports/rules.ts:42-48,115-120",
+        "src/lib/currency-policy.ts:12-15,49-56",
+        "src/lib/home/overview-snapshot.ts:718-762,1614-1635",
+        "src/lib/analytics/snapshots.ts:53",
+        "src/lib/scenarios/engine.ts:458-462,650-651",
+        "src/lib/production/engine.ts:701-712",
+        "docs/standard-import-v2.md"
+      ],
+      "status": "IMPLEMENTATION_GAP_ASSIGNED",
+      "assigned_card": ["F2.4", "F3.5", "F5.4", "F6.1", "F6.2", "F6.3", "F9.4"],
+      "binding_acceptance_rule": "Hiçbir okuma modeli, rapor, AI olgusu veya senaryo motoru USD/EUR/GBP çek veya kredi taksidini TRY ile 1:1 toplayamaz. Kapatılması zorunlu 7 yüzey: (1) financing/rules.ts içindeki groupMaturities, maturityWindows, exposureBy (>0.40 yoğunlaşma eşiği dahil) ve debtServiceByMonth para birimi kırılımlı veya kur-dönüşümlü sözleşmeye kavuşturulmalı; (2) facts/engine.ts check_maturity_30d ve loan_service_30d 'TL' olguları yalnız TRY veya TCMB konsolide TRY (+ eksik kur şerhi) üretmeli; (3) reports/engine.ts maturitiesBetween / maturitiesBetweenHalfOpen ReportMaturity nesnesine currency taşımalı ki sumKnownReporting yabancı parayı yapısal TRY sanmasın, loadDebtOverlay para birimi güvenli çalışmalı; (4) home/overview-snapshot.ts maturities SQL CTE'si c.currency / l.currency seçmeli ve computeDualCashRunway datedFlows ile debtServiceByMonth çağrıları TRY/konsolidasyon kuralına uymalı; (5) analytics/snapshots.ts loan_remaining ve maturity_outflow (7d/30d/90d) 1:1 reduce/window toplamından arındırılmalı; (6) scenarios/engine.ts borç servisi katmanı TRY cashflow_months üzerine ham döviz eklememeli; (7) production/engine.ts mapFinanceCostAllocations yabancı para kredi finansman maliyetini kur çevirmeden TL/dk olarak dağıtmamalı; ayrıca currency-policy.ts:12 yorumu ve docs/standard-import-v2.md (17 sekme / 200 kolon + çoklu döviz politikası) güncellenmelidir."
+    },
+    {
+      "decision_id": "DEC-F04-03",
+      "topic": "Üretim maliyet otoritesi: Kitabi (15_MALIYET / cost_models) vs Fiili TDHP 7xx köprüsü ve ABC makine dakikası sürücüsü",
+      "code_evidence": [
+        "src/lib/production/rules.ts:6-73,109-178",
+        "src/lib/production/actual-cost-bridge.ts:1-205,338-738,740-800",
+        "src/lib/production/engine.ts:257-420,697-807,852-911",
+        "supabase/migrations/0117_treasury_tax_checks_loans_and_ledger_closure.sql:32-40,401-418"
+      ],
+      "status": "LOCKED_IN_CODE",
+      "assigned_card": ["F4.3", "F5.1", "F5.2"],
+      "binding_acceptance_rule": "Maliyet muhasebesi çift katmanlı otoriteyle çalışır ve iki katman birbirini asla sessizce ezmez: (1) Kitabi/Planlama Otoritesi 15_MALIYET (cost_model_items) + cost_breakdown_lines -> cost_models olup standart teklif ve part_profitability_runs hesabını besler; (2) Fiili Muhasebe Otoritesi yönetim defterindeki kesinleşmiş (posted, reversal hariç) TDHP 7xx fişleridir (actual-cost-bridge.ts, varsayılan 3 ay geri bakış). ABC dağıtım sürücüsü: TDHP 710 hammadde BOM reçetesiyle parça adedine (unitMaterialCostTry × quantity) yüklenir, asla makine dakikasına bölünmez; TDHP 720+730 (+ üretim amortismanı) etkin aylık makine dakikasına (effective_monthly_minutes) bölünerek abcShopFloorTlPerMin üretilir; tam fiili başabaş (710..770 + amortisman) / etkin dakika ile hesaplanır; TDHP 780 finansman giderleri ayrı (financing780TlPerMin ve talep dakikası paylı finance_cost_allocations) izlenir. Normal vs mesaili (overtime) senaryolarda varsayılan baz 'normal'dir; compareScenarios overtime.breakEven < normal.breakEven ise 'mesaili_iyilestiriyor', > ise 'mesaili_kotulestiriyor', herhangi biri null veya eşitse 'belirsiz' döndürür. Kesinleşmiş 7xx kaydı yoksa veya etkin dakika <= 0 / null ise asla 0,00 TL/dk üretilmez ('insufficient_ledger_actuals' / 'unknown_effective_minutes')."
+    },
+    {
+      "decision_id": "DEC-F04-04",
+      "topic": "V2 14_KAPASITE / 15_MALIYET sonrası otomatik parça kârlılığı yenilemesi, dövizli maliyet kalemi dönüşümü ve doküman güncelliği (FND-06)",
+      "code_evidence": [
+        "src/app/(dashboard)/data/imports/v2/actions.ts:70-98",
+        "src/lib/importers/v2/mapper.ts:984-1048,1152-1153",
+        "src/lib/production/engine.ts:422-450,1348-1395",
+        "docs/standard-import-v2.md"
+      ],
+      "status": "IMPLEMENTATION_GAP_ASSIGNED",
+      "assigned_card": ["F2.6", "F2.8", "F5.2", "F9.4"],
+      "binding_acceptance_rule": "confirmV2Action (ve varsa asenkron V2 import tamamlayıcısı) içinde perTable.production_parts veya perTable.cost_model_items üzerinde inserted + updated > 0 olduğunda recalculateActivePartProfitability(pool) otomatik çağrılmak zorundadır; manuel form yoluyla (upsertCostModelManual / upsertProductionPartManual) V2 import yolu arasında tazelik farkı kalamaz. Ayrıca recomputeCostModelRollup (engine.ts:1357) cost_model_items.monthly_amount toplamını alırken currency <> 'TRY' kalemleri güncel TCMB kuruyla TRY'ye çevirmeli (kur yoksa model incelemeye/uyarıya düşmeli, asla 1:1 toplanmamalı); mapper.ts:984 ve docs/standard-import-v2.md içindeki geçersiz '15_MALIYET staged-only' metinleri temizlenmelidir."
+    },
+    {
+      "decision_id": "DEC-F04-05",
+      "topic": "16_MAKINE_ROI aylık veriden yıllık machine_roi_snapshots üretimi ve CAPEX NPV/IRR sözleşmesi (FND-02)",
+      "code_evidence": [
+        "src/lib/importers/v2/contract.ts:647-670",
+        "src/lib/importers/v2/mapper.ts:957-979",
+        "src/lib/production/engine.ts:463-542,1147-1188,1524-1649",
+        "src/lib/production/capex-roi.ts:73-215,258-371,373-529",
+        "src/app/(dashboard)/production/roi/page.tsx:27-46,329-350"
+      ],
+      "status": "IMPLEMENTATION_GAP_ASSIGNED",
+      "assigned_card": ["F2.7", "F2.8", "F5.3"],
+      "binding_acceptance_rule": "V2 16_MAKINE_ROI sekmesi kararlı tam yıl çalışma hızını (steady-state 12-month run-rate) temsil eder; alış tarihine göre kıstelyevm (kısmi yıl) bölmesi yapılmaz. Yıllıklandırma formülü: annual_revenue = (monthly_revenue == null ? null : 12 × monthly_revenue); annual_cost = (monthly_operating_cost == null ? null : (12 × monthly_operating_cost) + coalesce(annual_maintenance_cost, 0)) — BLANK != ZERO gereği aylık operasyon maliyeti boşsa yalnız yıllık bakım tutarı tam maliyet gibi yazılamaz. Yabancı para birimli makinelerde (currency <> 'TRY') tutarlar TCMB spot kuruyla TRY'ye çevrilir; kur yoksa NPV/IRR hesaplanmaz ve confidence = 'needs_review' kalır. V2 16_MAKINE_ROI yazımı sonrasında ilgili (machine_asset_id, snapshot_year) için machine_roi_snapshots kaydı deterministik olarak upsert edilir (varsayılan snapshot_year = Europe/Istanbul cari yılı, confidence = 'estimated'; legacy karışık 'tablo' verisi 'needs_review', manuel onaylı yıllık kayıt 'reviewed', açık WACC/TLREF girilen simülasyon 'calculated'). Böylece /production/roi klasik tablosu ve CAPEX Fizibilite Tablosu (TDHP 253/257 doğrusal amortisman + %25 kurumlar vergisi kalkanı) geçerli V2 yüklemesinden sonra boş ('—' / 0 satır) kalmaz."
+    },
+    {
+      "decision_id": "DEC-F04-06",
+      "topic": "Zorunlu vs koşullu veri kaynakları, FIN-03 banka açılış kilidi ve alan bazlı birincil kaynak otoritesi",
+      "code_evidence": [
+        "docs/production-readiness-plan.md:9-14,91-96,236",
+        "supabase/migrations/0099_view_math_fin03_constraints_and_indexes.sql:527-693",
+        "src/lib/cashflow/rolling-13w-engine.ts:13-15,95-102",
+        "src/lib/bank/engine.ts:150-250",
+        "src/lib/importers/bank-formats/mt940-camt053-parasut.ts:1-272",
+        "src/lib/integrations/parasut/mappers.ts:1-83",
+        "src/lib/integrations/connectors.ts:49-76",
+        "src/lib/importers/v2/mapper.ts:366-376,465-477,674-684,740-760",
+        "src/lib/ledger/trial-balance-bridge.ts:1-230"
+      ],
+      "status": "LOCKED_IN_CODE",
+      "assigned_card": ["F1.2", "F3.4", "F4.1", "F4.3"],
+      "binding_acceptance_rule": "Zorunlu kaynaklar: (1) Banka açılış bakiyesi (FIN-03 cash_accounts.opening_balance — kümülatif serbest kasa ve 13H pist için mutlak önkoşul; NULL açılış asla 0 sayılmaz, unknown_opening_count > 0 iken bakiye null/'—' döner), (2) Resmi banka ekstresi (SWIFT MT940, ISO 20022 camt.053 XML, banka CSV/XLSX veya 07_BANKA_HAREKETLERI — gerçekleşen nakit hareketi, valör ve ödeme kapaması için birincil otorite), (3) Standart Import V2 çalışma kitabı (planlı ödemeler, çek/kredi portföyü, 36A nakit planı, bütçe ve üretim modelleri için birincil planlama kaynağı; yeniden importta paid/cleared/matched/reconciled/partial durumlarını asla planned/unmatched/draft'a geri çevirmez), (4) TCMB resmi kur bülteni (fx_rate_snapshots — döviz konsolidasyonu ve VUK 280 değerlemesi için tek resmi kur otoritesi). Koşullu kaynaklar: (5) SMMM yasal mizanı (statutory_trial_balances — dönem kapanışı ve VUK/TDHP yasal bakiye referansı; yönetim defterini otomatik değiştirmez, 12 kök nedenli mutabakat ve reconciliation_signoffs ile kapanır), (6) Paraşüt API v4 salt-okunur hattı (yapılandırıldığında e-Fatura/e-Arşiv için birincil elektronik belge kaynağı; teklifleri dışlar, bilinmeyen carileri integration_staged_parties'e alır, cross_channel_dedupe_hash ile banka ekstresiyle çift sayımı önler, Paraşüt'e geri yazmaz), (7) Açık Bankacılık / Özel Entegratör UBL-TR / POS Valör / onaylı dış varsayımlar (yalnız yetkili kurulumda aktif). MAS hiçbir koşulda bankada doğrudan ödeme emri icra etmez; yalnız doğrulamalı pain.001/CSV/XLSX paketi üretir."
+    },
+    {
+      "decision_id": "DEC-F04-07",
+      "topic": "Çoklu kaynak çakışma (Excel V2 ↔ Paraşüt v4 ↔ Banka ↔ SMMM) provenance sözleşmesi ve gerçek kaynak hazır-oluş denetimi",
+      "code_evidence": [
+        "docs/production-readiness-plan.md:21,94-95",
+        "src/lib/importers/v2/mapper.ts:1300-1340",
+        "src/lib/integrations/parasut/mappers.ts:58-82",
+        "src/lib/reports/rules.ts:55,66-78",
+        "docs/operations/financial-source-recovery-runbook.md:15-25"
+      ],
+      "status": "IMPLEMENTATION_GAP_ASSIGNED",
+      "assigned_card": ["F1.3", "F1.4"],
+      "binding_acceptance_rule": "F1.3 alan bazında kimlik, dönem, para birimi, son güncelleme zamanı ve provenance sözleşmesini tamamlayarak aynı faturanın veya banka hareketinin hem Excel V2 hem Paraşüt/ekstre kanalından gelmesi durumunda tek iş olayı (sıfır veri şişmesi) üretilmesini ve tutar/vade çelişkisinde sessiz ezme yerine açık inceleme/fark kaydı açılmasını kanıtlayacaktır. F1.4 gerçek host üzerinde salt-okunur hazırlık denetimiyle son geçerli import yaşını (<= 45 gün tazelik eşiği), eksik FIN-03 açılış bakiyelerini, ekstre kapsamasını ve mükerrer çek kümelerini isimli aksiyon listesine bağlayacaktır."
+    },
+    {
+      "decision_id": "DEC-F04-08",
+      "topic": "5 rol iş akışı matrisi ve kontrollü tek-operatör 4-göz öz-onay istisnası (>= 100.000 TRY eşiği)",
+      "code_evidence": [
+        "src/lib/authz/matrix.ts:18-436",
+        "src/lib/approvals/engine.ts:113-364",
+        "supabase/migrations/0054_approval_rules.sql:74-80",
+        "supabase/migrations/0093_tier1_try_threshold_views.sql:43-68",
+        "supabase/migrations/0109_controlled_archive_restore_and_single_operator_policy.sql:102-212",
+        "supabase/migrations/0114_approvals_admin_single_operator_rls.sql:9-91",
+        "supabase/migrations/0122_audit_hardening_schema_outbox_controls_entity_rls.sql:434-436"
+      ],
+      "status": "LOCKED_IN_CODE",
+      "assigned_card": ["F3.3", "F8.2"],
+      "binding_acceptance_rule": "Beş uygulama ve PostgreSQL rolü (viewer, finance_operator, finance_approver, finance_manager, admin) hem uygulama katmanında (can/requireRouteAccess/requireActionPermission) hem PostgreSQL RLS/GRANT katmanında birebir eşlenir. >= 100.000,00 TRY tutar eşiğindeki fatura/ödeme kalemleri, ödeme paketleri (payment_runs), yeni IBAN ve yeni cari kayıtları 4-göz onayına tabidir. Sistemde >= 2 aktif onaycı (finance_approver, finance_manager, admin) bulunduğunda maker <> checker kuralı mutlak zorunludur ve allow_single_operator_self_approval açılamaz (DomainError('FORBIDDEN')). Tek-operatör öz-onayı (self_approved_override = true) yalnız: (1) activeApproverCount === 1, (2) allow_single_operator_self_approval === true, (3) aktör rolü === 'admin' ve (4) en az max(10, min_justification_length) karakterlik gerekçe notu koşulları birlikte sağlandığında hem uygulama hem DB CHECK (0109) + RLS (0114) katmanlarında izin alır ve audit_logs izi bırakır."
+    },
+    {
+      "decision_id": "DEC-F04-09",
+      "topic": "Geçmiş dönem onay atlama kaydı (33ad79cf-... / 120.000 TRY) ve dış entegrasyon / AI sahip kararları",
+      "code_evidence": [
+        "docs/production-readiness-plan.md:20-21,83,239",
+        "docs/operations/financial-source-recovery-runbook.md:19,244",
+        "supabase/migrations/0122_audit_hardening_schema_outbox_controls_entity_rls.sql:252-310"
+      ],
+      "status": "OWNER_SIGN_OFF_REQUIRED",
+      "assigned_card": ["F0.3", "F1.4", "F3.3", "F10.1", "F10.2"],
+      "binding_acceptance_rule": "Kontrol kapısı öncesi geçmiş veri geçişinden kalan payment_instance_id = 33ad79cf-... (vade 2026-06-09, 120.000,00 TRY >= 100.000 TRY) kaydı ve bağlı kritik alarm (759f030b-...) veritabanından silinmez veya gizlenmez; yalnız CFO / Finans Komitesi belge incelemesi ve /system/controls üzerinden yazılı denetim notuyla (F1.4/F10.2) kapatılabilir. Benzer şekilde canlı Windows hostta dış entegrasyon kimliklerinin (Paraşüt, Banka API, Telegram) ve harici AI sağlayıcı anahtarının açık/kapalı durumu ürün sahibi onayıyla (F0.3/F10.1) kesinleşir."
+    },
+    {
+      "decision_id": "DEC-F04-10",
+      "topic": "V2'deki 6 referans sekmesinin (06, 09, 10, 11, 14, 16) finance_operator rolüne kapatılması ve 15_MALIYET -> cost_models RLS uyumu (FND-07)",
+      "code_evidence": [
+        "src/lib/importers/v2/service.ts:170-180,327-334,359-360",
+        "src/lib/authz/matrix.ts:78-85,174-183,230",
+        "src/lib/importers/v2/mapper.ts:996-1048",
+        "src/lib/production/engine.ts:1384-1394",
+        "supabase/migrations/0103_close_operational_loops_and_reconciliation_signoffs.sql:815-880"
+      ],
+      "status": "IMPLEMENTATION_GAP_ASSIGNED",
+      "assigned_card": ["F2.3", "F2.6", "F8.2"],
+      "binding_acceptance_rule": "06_BANKA_HESAPLARI (bank_accounts), 09_SIPARISLER (orders), 10_URUNLER (products), 11_PROJELER (projects), 14_KAPASITE (production_parts) ve 16_MAKINE_ROI (machine_assets) tablolarının reference sınıfında kalması ve hazır satır içerdiğinde finance_operator için FORBIDDEN_SHEETS ile reddedilmesi ONAYLANMIŞ güvenlik kararıdır (ana veri ve IBAN/CAPEX tanımları yalnız finance_manager veya admin tarafından yüklenir; finance_operator bu 6 sekmesi boş olan operasyonel V2 çalışma kitaplarını yükler). Ancak 15_MALIYET sekmesi cost_model_items (operational) hedeflerken writeCostModelItem + recomputeCostModelRollup içeride cost_models (reference — finance_operator SELECT-only) tablosuna INSERT/UPDATE yaptığı için önizlemede geçip onayda PostgreSQL 42501 hatasına düşme riski taşır; F2.3/F2.6/F8.2 bu yetki uyumsuzluğunu (kontrollü SECURITY DEFINER rollup fonksiyonu veya açık yetki sınırı) kapatmalı ve /data/imports/v2 ekranında sekme × rol matrisini görünür kılmalıdır."
+    },
+    {
+      "decision_id": "DEC-F04-11",
+      "topic": "Desteklenen para birimleri (TRY, USD, EUR, GBP) ve çok katmanlı tarih ufku sözleşmesi (Günlük / 7-14-30G / 13H / 24-36A)",
+      "code_evidence": [
+        "src/lib/importers/v2/contract.ts:80,135",
+        "src/lib/currency-policy.ts:20-32",
+        "src/lib/time/istanbul.ts",
+        "src/lib/financing/rules.ts:136-155",
+        "src/lib/cashflow/rolling-13w-engine.ts:1-122",
+        "src/lib/facts/engine.ts:46-189",
+        "src/lib/reports/rules.ts:55,70-78",
+        "scripts/perf/volume.ts:126"
+      ],
+      "status": "LOCKED_IN_CODE",
+      "assigned_card": ["F3.1", "F4.1", "F4.2", "F5.4", "F6.1"],
+      "binding_acceptance_rule": "Sistem genelinde desteklenen para birimleri kesin olarak TRY, USD, EUR ve GBP'dir (13_FX_POZISYONU yalnız yabancı paralar: USD, EUR, GBP; raporlama baz para birimi TRY). Tüm tarih sınırları Europe/Istanbul zaman diliminde hesaplanır. Standart ufuklar: (1) Günlük (T+0, gecikenler < todayISO ve ilk 14 gün günlük kümülatif bakiye), (2) Kısa vadeli yarı-açık vade pencereleri [today, today + N) — 7, 14, 30 gün (ve borç vade merdiveninde 30/90/180/365 gün; gecikenler pencereye karıştırılmaz), (3) 13 haftalık (91 günlük, d=0..90) doğrudan nakit tahmini ve Pazartesi baz dondurma (floorRunwayDays), (4) 24 aylık ödeme örneği üretim penceresi (ensureWindow) ve 36 aylık ileri nakit akışı / senaryo projeksiyon ufku (zeroCashRunwayMonths, anchorMonth öncesi tarihsel negatif aylar ileri pisti 0'a düşürmez), (5) 45 günlük kaynak tazelik eşiği (>45 gün eski importta STALE DATA WATERMARK zorunludur)."
+    },
+    {
+      "decision_id": "DEC-F04-12",
+      "topic": "Performans, sorgu bütçesi, bellek ve etkileşim SLO eşiklerinin sertleştirilmesi ve hedef Windows host ürün sahibi kabulü (§6)",
+      "code_evidence": [
+        "docs/production-readiness-plan.md:240",
+        "scripts/perf/volume.ts:33-40",
+        "scripts/perf/perf-gate.ts:46-76,121-161",
+        "scripts/perf/route-slo.ts:76-162,400-405,650-700",
+        "scripts/perf/write-slo.ts:48-75,288-371",
+        "scripts/import/bench-v2-parser.ts:50-118",
+        "scripts/perf/benchmark-60ms-buttons.ts:11,32",
+        "supabase/migrations/0125_perf_fk_covering_indexes.sql:1-34"
+      ],
+      "status": "OWNER_SIGN_OFF_REQUIRED",
+      "assigned_card": ["F0.2", "F2.2", "F8.3", "F9.1", "F10.2"],
+      "binding_acceptance_rule": "Golden hacim (400 cari, 24.000 fatura, 60.000 banka hareketi, 12.000 ödeme örneği, 6.000 çek, 40.000 denetim kaydı) altında bağlayıcı SLO eşikleri: (1) perf:gate — seçici sorgularda 0 Seq Scan, sıcak SQL p95 <= 50 ms (felaket < 3.000 ms), gereksiz indeks = 0, indekssiz FK <= 115 (0125 sonrası F0.2/F8.3 gerçek değere aşağı kilitleyecek); (2) perf:route-slo — 8 ana rotada %100 HTTP 200 + 'workspace-content' kabuğu, rota başı sorgu <= 45, kararlı hâlde 0 sorgu oynama (N+1 = 0), TTFB medyan <= 1.500 ms, toplam yanıt medyan <= 2.000 ms, en yavaş tekil SQL <= 250 ms, felaket < 8.000 ms, TTFB p95 <= 1.500 ms trend kanıtı ve PostgreSQL shm_size >= 256 MB; (3) perf:write-slo — tekil yazma (markInstancePaid) <= 30 sabit sorgu / medyan <= 400 ms (felaket < 5.000 ms), 500 satır ekstre >= 40 satır/sn (felaket < 120.000 ms), arka plan ay üretimi medyan <= 30.000 ms (felaket < 120.000 ms); (4) import:bench:v2 — <= 50 MB / <= 100.000 satır, 50k/10k satır başı süre oranı < 1.50x doğrusal hedef (< 2.50x sert üst sınır; F2.2/F8.3 bench-v2-parser.ts içine exit-code kapısı ve tepe heap üst sınırı ekleyecek); (5) etkileşim geri bildirimi p95 <= 60 ms. Nihai p95 wall-clock ve bellek tavanları hedef Windows makinesinde (F8.3/F10.2) ölçülüp ürün sahibi tarafından imzalanacaktır."
+    }
+  ],
+  "role_workflows": {
+    "roles": [
+      {
+        "role": "viewer",
+        "db_role": "mas_radar_viewer",
+        "label_tr": "İzleyici",
+        "corporate_personas": ["Yönetim Kurulu Üyesi", "Dış Denetçi / SMMM Gözlemcisi", "Salt-Okunur CFO Görünümü"],
+        "hidden_or_denied_routes": [
+          "/system/*",
+          "/data/approvals",
+          "/data/imports/v2",
+          "/data/integrations",
+          "/data/trial-balance-bridge"
+        ],
+        "daily_tasks": [
+          "Genel Bakış (/), Nakit Akışı (/cashflow), Ödeme Radarı (/payments) ve Hazine (/finance) KPI/grafiklerini salt-okunur izleme"
+        ],
+        "weekly_tasks": [
+          "13 haftalık nakit tahmini (/cashflow/13-week), vade takvimi (/finance/maturities) ve senaryo karşılaştırmalarını inceleme"
+        ],
+        "monthly_tasks": [
+          "Dondurulmuş CFO raporlarını (/insights/reports/[reportId]) ve mutabakat çıktılarını (/api/reports/[reportId]/export) indirme"
+        ],
+        "write_exceptions": "Sıfır iş verisi yazımı; yalnız kendi zorunlu parola değişiminde audit_logs satırı (migration 0096)."
+      },
+      {
+        "role": "finance_operator",
+        "db_role": "mas_radar_finance_operator",
+        "label_tr": "Finans Operatörü",
+        "corporate_personas": ["Ön Muhasebe / Hazine Operasyon Uzmanı"],
+        "hidden_or_denied_routes": [
+          "/system/*",
+          "/data/approvals"
+        ],
+        "daily_tasks": [
+          "Resmi banka ekstresi (MT940 / camt.053 / CSV-XLSX) yükleme ve açık fatura/çek/taksit/ödeme kalemleriyle eşleştirme (/finance/bank)",
+          "Vadesi gelen ödemeleri takip etme, < 100.000 TRY ödemeleri kapatma, >= 100.000 TRY veya yeni IBAN/cari işlemlerini onaya gönderme (/payments)",
+          "Alış/satış faturası, tahsilat sözü (promise_to_pay) ve çek bordro hareketlerini (ciro, tahsile/teminata verme) kaydetme",
+          "Operasyonel V2 Excel sekmelerini (01..05, 07, 08, 12, 13, 15*, 17 — 6 referans sekmesi boşken) önizleyip aktarma (/data/imports/v2)"
+        ],
+        "weekly_tasks": [
+          "13 haftalık nakit tahminini yenileme ve Pazartesi baz anlık görüntüsünü dondurma (/cashflow/13-week)",
+          "Ödeme paketi (payment_runs) taslağı hazırlayıp onaya sunma (/payments/runs)",
+          "Açık mapping_reviews ve veri kalitesi uyarılarını (/data/quality, /data/imports/[workbookId]/reviews) temizleme"
+        ],
+        "monthly_tasks": [
+          "SMMM yasal mizan dosyasını yükleyip ön mutabakat koşusu başlatma (/data/trial-balance-bridge)",
+          "Maaş, stopaj, SGK ve vergi tahakkuklarını (payroll_tax_accruals) ve kurumsal kart ekstrelerini girme",
+          "Taslak bütçe ve tahmin satırlarını (budget_lines / forecast_lines version_status='draft') hazırlama"
+        ],
+        "write_exceptions": "reference tablolarına (06, 09, 10, 11, 14, 16 V2 sekmeleri dahil) yazamaz; kayıt silemez (DELETE yalnız finance_manager/admin); kendi talebini onaylayamaz; dönem kilidi açıp kapatamaz."
+      },
+      {
+        "role": "finance_approver",
+        "db_role": "mas_radar_finance_approver",
+        "label_tr": "Finans Onaylayıcı",
+        "corporate_personas": ["İç Kontrol / Mali İşler Onay Yetkilisi (2. Göz)"],
+        "hidden_or_denied_routes": [
+          "/system/*",
+          "/data/imports/v2",
+          "/data/integrations"
+        ],
+        "daily_tasks": [
+          "/data/approvals kuyruğundaki >= 100.000 TRY ödeme/fatura taleplerini, yeni IBAN (BEC kalkanı) ve yeni cari taleplerini maker <> checker kuralıyla onaylama/reddetme/iade etme",
+          "Ödeme paketlerini (payment_runs: pending_approval -> approved) doğrulayıp onaylama"
+        ],
+        "weekly_tasks": [
+          "Bekleyen onay talepleri yaşlandırmasını ve karşı taraf/banka risk yoğunlaşmasını (/finance/exposure) denetleme"
+        ],
+        "monthly_tasks": [
+          "Taslak bütçe ve tahmin satırlarını (planning_line: draft -> approved) tutar değiştirmeden onaylama",
+          "SMMM yasal mizan ↔ yönetim defteri mutabakat farklarını inceleyip mutabakat imzası (reconciliation_signoffs) düşme"
+        ],
+        "write_exceptions": "Operasyonel tablolara veri giremez/güncelleyemez, V2 import yapamaz, pain.001 banka ödeme dosyası ihraç edemez, kendi açtığı talebi RLS gereği asla onaylayamaz."
+      },
+      {
+        "role": "finance_manager",
+        "db_role": "mas_radar_finance_manager",
+        "label_tr": "Finans Yöneticisi",
+        "corporate_personas": ["CFO / Mali İşler Müdürü"],
+        "hidden_or_denied_routes": [
+          "/system/backup",
+          "/system/security",
+          "/system/diagnostics"
+        ],
+        "daily_tasks": [
+          "Konsolide likidite, 13H nakit pisti (floorRunwayDays) ve döviz açık pozisyonunu (live_fx_exposure_v) yönetme",
+          "Başka operatörlerin oluşturduğu onay taleplerini karara bağlama (maker <> checker zorunlu) ve onaylı payment_runs paketlerini pain.001/CSV/XLSX olarak ihraç etme",
+          "Banka hesap/IBAN tanımları (FIN-03 açılış bakiyeleri dahil), kredi sözleşmeleri, rotatif limitler ve vadeli mevduat/virman işlemlerini yönetme"
+        ],
+        "weekly_tasks": [
+          "13 haftalık tahmin vs gerçekleşen sapma şelalesini (Timing Slip vs Permanent Variance) ve tahsilat gecikmelerini inceleme",
+          "Tam kapsamlı 17 sekmeli V2 çalışma kitabını (06, 09, 10, 11, 14, 16 referans sekmeleri dahil) yükleme ve üretim TL/dk marj erimesini (/production) gözden geçirme",
+          "Stres senaryoları (/scenarios) ve ödeme optimizasyonu çalıştırma"
+        ],
+        "monthly_tasks": [
+          "VUK 280 dönem sonu kur değerlemesi (/finance/fx) ve SMMM yasal mizan mutabakat kapanışı (/data/trial-balance-bridge)",
+          "Dönem hazırlık kontrol listesini doğrulayıp nakit akışı / muhasebe dönemini kilitleme (lockCashflowPeriod) veya gerekçeli yeniden açma",
+          "CAPEX NPV/IRR fizibilite simülasyonu (/production/roi) ve Yönetim Kurulu / Banka Finansal Paketi (generateBoardPackage) üretimi"
+        ],
+        "write_exceptions": "Kullanıcı/rol yönetimi (users), onay eşiği/yönetişim ayarı (approval_rules, approval_governance_settings), entegrasyon kimlik bilgisi (integration_connections) ve yedekleme ekranlarına yazamaz; öz-onay (self_approved_override) RLS ile kapalıdır."
+      },
+      {
+        "role": "admin",
+        "db_role": "mas_radar_admin",
+        "label_tr": "Yönetici",
+        "corporate_personas": ["Sistem Yöneticisi", "Tek-Operatör Kurulumunda Kurucu / CFO"],
+        "hidden_or_denied_routes": [],
+        "daily_tasks": [
+          "Arka plan iş kuyruğu, bildirim kutusu, entegrasyon sağlığı ve sistem kontrollerini (/system, /system/controls, /system/diagnostics) izleme",
+          "Tek-operatör kurulumunda (activeApproverCount === 1 ve politika açıkken) gerekçeli self_approved_override ile 4-göz kilitlenmesini denetimli aşma"
+        ],
+        "weekly_tasks": [
+          "Kullanıcı hesapları, aktif oturumlar, tüzel kişilik yetkileri (/system/security) ve yedekleme bütünlüğünü (/system/backup) kontrol etme"
+        ],
+        "monthly_tasks": [
+          "Onay kuralları (approval_rules), hazine/uyarı politikaları (treasury_policies, alert_escalation_rules) ve felaket kurtarma tatbikatlarını yürütme"
+        ],
+        "write_exceptions": "evidence tablolarında (audit_logs, check_events, approval_steps vb.) UPDATE/DELETE trigger ile yasaktır; schema_migrations yalnız migration owner bağlantısına açıktır; >= 2 aktif onaycı varken admin dahil kimse öz-onay yapamaz."
+      }
+    ],
+    "single_operator_4eyes_policy": {
+      "threshold_try": 100000,
+      "threshold_currency_scope": "TRY_ONLY_TIER1 (yeni IBAN ve yeni cari tutardan bağımsız onaya tabidir)",
+      "default_allow_single_operator_self_approval": false,
+      "permitted_only_when_all_true": [
+        "activeApproverCount (is_active = true AND role IN ('finance_approver', 'finance_manager', 'admin')) === 1",
+        "approval_governance_settings.allow_single_operator_self_approval === true",
+        "actor.role === 'admin'",
+        "btrim(self_approval_justification).length >= max(10, min_justification_length)"
+      ],
+      "enforcement_layers": [
+        "Application: evaluateSelfApprovalEligibility & updateApprovalGovernanceSettings (src/lib/approvals/engine.ts:124-364)",
+        "Database CHECK: approvals_maker_is_not_checker & payment_runs_maker_is_not_checker (0109)",
+        "Database RLS: approvals_decide_admin_single_operator (0114 — finance_approver ve finance_manager için öz-onay tamamen kapalı)",
+        "Database Trigger: payment_runs_status_transition_guard (0114)"
+      ],
+      "historical_pre_gate_exception": {
+        "payment_instance_id_prefix": "33ad79cf",
+        "amount_try": 120000,
+        "due_date": "2026-06-09",
+        "control_alert_id_prefix": "759f030b",
+        "handling_rule": "Silinmez; F1.4/F10.2 kapsamında CFO / Finans Komitesi yazılı denetim notuyla kapatılır."
+      }
+    },
+    "v2_sheet_role_access": {
+      "reference_sheets_manager_or_admin_only": [
+        { "sheet": "06_BANKA_HESAPLARI", "domain_table": "bank_accounts", "access_class": "reference" },
+        { "sheet": "09_SIPARISLER", "domain_table": "orders", "access_class": "reference" },
+        { "sheet": "10_URUNLER", "domain_table": "products", "access_class": "reference" },
+        { "sheet": "11_PROJELER", "domain_table": "projects", "access_class": "reference" },
+        { "sheet": "14_KAPASITE", "domain_table": "production_parts", "access_class": "reference" },
+        { "sheet": "16_MAKINE_ROI", "domain_table": "machine_assets", "access_class": "reference" }
+      ],
+      "operational_sheets_allowed_for_finance_operator": [
+        "01_ODEMELER",
+        "02_CEKLER",
+        "03_KREDILER",
+        "04_KREDI_TAKSITLERI",
+        "05_NAKIT_AKISI",
+        "07_BANKA_HAREKETLERI",
+        "08_FATURALAR",
+        "12_BUTCE",
+        "13_FX_POZISYONU",
+        "15_MALIYET (DİKKAT: cost_model_items operational olmasına rağmen içeride cost_models reference tablosuna yazıyor — DEC-F04-10 ile F2.3/F2.6'ya atandı)",
+        "17_KREDI_LIMITLERI"
+      ]
+    }
+  },
+  "source_authority_matrix": [
+    {
+      "domain_area": "Banka ve Kasa Açılış Bakiyesi (FIN-03)",
+      "requirement_level": "MANDATORY",
+      "primary_authority": "Yetkili yönetici onaylı cash_accounts.opening_balance (06_BANKA_HESAPLARI veya Fin03OpeningDrawer / Hazine Hesap Kurulumu)",
+      "secondary_or_fallback": "Yok — NULL açılış bakiyesi asla 0 varsayılmaz (unknown_opening_count > 0 -> bakiye null / PARTIAL_MISSING_OPENING)",
+      "conflict_rule": "Resmi banka cüzdanı/ekstre devir bakiyesi esastır; 05_NAKIT_AKISI satırları ay açılışını ezemez."
+    },
+    {
+      "domain_area": "Gerçekleşen Banka Hareketleri, Valör ve Ödeme Kapaması",
+      "requirement_level": "MANDATORY",
+      "primary_authority": "Resmi Banka Ekstresi (SWIFT MT940, ISO 20022 camt.053 XML, Banka CSV/XLSX) ve 07_BANKA_HAREKETLERI",
+      "secondary_or_fallback": "Paraşüt API v4 /transactions (koşullu) veya Açık Bankacılık bağlayıcısı (koşullu)",
+      "conflict_rule": "Paraşüt'te eşleşmemiş ekstre satırları API'ye düşmediği için resmi banka ekstresi birincildir; cross_channel_dedupe_hash aynı hareketin iki kanaldan çift yazılmasını engeller; yeniden V2 importu matched/reconciled durumu ezmez."
+    },
+    {
+      "domain_area": "Döviz Kurları ve TRY Konsolidasyonu / VUK 280 Değerleme",
+      "requirement_level": "MANDATORY_WHEN_FOREIGN_CURRENCY_EXISTS",
+      "primary_authority": "TCMB Resmi Kur Bülteni (fx_rate_snapshots — tcmbConnector veya yetkili manuel kur kaydı)",
+      "secondary_or_fallback": "13_FX_POZISYONU.try_kuru yalnız pozisyonun ilk giriş kuru (entry_rate) için geçerlidir; cari değerlemede kullanılmaz",
+      "conflict_rule": "Kur yoksa yabancı para asla 1:1 TRY'ye toplanmaz; tryEquivalent = null ve missingFxCurrencies ile raporlanır."
+    },
+    {
+      "domain_area": "Satış ve Alış Faturaları (Alacak / Borç Yaşlandırma, KDV Hariç Bütçe/Maliyet)",
+      "requirement_level": "MANDATORY",
+      "primary_authority": "Paraşüt API v4 aktifse GİB resmileşmiş e-Fatura/e-Arşiv (invoices.external_key) veya UBL-TR XML; entegrasyon kapalıysa 08_FATURALAR V2 / manuel fatura kaydı",
+      "secondary_or_fallback": "GİB numarasız Paraşüt kayıtları status='draft' olarak tutulur; teklifler (estimate) dışlanır",
+      "conflict_rule": "KDV hariç bütçe/kârlılık görünümleri (0117 costing_invoice_facts, budget_vs_actual) net_amount'u esas alır; daha önce paid/partial olan faturanın durumu yeniden importta draft/open'a geri dönmez."
+    },
+    {
+      "domain_area": "Düzenli Ödeme Şablonları, Çek/Senet Portföyü, Kredi Planları ve Limitler",
+      "requirement_level": "MANDATORY",
+      "primary_authority": "Standart Import V2 (01_ODEMELER, 02_CEKLER, 03_KREDILER, 04_KREDI_TAKSITLERI, 17_KREDI_LIMITLERI) ve uygulama içi Hazine/Bordro mutasyonları",
+      "secondary_or_fallback": "Legacy TEMİZ.xlsx içe aktarımı (yalnız geçiş/tarihsel uyumluluk)",
+      "conflict_rule": "Uygulama içinde cleared/bounced/endorsed/paid olmuş çek ve taksit statüleri yeniden V2 importunda korunur; kredi taksit toplamı sapması (±1 TL) düzeltilmez, loan_reconciliation incelemesi açar."
+    },
+    {
+      "domain_area": "Yasal Muhasebe Bakiyesi ve Dönem Sonu Mutabakatı",
+      "requirement_level": "CONDITIONAL_FOR_PERIOD_CLOSE",
+      "primary_authority": "SMMM Yasal Mizanı (statutory_trial_balances — VUK/TDHP yasal referans) ↔ Yönetim Defteri (management_journal_entries — operasyonel gerçek zamanlı referans)",
+      "secondary_or_fallback": "Yok — iki defter birbirini otomatik ezmez",
+      "conflict_rule": "trial-balance-bridge.ts 12 kök neden koduyla farkları sınıflandırır; dönem kilidi (lockCashflowPeriod) öncesi farklar açıklanıp reconciliation_signoffs ile imzalanır."
+    },
+    {
+      "domain_area": "Üretim Kapasite, Maliyet ve Makine Yatırım Fizibilitesi",
+      "requirement_level": "CONDITIONAL_BY_MODULE",
+      "primary_authority": "Planlama/Kitabi: 14_KAPASITE, 15_MALIYET, 16_MAKINE_ROI + BOM reçeteleri; Fiili Maliyet: Yönetim Defteri TDHP 7xx kesinleşmiş fişleri",
+      "secondary_or_fallback": "Müşteri kontrat dakika tarifeleri (customer_rate_cards / akon_*)",
+      "conflict_rule": "Kitabi başabaş ile fiili 7xx başabaş ayrı kolonlarda gösterilir; price > bookBreakEven ve price < actualFullBreakEven durumu hiddenMarginErosion olarak bayraklanır."
+    }
+  ],
+  "currency_and_horizon_contract": {
+    "supported_currencies": ["TRY", "USD", "EUR", "GBP"],
+    "fx_position_currencies": ["USD", "EUR", "GBP"],
+    "reporting_base_currency": "TRY",
+    "overview_currency_modes": ["CONSOLIDATED", "TRY", "USD", "EUR"],
+    "timezone": "Europe/Istanbul",
+    "stale_source_watermark_days": 45,
+    "horizons": [
+      {
+        "horizon_id": "H-DAILY",
+        "label": "Günlük Operasyon ve Kümülatif İlk 14 Gün",
+        "span": "T+0 (bugün), gecikenler (< todayISO) ve T+0..T+13 günlük adım",
+        "primary_surfaces": ["/", "/payments", "/finance/bank", "/insights/reports (daily)"]
+      },
+      {
+        "horizon_id": "H-SHORT-WINDOWS",
+        "label": "Kısa Vadeli İleri Vade Pencereleri",
+        "span": "7, 14, 30 gün yarı-açık [today, today + N) (borç merdiveninde 30/90/180/365 gün; metric_snapshots'ta 7/30/90 gün)",
+        "primary_surfaces": ["/payments", "/finance", "/finance/maturities", "/api/facts"]
+      },
+      {
+        "horizon_id": "H-13W",
+        "label": "13 Haftalık Doğrudan Nakit Tahmini ve Kasa Alt Limit Pisti",
+        "span": "13 ISO haftası = 91 gün (d = 0..90), Pazartesi baz anlık görüntü dondurma",
+        "primary_surfaces": ["/cashflow/13-week", "/ (floorRunwayDays)", "runClosedLoopFinancialPipeline"]
+      },
+      {
+        "horizon_id": "H-24M-36M",
+        "label": "Orta-Uzun Vadeli Aylık Nakit Akışı, Ödeme Penceresi ve Senaryo Ufku",
+        "span": "24 ay (ensureWindow & loadFinanceDashboard aylık akış) / 36 ay (cashflow_months, zeroCashRunwayMonths, senaryo motoru ve Golden hacim)",
+        "primary_surfaces": ["/cashflow", "/cashflow/[monthId]", "/scenarios", "/ (zeroCashRunwayMonths)"]
+      }
+    ]
+  },
+  "performance_slo_thresholds": {
+    "golden_volume_scale": {
+      "source": "scripts/perf/volume.ts:33-40",
+      "parties": 400,
+      "invoices": 24000,
+      "bank_transactions": 60000,
+      "payment_instances": 12000,
+      "payment_horizon_months": 36,
+      "checks": 6000,
+      "audit_logs": 40000
+    },
+    "gates": [
+      {
+        "gate_script": "scripts/perf/perf-gate.ts",
+        "npm_script": "pnpm perf:gate",
+        "metrics": [
+          { "metric": "selective_hot_queries_index_only", "threshold": "0 Seq Scan (Index Scan | Index Only Scan | Bitmap Heap Scan)", "enforcement": "HARD" },
+          { "metric": "warm_sql_p95_ms", "threshold": "<= 50 ms (3 sıcak koşu maks)", "enforcement": "HARD" },
+          { "metric": "selective_sql_catastrophe_ms", "threshold": "< 3000 ms", "enforcement": "HARD" },
+          { "metric": "redundant_prefix_indexes", "threshold": "=== 0", "enforcement": "HARD" },
+          { "metric": "unindexed_fk_ratchet", "threshold": "<= 115 (0125 sonrası F0.2/F8.3 aşağı kilitleyecek)", "enforcement": "HARD" }
+        ]
+      },
+      {
+        "gate_script": "scripts/perf/route-slo.ts",
+        "npm_script": "pnpm perf:route-slo",
+        "routes_covered": ["/overview", "/radar", "/cashflow", "/payments", "/finance/bank", "/finance/invoices", "/data/quality", "/insights/briefing"],
+        "samples": { "timing_samples": 12, "accounting_samples": 5, "probe_settle_ms": 750 },
+        "metrics": [
+          { "metric": "http_200_and_rendered_shell", "threshold": "100% HTTP 200 + 'workspace-content' pozitif kabuk kontrolü", "enforcement": "HARD" },
+          { "metric": "max_queries_per_route", "threshold": "<= 45 sorgu/istek (ısınma dahil)", "enforcement": "HARD" },
+          { "metric": "steady_state_query_variance", "threshold": "0 oynama (sabit query_count — N+1 dedektörü)", "enforcement": "HARD" },
+          { "metric": "route_catastrophe_ms", "threshold": "< 8000 ms (toplam maks)", "enforcement": "HARD" },
+          { "metric": "ttfb_median_ms", "threshold": "<= 1500 ms", "enforcement": "HARD (non-CI local/host)" },
+          { "metric": "total_response_median_ms", "threshold": "<= 2000 ms", "enforcement": "HARD (non-CI local/host)" },
+          { "metric": "slowest_single_sql_ms", "threshold": "<= 250 ms", "enforcement": "HARD (non-CI local/host)" },
+          { "metric": "ttfb_p95_ms", "threshold": "<= 1500 ms", "enforcement": "TREND_EVIDENCE (F8.3/F10.2 Windows host imzası)" },
+          { "metric": "postgres_container_shm_size_mb", "threshold": ">= 256 MB (SQLSTATE 53100 paralel sorgu koruması)", "enforcement": "HOST_REQUIREMENT (F9.1/F10.2)" }
+        ]
+      },
+      {
+        "gate_script": "scripts/perf/write-slo.ts",
+        "npm_script": "pnpm perf:write-slo",
+        "metrics": [
+          { "metric": "single_write_mark_paid_queries", "threshold": "<= 30 sorgu ve 9 örneklemde 0 oynama", "enforcement": "HARD" },
+          { "metric": "single_write_catastrophe_ms", "threshold": "< 5000 ms", "enforcement": "HARD" },
+          { "metric": "single_write_median_ms", "threshold": "<= 400 ms", "enforcement": "TREND_EVIDENCE" },
+          { "metric": "bulk_bank_statement_500_rows_completeness", "threshold": "500/500 satır eksiksiz yazım", "enforcement": "HARD" },
+          { "metric": "bulk_bank_statement_catastrophe_ms", "threshold": "< 120000 ms", "enforcement": "HARD" },
+          { "metric": "bulk_bank_statement_throughput", "threshold": ">= 40 satır/sn (medyan)", "enforcement": "TREND_EVIDENCE" },
+          { "metric": "background_job_month_generation_catastrophe_ms", "threshold": "< 120000 ms", "enforcement": "HARD" },
+          { "metric": "background_job_month_generation_median_ms", "threshold": "<= 30000 ms", "enforcement": "TREND_EVIDENCE" }
+        ]
+      },
+      {
+        "gate_script": "scripts/import/bench-v2-parser.ts",
+        "npm_script": "pnpm import:bench:v2",
+        "metrics": [
+          { "metric": "upload_file_limits", "threshold": "<= 50 MB (52.428.800 bayt) ve <= 100.000 veri satırı (service.ts:32-39)", "enforcement": "HARD" },
+          { "metric": "parser_50k_to_10k_us_per_row_ratio", "threshold": "< 1.50x doğrusal hedef (< 2.50x sert tavan; F2.2/F8.3 exit-code kapısı ekleyecek)", "enforcement": "BENCHMARK_TO_BE_GATED_IN_F8_3" },
+          { "metric": "parser_50k_heap_delta_mb", "threshold": "Raporlanan heapDeltaMB tepe bellek bütçesi F8.3'te <= 512 MB olarak kapılanacak", "enforcement": "BENCHMARK_TO_BE_GATED_IN_F8_3" }
+        ]
+      },
+      {
+        "gate_script": "scripts/perf/benchmark-60ms-buttons.ts",
+        "npm_script": "tsx scripts/perf/benchmark-60ms-buttons.ts",
+        "metrics": [
+          { "metric": "interactive_control_optimistic_feedback_p95_ms", "threshold": "<= 60 ms (sol menü, grafik dönem/ölçek, tema/yoğunluk, ⌘K)", "enforcement": "HARD" }
+        ]
+      }
+    ]
+  }
+}
