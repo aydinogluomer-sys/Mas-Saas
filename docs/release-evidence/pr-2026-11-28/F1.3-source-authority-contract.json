@@ -1,0 +1,1474 @@
+{
+  "metadata": {
+    "feature": "F1.3",
+    "title": "MAS Nakit Radar — Alan Bazlı Kaynak Otoritesi, 8-Alan Provenance ve Çapraz-Kaynak Çakışma Sözleşmesi",
+    "generated_at": "2026-11-28T09:42:00+03:00",
+    "base_sha": "3163ed8ba97f8ea3f63a798eb40092695033fe30",
+    "review_reference_sha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#1-hedef-ve-bitis-kosulu",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md#DEC-F04-06",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md#DEC-F04-07"
+    ],
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "summary_counts": {
+      "source_channels": 6,
+      "mandatory_provenance_fields": 8,
+      "core_entity_groups": 9,
+      "verified_idempotent_paths": 7,
+      "cross_source_gaps_assigned": 6,
+      "flag_never_mutate_scenarios": 7
+    }
+  },
+  "mandatory_provenance_fields": [
+    {
+      "field": "source_id",
+      "description": "Kaydın geldiği birincil kaynak paketi, senkron koşusu, ham satır veya olay tekil kimliği.",
+      "blank_or_null_rule": "Hiçbir domain veya kanıt kaydı sahipsiz üretilemez; dosya/API/manuel olay kimliği zorunludur."
+    },
+    {
+      "field": "imported_at",
+      "description": "Verinin MAS veritabanına alındığı veya kaydedildiği kesin zaman damgası (timestamptz, UTC depolama / Europe/Istanbul gösterim).",
+      "blank_or_null_rule": "DB DEFAULT now() ile zorunludur (NOT NULL)."
+    },
+    {
+      "field": "as_of",
+      "description": "Verinin temsil ettiği ticari/finansal kesit tarihi, bülten tarihi, valör veya dönem sonu tarihi (Europe/Istanbul).",
+      "blank_or_null_rule": "Takvim/sorgu tarihi ile yayın/işlem tarihi birbirine karıştırılmaz (ör. TCMB bulletin_date vs queried_date)."
+    },
+    {
+      "field": "currency",
+      "description": "Tutarın orijinal ISO-4217 para birimi kodu (TRY, USD, EUR, GBP; yasal mizanda sabit TRY).",
+      "blank_or_null_rule": "Para birimi dönüşümsüz 1:1 toplanamaz; TRL/TL gelen entegrasyon verisi TRY'ye normalize edilir."
+    },
+    {
+      "field": "row_count",
+      "description": "İçe aktarılan sayfa, ekstre, senkron koşusu veya mizan paketindeki doğrulanmış satır adedi.",
+      "blank_or_null_rule": "0 satırlı workbook'lar valid_workbook_imports görünümünden dışlanır (0124:139-148)."
+    },
+    {
+      "field": "approved_by",
+      "description": "Kaydı yükleyen/onaylayan kullanıcı kimliği ve eşik üstü işlemlerde bağımsız 2. göz (checker) onaycısı.",
+      "blank_or_null_rule": ">= 2 aktif onaycıda maker <> checker mutlak zorunludur; anonim sistem işleri actor_id / audit_logs ile izlenir."
+    },
+    {
+      "field": "checksum",
+      "description": "Ham dosya baytlarının veya API JSON yükünün kriptografik SHA-256 özeti / satır parmak izi.",
+      "blank_or_null_rule": "V2 onay adımında önizleme SHA-256 ile onay SHA-256 uyuşmazsa (SHA_MISMATCH) yazma reddedilir."
+    },
+    {
+      "field": "reconciled_at",
+      "description": "Kaydın banka ekstresi, fatura tahsisi, dönem mutabakat imzası veya kur değerlemesi ile mutabık kılındığı zaman damgası.",
+      "blank_or_null_rule": "Mutabakat yapılmamış kayıtlar NULL kalır; asla sahte mutabakat tarihi üretilmez."
+    }
+  ],
+  "source_channels": [
+    {
+      "channel_id": "excel_v2_legacy",
+      "label": "Excel Standart Import V2 (17 Sekme / 200 Kolon) & Legacy İş Kitabı",
+      "requirement_class": "mandatory_core",
+      "formats_and_endpoints": [
+        ".xlsx (Standart Import V2 _MAS_META v2, /data/imports/v2, /api/imports/v2/async)",
+        ".xlsx (Legacy TEMİZ.xlsx hazırlık katmanı, /data/imports)"
+      ],
+      "freshness_sla": {
+        "max_age_days": 45,
+        "stale_behavior": "valid_workbook_imports üzerinden son geçerli import > 45 gün ise raporlarda [STALE DATA WATERMARK] ve veri kalite uyarısı üretilir.",
+        "evidence": [
+          "src/lib/data-quality/remediation-metrics.ts:19",
+          "supabase/migrations/0124_remediation_outbox_incidents_import_freshness.sql:139-148"
+        ]
+      },
+      "identity_namespace": {
+        "primary_ledger": "public.import_external_keys (UNIQUE (entity_table, external_id), UNIQUE (entity_table, entity_id))",
+        "concurrency_guard": "pg_advisory_xact_lock(hashtext(entity_table), hashtext(external_id))",
+        "natural_key_fallbacks": [
+          "loan_installments(loan_id, installment_no)",
+          "bank_transactions(bank_account_id, dedupe_hash)",
+          "orders(code)",
+          "products(code)",
+          "projects(code)",
+          "machine_assets(name)",
+          "cash_accounts(name)"
+        ]
+      },
+      "provenance_mapping": {
+        "source_id": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.id",
+            "source_sheets.id",
+            "import_rows.id",
+            "import_external_keys.first_seen_workbook_id",
+            "import_external_keys.last_seen_workbook_id"
+          ],
+          "notes": "Domain tablolarına lineage() yardımcısı ile source_workbook_id, source_sheet_id ve source_row_id yazılır."
+        },
+        "imported_at": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.imported_at",
+            "import_rows.created_at"
+          ],
+          "notes": "Tek transaction içinde tüm hazırlık ve domain satırları aynı atomik kabul anında yazılır."
+        },
+        "as_of": {
+          "status": "derived",
+          "db_columns": [
+            "cashflow_months.month_start",
+            "bank_accounts.balance_as_of",
+            "fx_positions.as_of_date",
+            "invoices.issue_date",
+            "bank_transactions.txn_date"
+          ],
+          "notes": "Satır bazında tarih/dönem kolonlarından okunur; source_workbooks üst bilgisinde ayrı as_of_date kolonu yoktur, F2.8 makbuzunda görünür kılınacaktır.",
+          "assigned_card": "F2.8"
+        },
+        "currency": {
+          "status": "implemented",
+          "db_columns": [
+            "payments.currency",
+            "checks.currency",
+            "loans.currency",
+            "cash_accounts.currency",
+            "bank_transactions.currency",
+            "invoices.currency",
+            "fx_positions.currency"
+          ],
+          "notes": "V2 sözleşmesi TRY, USD, EUR, GBP doğrular; 13_FX_POZISYONU yalnız yabancı para (currency <> 'TRY') kabul eder."
+        },
+        "row_count": {
+          "status": "implemented",
+          "db_columns": [
+            "source_sheets.row_count",
+            "audit_logs.after->rowsStaged",
+            "audit_logs.after->rowsMapped"
+          ],
+          "notes": "Reddedilen ve incelemeye düşen satırlar dahil okunan her satır import_rows tablosunda korunur."
+        },
+        "approved_by": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.imported_by",
+            "mapping_reviews.reviewed_by",
+            "approvals.decided_by",
+            "audit_logs.actor_user_id"
+          ],
+          "notes": "confirmImport beklenen SHA-256 ile operatör/yönetici onayını doğrular; referans sekmeleri yalnız finance_manager/admin yazabilir."
+        },
+        "checksum": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.file_sha256",
+            "import_rows.row_hash",
+            "audit_logs.after->fileSha256"
+          ],
+          "notes": "service.ts sha256Hex(buf) ile önizleme ve onay bayt eşitliğini kriptografik olarak zorlar."
+        },
+        "reconciled_at": {
+          "status": "implemented",
+          "db_columns": [
+            "mapping_reviews.reviewed_at",
+            "reconciliation_signoffs.signed_at"
+          ],
+          "notes": "Dönem kapanışında scope = 'workbook_source' imzası append-only reconciliation_signoffs tablosuna düşer."
+        }
+      },
+      "code_evidence": [
+        "src/lib/importers/v2/service.ts:170-180,315-389",
+        "src/lib/importers/v2/mapper.ts:325-330,1190-1340,1453-1598",
+        "src/lib/importers/workbook-importer.ts:138-259",
+        "supabase/migrations/0001_source_layer.sql:3-83",
+        "supabase/migrations/0088_import_external_keys.sql:30-72"
+      ]
+    },
+    {
+      "channel_id": "parasut_v4",
+      "label": "Paraşüt API v4 Salt-Okunur Entegrasyon Hattı (+ GİB Özel Entegratör UBL-TR)",
+      "requirement_class": "conditional_complementary",
+      "formats_and_endpoints": [
+        "HTTPS JSON:API GET https://api.parasut.com/v4/{company_id}/{contacts,accounts,sales_invoices,purchase_bills,transactions,bank_fees,taxes,salaries}",
+        "UBL-TR 1.2 XML / JSON zarfı (integrator-connector.ts: FitBulut, Uyumsoft, İzibiz, QNB eFinans)"
+      ],
+      "freshness_sla": {
+        "max_age_days": 1,
+        "stale_behavior": "integration_connections.sync_interval_minutes aşılırsa integration_health.is_overdue = true olur; kapalı/hatalı sağlayıcıda son başarılı senkron yaşı gösterilir ve manuel V2/ekstre yolu devrede kalır.",
+        "evidence": [
+          "src/lib/integrations/engine.ts:47-54,108-120,228-243",
+          "src/lib/integrations/parasut/mappers.ts:1078-1100"
+        ]
+      },
+      "identity_namespace": {
+        "primary_ledger": "public.integration_entity_links UNIQUE (provider, resource_type, external_id)",
+        "invoice_key": "public.invoices.external_key UNIQUE WHERE external_key IS NOT NULL ('parasut:{resourceType}:{id}' veya 'einvoice:{provider}:{ublUuid}') + public.invoices.ubl_uuid",
+        "bank_key": "public.bank_transactions.dedupe_hash ('parasut:{resource}:{legId}') + cross_channel_dedupe_hash ('xch:{sha256_40}')"
+      },
+      "provenance_mapping": {
+        "source_id": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_sync_runs.id",
+            "integration_raw_payloads.id",
+            "integration_entity_links.id",
+            "invoices.external_key",
+            "invoices.ubl_uuid"
+          ],
+          "notes": "Her domain kaydı integration_entity_links.last_payload_id ile ham JSON kanıtına bağlanır."
+        },
+        "imported_at": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_raw_payloads.fetched_at",
+            "integration_sync_runs.started_at",
+            "integration_sync_runs.finished_at",
+            "integration_entity_links.last_synced_at"
+          ],
+          "notes": "Hem ham çekim zamanı hem domain eşleme zamanı ayrı saklanır."
+        },
+        "as_of": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_sync_runs.watermark_from",
+            "integration_sync_runs.watermark_to",
+            "integration_raw_payloads.external_updated_at",
+            "invoices.issue_date",
+            "bank_transactions.txn_date"
+          ],
+          "notes": "computeWatermarkOverlapFrom ile sınırda kalan güncellemeler kaçırılmaz."
+        },
+        "currency": {
+          "status": "implemented",
+          "db_columns": [
+            "invoices.currency",
+            "bank_transactions.currency",
+            "integration_account_mappings.external_currency"
+          ],
+          "notes": "normalizeParasutCurrency (S-2) TRL ve TL kodlarını ISO-4217 TRY değerine çevirir."
+        },
+        "row_count": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_sync_runs.fetched_count",
+            "integration_sync_runs.upserted_count",
+            "integration_sync_runs.staged_party_count"
+          ],
+          "notes": "audit_logs (action = 'parasut_v4_sync') içinde skippedCount dahil tam sayaç tutulur."
+        },
+        "approved_by": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_staged_parties.reviewed_by",
+            "approvals.decided_by",
+            "audit_logs.actor_user_id"
+          ],
+          "notes": "S-10 kalkanı gereği bilinmeyen cariler insan onayı olmadan parties tablosuna giremez; >= 100.000 TRY alış faturaları ödeme eşleştirmesinde 4-göz onayına tabidir."
+        },
+        "checksum": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_raw_payloads.payload_sha256"
+          ],
+          "notes": "64 haneli hex SHA-256 CHECK kısıtı ve append-only trigger (0104:45-75) ile değişmez kanıt kasasında saklanır."
+        },
+        "reconciled_at": {
+          "status": "implemented",
+          "db_columns": [
+            "integration_staged_parties.reviewed_at",
+            "invoice_allocations.created_at",
+            "reconciliation_signoffs.signed_at"
+          ],
+          "notes": "Ertelenmiş faturalar cari onaylandıktan sonra replayDeferredParasutInvoices ile idempotent işlenir."
+        }
+      },
+      "code_evidence": [
+        "src/lib/integrations/parasut/mappers.ts:40-82,610-790,792-1019,1041-1501",
+        "src/lib/integrations/einvoice/integrator-connector.ts:614-750",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:13-193"
+      ]
+    },
+    {
+      "channel_id": "official_bank_statement",
+      "label": "Resmi Banka Ekstresi (SWIFT MT940, ISO 20022 camt.053 XML, Banka XLSX/CSV)",
+      "requirement_class": "mandatory_core",
+      "formats_and_endpoints": [
+        "SWIFT MT940 (.mt940, .sta, .940 — :20:, :25:, :60F:/:60M:, :61:, :86:)",
+        "ISO 20022 camt.053 XML (.xml — <BkToCstmrStmt>/<Stmt>/<Ntry>)",
+        "Banka / Paraşüt Ekstre .xlsx ve RFC-4180 .csv/.tsv",
+        "Koşullu Açık Bankacılık AIS (turkish-bank-connector.ts)"
+      ],
+      "freshness_sla": {
+        "max_age_days": 1,
+        "stale_behavior": "Günlük/T+1 iş günü ekstre yüklemesi hedeflenir; bank_accounts.last_statement_date ve control_unmatched_bank_txn_aged üzerinden gecikme ve yaşlanmış eşleşmemiş hareketler izlenir.",
+        "evidence": [
+          "src/lib/bank/engine.ts:322-328",
+          "supabase/migrations/0078_control_checks_views.sql:35-36"
+        ]
+      },
+      "identity_namespace": {
+        "primary_ledger": "public.bank_transactions UNIQUE (bank_account_id, dedupe_hash) (bank_transactions_dedupe_uq)",
+        "cross_channel_key": "public.bank_transactions.cross_channel_dedupe_hash ('xch:' || sha256(bankAccountId|date|currency|signedKurus|normRef))"
+      },
+      "provenance_mapping": {
+        "source_id": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.id",
+            "source_sheets.id",
+            "import_rows.id",
+            "bank_transactions.source_workbook_id",
+            "bank_transactions.source_row_id",
+            "bank_transactions.reference_no"
+          ],
+          "notes": "Her ekstre yüklemesi source_workbooks altında arşivlenir ve satır kimliğiyle bank_transactions kaydına bağlanır."
+        },
+        "imported_at": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.imported_at",
+            "bank_transactions.created_at"
+          ],
+          "notes": "Atomik transaction içinde kaydedilir."
+        },
+        "as_of": {
+          "status": "implemented",
+          "db_columns": [
+            "bank_transactions.txn_date",
+            "bank_transactions.value_date",
+            "bank_accounts.last_statement_date",
+            "bank_accounts.balance_as_of"
+          ],
+          "notes": "İşlem günü (txn_date) ve valör günü (value_date) ayrı sütunlarda saklanır (Plan §3)."
+        },
+        "currency": {
+          "status": "gap_assigned",
+          "db_columns": [
+            "bank_transactions.currency",
+            "cash_accounts.currency"
+          ],
+          "notes": "importHybridBankStatement satır para birimini yazar; ancak standart importBankStatement (bank/engine.ts:299-305) INSERT listesinde currency kolonunu atlayıp varsayılan 'TRY' bırakmaktadır (CSG-02, F3.4).",
+          "assigned_card": "F3.4"
+        },
+        "row_count": {
+          "status": "implemented",
+          "db_columns": [
+            "source_sheets.row_count",
+            "source_workbooks.notes",
+            "audit_logs.after->rowsSeen"
+          ],
+          "notes": "rowsSeen, inserted, duplicates ve skipped sayaçları hem source_workbooks.notes hem audit_logs içinde kayda geçer."
+        },
+        "approved_by": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.imported_by",
+            "audit_logs.actor_user_id",
+            "approvals.decided_by"
+          ],
+          "notes": "Ekstre yükleyen ve eşleştirme/kapama yapan operatör audit_logs ile izlenir; eşik üstü borç kapamaları 4-göz onayını bekler."
+        },
+        "checksum": {
+          "status": "implemented",
+          "db_columns": [
+            "source_workbooks.file_sha256",
+            "import_rows.row_hash",
+            "bank_transactions.dedupe_hash",
+            "bank_transactions.cross_channel_dedupe_hash"
+          ],
+          "notes": "Dosya SHA-256 özeti ve satır bazlı tekilleştirme özetleri birlikte tutulur."
+        },
+        "reconciled_at": {
+          "status": "derived",
+          "db_columns": [
+            "bank_transactions.updated_at",
+            "invoice_allocations.created_at",
+            "reconciliation_signoffs.signed_at",
+            "audit_logs.created_at"
+          ],
+          "notes": "Eşleştirme anı audit_logs ve invoice_allocations.created_at ile, ay sonu mutabakatı reconciliation_signoffs (scope='bank_cash') ile kanıtlanır.",
+          "assigned_card": "F3.4"
+        }
+      },
+      "code_evidence": [
+        "src/lib/bank/engine.ts:150-346,574-800",
+        "src/lib/bank/rules.ts:73-100,188-198,302-375",
+        "src/lib/importers/statement-parser.ts:37-130",
+        "src/lib/importers/bank-formats/mt940-camt053-parasut.ts:66-271,418-650"
+      ]
+    },
+    {
+      "channel_id": "statutory_cpa_mizan",
+      "label": "SMMM Yasal Mizanı (Luca / Logo / Mikro / Zirve / Eta / Standart TDHP Mizan)",
+      "requirement_class": "period_close_mandatory",
+      "formats_and_endpoints": [
+        ".xlsx, .csv/.tsv, .xml (/data/trial-balance-bridge — parseStatutoryMizanBuffer & importStatutoryMizan)"
+      ],
+      "freshness_sla": {
+        "max_age_days": 35,
+        "stale_behavior": "Aylık/dönem sonu kapanışında ilgili ayın son günü (as_of_date) itibarıyla yüklenmesi zorunludur; mizan mutabakatı imzalanmadan dönem kapanışı tam sayılmaz.",
+        "evidence": [
+          "src/lib/ledger/statutory-mizan-importer.ts:539-635",
+          "src/lib/ledger/trial-balance-bridge.ts:467-800",
+          "supabase/migrations/0106_statutory_trial_balance_reconciliation.sql:13-124"
+        ]
+      },
+      "identity_namespace": {
+        "primary_ledger": "public.statutory_trial_balances(id) + public.statutory_trial_balance_lines UNIQUE (trial_balance_id, account_code)",
+        "reconciliation_key": "public.trial_balance_reconciliation_items UNIQUE (run_id, tdhp_group_code)"
+      },
+      "provenance_mapping": {
+        "source_id": {
+          "status": "implemented",
+          "db_columns": [
+            "statutory_trial_balances.id",
+            "statutory_trial_balance_lines.id",
+            "trial_balance_reconciliation_runs.id"
+          ],
+          "notes": "Her mutabakat koşusu statutory_trial_balance_id FK ile kaynak mizana bağlanır."
+        },
+        "imported_at": {
+          "status": "implemented",
+          "db_columns": [
+            "statutory_trial_balances.imported_at"
+          ],
+          "notes": "NOT NULL DEFAULT now() ile saklanır."
+        },
+        "as_of": {
+          "status": "implemented",
+          "db_columns": [
+            "statutory_trial_balances.as_of_date",
+            "statutory_trial_balances.period_label",
+            "trial_balance_reconciliation_runs.as_of_date"
+          ],
+          "notes": "Yönetim defteri fişleri tam olarak <= tb.as_of_date kesitiyle karşılaştırılır."
+        },
+        "currency": {
+          "status": "implemented",
+          "db_columns": [
+            "statutory_trial_balances.total_debit_try",
+            "statutory_trial_balances.total_credit_try",
+            "statutory_trial_balance_lines.debit_total_try",
+            "statutory_trial_balance_lines.credit_total_try"
+          ],
+          "notes": "VUK yasal defter para birimi kuruş hassasiyetli TRY (numeric(16,2)) olarak sabittir."
+        },
+        "row_count": {
+          "status": "implemented",
+          "db_columns": [
+            "audit_logs.after->leafCount",
+            "audit_logs.after->nonLeafCount"
+          ],
+          "notes": "Ana hesap ve yaprak hesap (is_leaf) satır sayıları çift sayımı önleyecek şekilde ayrıştırılır."
+        },
+        "approved_by": {
+          "status": "implemented",
+          "db_columns": [
+            "statutory_trial_balances.imported_by",
+            "trial_balance_reconciliation_runs.created_by",
+            "reconciliation_signoffs.signed_by",
+            "accounting_periods.locked_by"
+          ],
+          "notes": "Yükleyen operatör, mutabakatı koşturan kullanıcı ve dönemi imzalayan/kilitleyen yönetici ayrı izlenir."
+        },
+        "checksum": {
+          "status": "implemented",
+          "db_columns": [
+            "statutory_trial_balances.file_sha256",
+            "statutory_trial_balances.is_self_balanced"
+          ],
+          "notes": "Dosya SHA-256 özeti ve kendi içinde borç=alacak denge durumu saklanır."
+        },
+        "reconciled_at": {
+          "status": "implemented",
+          "db_columns": [
+            "trial_balance_reconciliation_runs.created_at",
+            "reconciliation_signoffs.signed_at"
+          ],
+          "notes": "12 kök nedenli mutabakat koşusu ve append-only dönem mutabakat imzası (scope='trial_balance') zaman damgalıdır."
+        }
+      },
+      "code_evidence": [
+        "src/lib/ledger/statutory-mizan-importer.ts:173-280,539-635",
+        "src/lib/ledger/trial-balance-bridge.ts:105-229,467-800",
+        "supabase/migrations/0103_close_operational_loops_and_reconciliation_signoffs.sql:198-243",
+        "supabase/migrations/0106_statutory_trial_balance_reconciliation.sql:13-124"
+      ]
+    },
+    {
+      "channel_id": "manual_operator_4eye",
+      "label": "Manuel Operatör Girişi & 4-Göz (Maker-Checker) Onay Katmanı",
+      "requirement_class": "mandatory_core",
+      "formats_and_endpoints": [
+        "Uygulama İçi Hazine / FIN-03 / Çek Bordro / Ödeme Paketi / Cari & IBAN / Dönem Sonu Fiş Ekranları",
+        "/data/approvals (approvals + approval_steps + controlled single-operator override)"
+      ],
+      "freshness_sla": {
+        "max_age_days": 0,
+        "stale_behavior": "Gerçek zamanlı (anlık transaction); bekleyen onaylar approvals_pending_idx üzerinden kuyrukta görünür ve onaylanmadan ödeme/kapama icra edilemez.",
+        "evidence": [
+          "src/lib/approvals/engine.ts:113-205",
+          "supabase/migrations/0053_approvals.sql:38-115,164-227"
+        ]
+      },
+      "identity_namespace": {
+        "primary_ledger": "Domain tablo UUID PK + public.approvals UNIQUE (subject_table, subject_id, round_no) + public.approval_steps UNIQUE (approval_id, step_no)",
+        "ledger_idempotency": "public.management_journal_entries UNIQUE (idempotency_key)"
+      },
+      "provenance_mapping": {
+        "source_id": {
+          "status": "implemented",
+          "db_columns": [
+            "approvals.id",
+            "approvals.subject_table",
+            "approvals.subject_id",
+            "approval_steps.id",
+            "audit_logs.id"
+          ],
+          "notes": "Her manuel kayıt kendi PK'sı ve audit_logs/approvals zinciriyle izlenir."
+        },
+        "imported_at": {
+          "status": "implemented",
+          "db_columns": [
+            "approvals.requested_at",
+            "approval_steps.created_at",
+            "audit_logs.created_at"
+          ],
+          "notes": "Aynı veritabanı transaction'ı içinde atomik olarak yazılır."
+        },
+        "as_of": {
+          "status": "implemented",
+          "db_columns": [
+            "bank_accounts.balance_as_of",
+            "payment_instances.due_date",
+            "management_journal_entries.entry_date",
+            "accounting_periods.period_month"
+          ],
+          "notes": "Kilitli muhasebe dönemine (accounting_periods / cashflow_months) geçmiş tarihli kayıt yazılması DB trigger ile reddedilir."
+        },
+        "currency": {
+          "status": "implemented",
+          "db_columns": [
+            "approvals.currency",
+            "ibans.currency",
+            "cash_accounts.currency",
+            "payment_instances.currency"
+          ],
+          "notes": "ISO 3-harf para birimi doğrulaması zorunludur."
+        },
+        "row_count": {
+          "status": "implemented",
+          "db_columns": [
+            "audit_logs.after->lineCount",
+            "approvals.round_no"
+          ],
+          "notes": "Tekil form işlemlerinde 1 kayıt, fiş ve ödeme koşularında satır/kalem adedi audit_logs içinde saklanır."
+        },
+        "approved_by": {
+          "status": "implemented",
+          "db_columns": [
+            "approvals.requested_by",
+            "approvals.decided_by",
+            "approval_steps.actor",
+            "reconciliation_signoffs.signed_by"
+          ],
+          "notes": ">= 2 aktif onaycıda decided_by <> requested_by zorunludur; tek operatör istisnası yalnız aktif admin + açık politika + >= 10 karakter gerekçe ile çalışır (DEC-F04-08)."
+        },
+        "checksum": {
+          "status": "implemented",
+          "db_columns": [
+            "payment_runs.exported_hash",
+            "accounting_periods.lock_fingerprint",
+            "attachments.file_sha256"
+          ],
+          "notes": "pain.001 banka paketleri, dönem kilidi özetleri ve belge kasası ekleri SHA-256 ile mühürlenir; audit_logs append-only korunur."
+        },
+        "reconciled_at": {
+          "status": "implemented",
+          "db_columns": [
+            "approvals.decided_at",
+            "ibans.verified_at",
+            "reconciliation_signoffs.signed_at",
+            "accounting_periods.locked_at"
+          ],
+          "notes": "Onay kararı ile dönem mutabakat/kilit anları ayrı zaman damgalarında tutulur."
+        }
+      },
+      "code_evidence": [
+        "src/lib/approvals/engine.ts:124-205,274-364",
+        "src/lib/counterparties/engine.ts:288-348,577-683",
+        "supabase/migrations/0053_approvals.sql:38-227",
+        "supabase/migrations/0116_group_entities_and_period_authority.sql:117-160"
+      ]
+    },
+    {
+      "channel_id": "tcmb_official_fx",
+      "label": "TCMB Resmi Gösterge Kur Bülteni (Günlük + Tatil Arşivi)",
+      "requirement_class": "mandatory_core",
+      "formats_and_endpoints": [
+        "HTTPS XML https://www.tcmb.gov.tr/kurlar/today.xml",
+        "HTTPS XML https://www.tcmb.gov.tr/kurlar/YYYYMM/DDMMYYYY.xml (7 gün hafta sonu / resmi tatil geri bakışı)",
+        "Manuel / Banka kur girişi (recordRate: source in ('manual','bank','other'))"
+      ],
+      "freshness_sla": {
+        "max_age_days": 1,
+        "stale_behavior": "İş günlerinde günlük bülten çekilir; hafta sonu/resmi tatilde son <= 7 takvim günü içindeki en güncel resmi bülten (bulletinDate korunarak) kullanılır. Kur bulunamazsa asla 1.0 varsayılmaz (tryEquivalent = null, provisional_fx).",
+        "evidence": [
+          "src/lib/fx/provider.ts:9-12,110-158",
+          "src/lib/fx/engine.ts:49-138",
+          "src/lib/ledger/posting-engine.ts:82-103,253-259"
+        ]
+      },
+      "identity_namespace": {
+        "primary_ledger": "public.fx_rate_snapshots UNIQUE (base_currency, quote_currency, rate_date, source) (append-only evidence)"
+      },
+      "provenance_mapping": {
+        "source_id": {
+          "status": "implemented",
+          "db_columns": [
+            "fx_rate_snapshots.id",
+            "fx_rate_snapshots.source",
+            "fx_rate_snapshots.source_ref"
+          ],
+          "notes": "source_ref alanı 'unit={u};bulletin_date={YYYY-MM-DD};queried_date={YYYY-MM-DD}' bilgisini taşır."
+        },
+        "imported_at": {
+          "status": "implemented",
+          "db_columns": [
+            "fx_rate_snapshots.fetched_at",
+            "fx_rate_snapshots.created_at"
+          ],
+          "notes": "Append-only tabloda çekim anı değiştirilemez biçimde saklanır."
+        },
+        "as_of": {
+          "status": "implemented",
+          "db_columns": [
+            "fx_rate_snapshots.rate_date"
+          ],
+          "notes": "Faz 46 (C3) gereği Cuma bülteni Pazar günü sorgulansa dahi rate_date Cuma bülten tarihini (bulletinDate) taşır."
+        },
+        "currency": {
+          "status": "implemented",
+          "db_columns": [
+            "fx_rate_snapshots.base_currency",
+            "fx_rate_snapshots.quote_currency"
+          ],
+          "notes": "base_currency <> quote_currency kısıtı vardır; birim (Unit, ör. 100 JPY) bölünerek birim kur saklanır."
+        },
+        "row_count": {
+          "status": "implemented",
+          "db_columns": [
+            "audit_logs.after->inserted",
+            "audit_logs.after->skipped"
+          ],
+          "notes": "Başarısız veya boş bültende yarım gün kaydı yazılmaz (0 insert)."
+        },
+        "approved_by": {
+          "status": "implemented",
+          "db_columns": [
+            "fx_rate_snapshots.created_by",
+            "audit_logs.actor_user_id"
+          ],
+          "notes": "TCMB resmi bültenidir; manuel düzeltme mevcut satırı ezemez, farklı source ('manual'/'bank') ve created_by ile yeni kanıt satırı açar."
+        },
+        "checksum": {
+          "status": "derived",
+          "db_columns": [
+            "fx_rate_snapshots.source_ref"
+          ],
+          "notes": "fx_rate_snapshots trigger ile append-only korunur; ham TCMB XML gövdesi için SHA-256 özeti F4.5 entegrasyon kanıt hattında integration_raw_payloads ile birleştirilecektir.",
+          "assigned_card": "F4.5"
+        },
+        "reconciled_at": {
+          "status": "implemented",
+          "db_columns": [
+            "audit_logs.created_at"
+          ],
+          "notes": "Kur yüklendiğinde revalueProvisionalFxEntries otomatik çalışarak provisional_fx yönetim fişlerini posted durumuna geçirir ve audit izi bırakır."
+        }
+      },
+      "code_evidence": [
+        "src/lib/fx/provider.ts:9-162",
+        "src/lib/fx/engine.ts:49-187",
+        "src/lib/fx/rules.ts:159-250",
+        "supabase/migrations/0066_fx_positions_rates.sql:12-75"
+      ]
+    }
+  ],
+  "entity_authority_contracts": [
+    {
+      "entity_group_id": "cash_accounts.opening_balance",
+      "tables": [
+        "public.cash_accounts",
+        "public.bank_accounts"
+      ],
+      "primary_authority": "manual_operator_4eye",
+      "secondary_co_primary_authority": "excel_v2_legacy",
+      "fallback_source": "none",
+      "forbidden_sources": [
+        "05_NAKIT_AKISI aylık akış satırları (cashflow_lines)",
+        "Tahmini sıfır (0,00) varsayımı (BLANK != ZERO)",
+        "Eşleşmemiş Paraşüt API bakiye alanı"
+      ],
+      "freshness_sla": "Hesap açılışında 1 kez zorunlu kurulum (FIN-03); available_balance / balance_as_of günlük ekstre ile güncellenir.",
+      "identity_binding": "cash_accounts(name) UNIQUE + bank_accounts(cash_account_id) 1:1 PK + import_external_keys(entity_table='bank_accounts', external_id) + integration_account_mappings(provider, external_account_id)",
+      "period_semantics": "opening_balance hesabın başlangıç çıpasıdır; bank_accounts.balance_as_of ve last_statement_date Europe/Istanbul tarihli son ekstre kesitini gösterir.",
+      "currency_policy": "Her kasa/banka hesabı tek bir ISO-4217 para birimine (TRY, USD, EUR, GBP) sahiptir; farklı döviz hareketleri daily_cash_movement görünümünde foreign_txn_count olarak ayrıştırılır.",
+      "entity_and_branch_scope": "0116 ile cash_accounts üzerinde legal_entity_id ve branch_id mevcuttur; RESTRICTIVE RLS (matches_active_legal_entity) uygulanır. F2.5'te V2 06_BANKA_HESAPLARI yazıcısına aktif legal_entity_id bağlanacaktır.",
+      "last_updated_tracking": "bank_accounts.updated_at + audit_logs (upsert_bank_account / import_v2_map)",
+      "status_monotonicity_guard": "06_BANKA_HESAPLARI reference sınıfındadır; finance_operator yazamaz, yalnız finance_manager ve admin değiştirebilir (DEC-F04-10). Arşivlenmiş hesaplar cash_accounts_archived_immutability (0119) ile korunur.",
+      "field_authorities": [
+        {
+          "field": "cash_accounts.opening_balance",
+          "primary": "manual_operator_4eye (Fin03OpeningDrawer / Hazine Kurulumu) veya yetkili yönetici onaylı V2 06_BANKA_HESAPLARI.acilis_bakiyesi",
+          "fallback": "Yok (NULL kalır)",
+          "rule": "unknown_opening_count > 0 iken serbest kasa ve 13H kapanış bakiyesi NULL ('—') döner ve PARTIAL_MISSING_OPENING engeli gösterilir (DEC-F04-06)."
+        },
+        {
+          "field": "bank_accounts.iban",
+          "primary": "manual_operator_4eye veya yönetici onaylı V2 06_BANKA_HESAPLARI.iban",
+          "fallback": "official_bank_statement (:25: / <Acct><Id><IBAN> doğrulama)",
+          "rule": "Paraşüt hesap eşlemesinde (integration_account_mappings) birincil eşleşme anahtarıdır."
+        },
+        {
+          "field": "bank_accounts.available_balance & balance_as_of",
+          "primary": "official_bank_statement",
+          "fallback": "excel_v2_legacy (06_BANKA_HESAPLARI.guncel_bakiye / bakiye_tarihi)",
+          "rule": "Hesaplanan kasa ile bildirilen banka bakiyesi farkı mutabakat ekranında bayraklanır, opening_balance ezilmez."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "evaluateCashAccountCompleteness -> sourceStatus = 'PARTIAL_MISSING_OPENING'",
+          "cashflowReconciliation (opening_diff / closing_diff) in /data/quality"
+        ],
+        "human_resolution_trail": "Fin03OpeningDrawer / upsertBankAccount -> audit_logs + reconciliation_signoffs(scope='bank_cash')"
+      },
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:564-610",
+        "src/lib/data-quality/remediation-metrics.ts:391-455",
+        "supabase/migrations/0099_view_math_fin03_constraints_and_indexes.sql:527-693",
+        "supabase/migrations/0116_group_entities_and_period_authority.sql:77-113"
+      ]
+    },
+    {
+      "entity_group_id": "bank_transactions",
+      "tables": [
+        "public.bank_transactions",
+        "public.bank_transaction_match_candidates"
+      ],
+      "primary_authority": "official_bank_statement",
+      "fallback_source": "excel_v2_legacy (07_BANKA_HAREKETLERI) ve parasut_v4 (/transactions, /bank_fees, /taxes, /salaries — koşullu)",
+      "forbidden_sources": [
+        "Onaysız AI/tahmin satırları",
+        "Paraşüt'te henüz eşleşmediği için API'de görünmeyen eksik ekstre yerine tam bakiye varsayımı"
+      ],
+      "freshness_sla": "Günlük / T+1 iş günü; yaşlanmış eşleşmemiş hareketler control_unmatched_bank_txn_aged ile bayraklanır.",
+      "identity_binding": "UNIQUE (bank_account_id, dedupe_hash) + cross_channel_dedupe_hash ('xch:' || sha256) + integration_entity_links + import_external_keys",
+      "period_semantics": "txn_date (işlem tarihi) ve value_date (valör tarihi) ayrı tutulur; kilitli dönemde mutasyon period-lock kalkanıyla engellenir.",
+      "currency_policy": "Tutar işaretli saklanır (amount < 0 outflow, > 0 inflow); kendi hesaplarımız arası virmanlar transaction_kind = 'own_transfer' olarak işaretlenip konsolide giriş/çıkış toplamlarından düşülür (0104:233-319).",
+      "entity_and_branch_scope": "0122:630 ile legal_entity_id DEFAULT public.current_legal_entity_id() ve RESTRICTIVE RLS mevcuttur.",
+      "last_updated_tracking": "bank_transactions.updated_at + audit_logs (import_bank_statement / import_hybrid_bank_statement / parasut_v4_sync / run_bank_matcher)",
+      "status_monotonicity_guard": "V2 yeniden yüklemesinde matched, reconciled veya ignored olmuş banka hareketleri asla unmatched durumuna geri döndürülmez (mapper.ts:674-684).",
+      "field_authorities": [
+        {
+          "field": "txn_date, value_date, amount, currency, reference_no",
+          "primary": "official_bank_statement (MT940 / camt.053 / Banka XLSX-CSV)",
+          "fallback": "excel_v2_legacy (07_BANKA_HAREKETLERI) -> parasut_v4",
+          "rule": "Resmi ekstre tutar ve valörü mutlaktır; Paraşüt sonradan geldiğinde yalnız eksik cross_channel_dedupe_hash ve transaction_kind zenginleştirmesi yapabilir (mappers.ts:1377-1388)."
+        },
+        {
+          "field": "status, matched_entity_table, matched_entity_id",
+          "primary": "manual_operator_4eye (settleBankMatch / ignore / unmatch) + deterministik runMatcher önerisi (status='suggested')",
+          "fallback": "Yok",
+          "rule": "Skorlayıcı yalnız 'suggested' aday üretir (bank_transaction_match_candidates); gerçek kapama ve 102.99 geçici hesap ters kaydı operatör/onaycı aksiyonuyla atomik yapılır."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "public.control_near_duplicate_bank_txns (0078:82-97)",
+          "public.bank_transaction_match_candidates (confidence >= 0.50, ±90 gün)",
+          "management_journal_entries 102 <-> 102.99 geçici mutabakat hesabı (posting-engine.ts:753-780)"
+        ],
+        "human_resolution_trail": "settleBankMatchInternal / ignore / unmatch -> invoice_allocations + audit_logs + 102.99 storno fişi"
+      },
+      "code_evidence": [
+        "src/lib/bank/engine.ts:298-316,491-619",
+        "src/lib/importers/bank-formats/mt940-camt053-parasut.ts:489-605",
+        "src/lib/importers/v2/mapper.ts:621-706",
+        "src/lib/integrations/parasut/mappers.ts:69-82,1345-1439",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:220-264"
+      ]
+    },
+    {
+      "entity_group_id": "invoices",
+      "tables": [
+        "public.invoices",
+        "public.invoice_lines",
+        "public.invoice_allocations"
+      ],
+      "primary_authority": "parasut_v4 (aktifse GİB resmileşmiş e-Fatura/e-Arşiv veya Özel Entegratör UBL-TR); entegrasyon kapalıysa excel_v2_legacy (08_FATURALAR) + manual_operator_4eye",
+      "fallback_source": "GİB numarasız Paraşüt kayıtları (status='draft', TASLAK-PARASUT-{id})",
+      "forbidden_sources": [
+        "Paraşüt teklif kayıtları (item_type = 'estimate' — S-3 ile kesin dışlanır)",
+        "Düzenlenmiş faturada (status <> 'draft') doğrudan tutar/tarih/cari UPDATE işlemi (0104:195-218)"
+      ],
+      "freshness_sla": "Paraşüt/e-Fatura aktifken günlük (<= 24 saat); yalnız V2 kullanılıyorsa <= 45 gün.",
+      "identity_binding": "invoices_external_key_uq (external_key) + idx_invoices_ubl_uuid_uq (ubl_uuid) + integration_entity_links + import_external_keys (CSG-01 ile F2.5/F4.5'te doğal anahtar köprüsü zorunlu kılınmıştır)",
+      "period_semantics": "issue_date tahakkuk ve bütçe dönemini, due_date likidite ve yaşlandırma vadesini belirler (Europe/Istanbul).",
+      "currency_policy": "TRY, USD, EUR, GBP; satırsız basit gider fişlerinde net_amount ve tax_amount NULL kalır (S-6 BLANK != ZERO, needs_tax_split_review = true); likidite tahmini tevkifat düşülmüş payable_amount okur (0104:384-393).",
+      "entity_and_branch_scope": "0116 ile invoices üzerinde legal_entity_id, branch_id; 0103 ile department_id, cost_center_id, project_id mevcuttur.",
+      "last_updated_tracking": "invoices.updated_at + integration_entity_links.last_synced_at + audit_logs",
+      "status_monotonicity_guard": "invoices_content_immutability_guard() düzenlenmiş (status <> 'draft') faturanın ticari alanlarını kilitler; V2 yeniden yüklemesi ve Paraşüt senkronu ödenmiş (paid/partial) tutarı asla düşürmez (mapper.ts:740-760, mappers.ts:885-908).",
+      "field_authorities": [
+        {
+          "field": "invoice_no, issue_date, net_amount, tax_amount, gross_amount, withholding_amount, vat_withholding_amount, payable_amount",
+          "primary": "parasut_v4 (GİB legal_number / UBL-TR) veya excel_v2_legacy (08_FATURALAR)",
+          "fallback": "manual_operator_4eye",
+          "rule": "status = 'draft' iken resmileşme güncellemesi yapılabilir; 'open'/'partial'/'paid' olduktan sonra düzeltme yalnız iptal + yeni belge / iade faturası ile yapılır."
+        },
+        {
+          "field": "allocated_amount, paid_amount, status, approval_status",
+          "primary": "manual_operator_4eye + official_bank_statement (invoice_allocations / settleBankMatch)",
+          "fallback": "parasut_v4 (yalnız greatest(currentPaid, mapped.paidAmount) yönünde)",
+          "rule": ">= 100.000 TRY alış faturaları 4-göz onayı (approval_status='approved') olmadan banka eşleştirmesiyle kapatılamaz (bank/engine.ts:660-693)."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "public.control_duplicate_invoices (0078:56-76)",
+          "public.control_allocation_over_invoice (0078:103-116)",
+          "public.integration_staged_parties (S-10 bilinmeyen cari bekletme)",
+          "management_journal_entries.needs_tax_split_review (satırsız fiş KDV incelemesi)"
+        ],
+        "human_resolution_trail": "mapping_reviews / integration_staged_parties.reviewed_by + approvals.decided_by + invoice_allocations (ters işlem reversed_at izli)"
+      },
+      "code_evidence": [
+        "src/lib/integrations/parasut/mappers.ts:198-420,805-1019",
+        "src/lib/importers/v2/mapper.ts:710-782",
+        "src/lib/bank/engine.ts:623-727",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:163-218",
+        "supabase/migrations/0119_scenarios_approvals_jobs_security_and_v2_columns.sql:60-77"
+      ]
+    },
+    {
+      "entity_group_id": "payments_and_instances",
+      "tables": [
+        "public.payments",
+        "public.payment_instances",
+        "public.payment_runs",
+        "public.payment_run_items"
+      ],
+      "primary_authority": "excel_v2_legacy (01_ODEMELER şablon tanımı için) + manual_operator_4eye (payment_instances durum, vade, kısmi ödeme ve payment_runs onay/ihracı için)",
+      "fallback_source": "official_bank_statement (settleBankMatch ile gerçekleşen kapama) + pain.002 banka durum raporu (koşullu)",
+      "forbidden_sources": [
+        "Boş şablon tutarına 0,00 TL yazılması (amount_confidence = 'unknown', amount = NULL korunur)",
+        "MAS içinden doğrudan banka API'sine ödeme emri icrası (ürün sınırı: yalnız pain.001/EFT paketi üretilir)"
+      ],
+      "freshness_sla": "Planlama şablonu <= 45 gün; ödeme radarı ve onay kuyruğu günlük (T+0..14G ve 13H penceresi).",
+      "identity_binding": "import_external_keys(entity_table='payments', external_id) + payment_instances(payment_id, instance_month / due_date) + payment_runs(exported_hash)",
+      "period_semantics": "Europe/Istanbul gün kesiti; gecikenler (due_date < todayISO) ileri vade pencerelerine karıştırılmaz; kilitli dönemde ödeme mutasyonu engellenir.",
+      "currency_policy": "TRY, USD, EUR, GBP; likidite görünümü linked_invoice_id üzerinden fatura ile ödeme örneğinin çift sayılmasını NOT EXISTS filtresiyle engeller (0104:403-410).",
+      "entity_and_branch_scope": "payments (0116) ve payment_instances / payment_runs (0122) üzerinde legal_entity_id ve RESTRICTIVE RLS mevcuttur; payments ayrıca department_id, cost_center_id, project_id taşır (0103:338-341).",
+      "last_updated_tracking": "payments.updated_at + payment_instances.updated_at + audit_logs",
+      "status_monotonicity_guard": "paid ve cancelled durumundaki örnekler yeniden import ile planned durumuna dönmez; >= 100.000 TRY çıkışlar ve tüm payment_runs paketleri 4-göz onayına tabidir.",
+      "field_authorities": [
+        {
+          "field": "payments.default_amount, recurrence_type, due_day, category_id, provider_party_id",
+          "primary": "excel_v2_legacy (01_ODEMELER) veya manual_operator_4eye",
+          "fallback": "Legacy payment_day_matrix (inceleme üzerinden)",
+          "rule": "Tutar boşsa default_amount = NULL ve amount_confidence = 'unknown' yazılır."
+        },
+        {
+          "field": "payment_instances.paid_amount, status, bank_transaction_id",
+          "primary": "official_bank_statement (settleBankMatch) veya manual_operator_4eye (markInstancePaid)",
+          "fallback": "pain002-status-parser (koşullu banka akıbet raporu)",
+          "rule": "Faturaya bağlı ödeme kalemi (linked_invoice_id) hem faturayı hem ödeme kalemini nakit tahmininde iki kez saydırmaz."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "evaluateUniquenessDimension -> duplicatePaymentSignatureClusters",
+          "public.control_payment_without_invoice (0078:119)",
+          "public.control_alerts (approval_bypass / large_payment)"
+        ],
+        "human_resolution_trail": "approvals + approval_steps + payment_runs.exported_hash + audit_logs"
+      },
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:333-352",
+        "src/lib/bank/engine.ts:728-800",
+        "src/lib/data-quality/remediation-metrics.ts:125-140,260-389",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:336-344,403-410",
+        "supabase/migrations/0119_scenarios_approvals_jobs_security_and_v2_columns.sql:43-58"
+      ]
+    },
+    {
+      "entity_group_id": "checks",
+      "tables": [
+        "public.checks",
+        "public.check_bordros"
+      ],
+      "primary_authority": "excel_v2_legacy (02_CEKLER ilk portföy girişi) + manual_operator_4eye (check_bordros tahsil/ciro/teminat/karşılıksız yaşam döngüsü)",
+      "fallback_source": "official_bank_statement (çek tahsil/ödeme kapaması)",
+      "forbidden_sources": [
+        "Şüpheli mükerrer çeklerin otomatik birleştirilmesi veya silinmesi (autoMergedCount = 0, autoDeletedCount = 0)",
+        "Kuru olmayan USD/EUR/GBP çeklerin TRY toplamına 1:1 eklenmesi (DEC-F04-01)"
+      ],
+      "freshness_sla": "Portföy hareketinde anlık bordro girişi; V2 iş kitabı <= 45 gün.",
+      "identity_binding": "import_external_keys(entity_table='checks', external_id) + serial_no + buildCheckBusinessSignature(counterparty|maturity_date|amount|currency|direction)",
+      "period_semantics": "maturity_date vade merdiveni ve 13H nakit tahminini besler; bordro_date yönetim defteri (101/103) yevmiye tarihini belirler.",
+      "currency_policy": "0090 ile TRY, USD, EUR, GBP desteklenir; saf TRY görünümleri yalnız TRY toplar, konsolide görünümler TCMB kuruyla çevirir (DEC-F04-01 & DEC-F04-02).",
+      "entity_and_branch_scope": "0116 ile checks üzerinde legal_entity_id ve branch_id mevcuttur; RESTRICTIVE RLS uygulanır.",
+      "last_updated_tracking": "checks.updated_at + check_bordros.created_at + audit_logs",
+      "status_monotonicity_guard": "V2 yeniden yüklemesinde paid, collected, cleared, endorsed veya discounted durumundaki çekler asla planned durumuna geri çevrilmez (mapper.ts:366-376).",
+      "field_authorities": [
+        {
+          "field": "serial_no, maturity_date, amount, signed_amount, direction, currency",
+          "primary": "excel_v2_legacy (02_CEKLER) veya manual_operator_4eye",
+          "fallback": "Yok",
+          "rule": "signed_amount < 0 verilen çek (outflow/103), > 0 alınan çek (inflow/101); seri no eksik aynı tutar/vade/cari çekler PENDING_HUMAN_DOCUMENT_REVIEW olarak işaretlenir."
+        },
+        {
+          "field": "status, endorsed_to_party_id, check_bordros",
+          "primary": "manual_operator_4eye (bordro mutasyonu) + official_bank_statement (tahsil/ödeme eşleşmesi)",
+          "fallback": "Yok",
+          "rule": "Fiziksel belge / koçan incelemesi olmadan mükerrer adaylar silinmez, arşivlenmez."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "mapping_reviews (issue_type = 'duplicate_check')",
+          "public.control_duplicate_checks",
+          "evaluateUniquenessDimension -> duplicateCheckHumanReviewCandidates (PENDING_HUMAN_DOCUMENT_REVIEW)",
+          "public.counterparty_unresolved (source = 'check')"
+        ],
+        "human_resolution_trail": "mapping_reviews.reviewed_by (ACCEPTED_DISTINCT_INSTRUMENT / RESOLVED_EXCLUDED_DUPLICATE) + kontrollü arşiv (archive_reason, archived_by_label) + audit_logs"
+      },
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:356-391",
+        "src/lib/data-quality/remediation-metrics.ts:107-120,641-691,700-800",
+        "supabase/migrations/0103_close_operational_loops_and_reconciliation_signoffs.sql:551-568"
+      ]
+    },
+    {
+      "entity_group_id": "loans_and_installments",
+      "tables": [
+        "public.loans",
+        "public.loan_installments",
+        "public.credit_facilities",
+        "public.facility_movements"
+      ],
+      "primary_authority": "excel_v2_legacy (03_KREDILER, 04_KREDI_TAKSITLERI, 17_KREDI_LIMITLERI) + manual_operator_4eye (sözleşme ve rotatif limit hareketleri)",
+      "fallback_source": "official_bank_statement (taksit ödeme kapaması ve banka dekontu)",
+      "forbidden_sources": [
+        "Kredi taksit toplamı ile toplam ödeme arasındaki ±1 TL üstü farkın sessizce düzeltilmesi",
+        "Aktif olmayan veya limiti aşan credit_facilities üzerinde kontrolsüz kullanım (0103:101-133 trigger engeli)"
+      ],
+      "freshness_sla": "Sözleşme açılışında ve ödeme planı revizyonunda anlık; V2 iş kitabı <= 45 gün.",
+      "identity_binding": "import_external_keys(entity_table in ('loans','credit_facilities'), external_id) + loan_installments UNIQUE (loan_id, installment_no)",
+      "period_semantics": "loan_installments.due_date borç servisini ve DSCR hesabını besler; facility_movements_closed_period_lock (0103:53-71) kilitli döneme hareket yazılmasını engeller.",
+      "currency_policy": "TRY, USD, EUR, GBP; facility_movements_sync_facility() para birimi uyuşmazlığını DB CHECK hatasıyla reddeder (0103:95-99).",
+      "entity_and_branch_scope": "0116 ile loans ve credit_facilities üzerinde legal_entity_id ve branch_id mevcuttur; RESTRICTIVE RLS uygulanır.",
+      "last_updated_tracking": "loans.updated_at + credit_facilities.updated_at + facility_movements.created_at + audit_logs",
+      "status_monotonicity_guard": "V2 yeniden yüklemesinde paid veya partial olmuş loan_installments satırlarının durumu ve paid_at tarihi korunur (mapper.ts:465-477).",
+      "field_authorities": [
+        {
+          "field": "loans.principal, interest rates, bsmv_rate, kkdf_rate & loan_installments.principal/interest/tax_component",
+          "primary": "excel_v2_legacy (03_KREDILER & 04_KREDI_TAKSITLERI) veya manual_operator_4eye (banka geri ödeme planı)",
+          "fallback": "Yok",
+          "rule": "Anapara boşsa 0 yazılmaz, satır reddedilir; 300/400 anapara ile 780 faiz+BSMV+KKDF ayrımı yönetim defteri ve SMMM mizan köprüsünü besler."
+        },
+        {
+          "field": "loan_installments.status, paid_amount, paid_at & credit_facilities.drawn_amount",
+          "primary": "official_bank_statement (settleBankMatch) + manual_operator_4eye (facility_movements)",
+          "fallback": "excel_v2_legacy (17_KREDI_LIMITLERI fark senkronu -> facility_movements kaydı üreterek)",
+          "rule": "V2 17_KREDI_LIMITLERI drawn_amount kolonunu doğrudan ezmez; aradaki delta için izlenebilir facility_movements satırı ekler (mapper.ts:1085-1126)."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "mapping_reviews (kredi toplam mutabakat farkı / blocked_by_parent taksitler)",
+          "trial_balance_reconciliation_items (LOAN_PRINCIPAL_VS_GROSS_INSTALLMENT)",
+          "public.counterparty_unresolved (source = 'loan')"
+        ],
+        "human_resolution_trail": "mapping_reviews.reviewed_by + facility_movements + settleBankMatch audit_logs"
+      },
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:396-490,1052-1136",
+        "supabase/migrations/0103_close_operational_loops_and_reconciliation_signoffs.sql:14-195"
+      ]
+    },
+    {
+      "entity_group_id": "parties_and_ibans",
+      "tables": [
+        "public.parties",
+        "public.counterparty_profiles",
+        "public.ibans",
+        "public.iban_change_events",
+        "public.integration_staged_parties"
+      ],
+      "primary_authority": "manual_operator_4eye (createCounterparty, updateCounterparty, addIban + 4-göz onayı)",
+      "fallback_source": "excel_v2_legacy (yalnız birebir normalize_tr ad eşleşmesi / operatör importu) ve parasut_v4 / einvoice (yalnız mevcut VKN/IBAN/ad eşleşmesi; bilinmeyenler integration_staged_parties'e gider)",
+      "forbidden_sources": [
+        "Dış entegrasyondan (Paraşüt / e-Fatura / Banka ekstresi) public.parties veya public.ibans tablosuna doğrudan otomatik INSERT (S-10 kalkanı)",
+        "Benzer ünvanların bulanık (fuzzy) otomatik birleştirilmesi (mapper.ts:165)"
+      ],
+      "freshness_sla": "Yeni cari ve yeni/değişen IBAN işlemleri ödeme koşusu (payment_runs) öncesi anlık doğrulama ve onay gerektirir.",
+      "identity_binding": "counterparty_profiles(tax_number VKN/TCKN) + parties(normalized_name, party_type) + ibans(iban_normalized Mod-97) + integration_entity_links(provider, 'contacts', external_id)",
+      "period_semantics": "Ana veri (reference/operational); iban_change_events zaman sıralı salt-ekleme (append-only) geçmiş tutar.",
+      "currency_policy": "ibans.currency ve counterparty_profiles.credit_limit para birimi duyarlıdır; TRY dışı açık kalemler counterparty_exposure görünümünde foreign_currency_count olarak ayrı raporlanır (0093).",
+      "entity_and_branch_scope": "Grup içi paylaşımlı ana veri (parties / ibans) + arşiv değişmezlik tetikleyicisi parties_archived_immutability (0119:125-128).",
+      "last_updated_tracking": "parties / counterparty_profiles güncelleme audit_logs + iban_change_events.changed_at + integration_staged_parties.updated_at",
+      "status_monotonicity_guard": "Yeni IBAN (new_iban) ve yeni cari (new_counterparty) kayıtları 4-göz onayından geçmeden onaylı ödeme paketinde (pain.001) kullanılamaz.",
+      "field_authorities": [
+        {
+          "field": "counterparty_profiles.tax_number (VKN/TCKN) & parties.name",
+          "primary": "manual_operator_4eye (/finance/counterparties)",
+          "fallback": "parasut_v4 / UBL-TR (integration_staged_parties üzerinden operatör onayıyla)",
+          "rule": "Eşleşme önceliği: (1) integration_entity_links, (2) integration_staged_parties.resolved_party_id, (3) VKN/TCKN, (4) IBAN, (5) tam normalized_name (mappers.ts:688-760)."
+        },
+        {
+          "field": "ibans.iban_normalized & approval_status",
+          "primary": "manual_operator_4eye (addIban + 4-göz approvals)",
+          "fallback": "Yok",
+          "rule": "ISO 13616 Mod-97 doğrulaması zorunludur; her IBAN ekleme/değişiklik iban_change_events tablosuna silinemez kanıt bırakır ve control_iban_changed kontrolünde görünür."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "public.integration_staged_parties (status = 'pending')",
+          "public.counterparty_unresolved",
+          "public.iban_change_events & control_registry('iban_changed', 'unknown_counterparty')"
+        ],
+        "human_resolution_trail": "integration_staged_parties (status -> 'linked' | 'created' | 'ignored', reviewed_by, reviewed_at) + approvals (new_iban / new_counterparty) + audit_logs"
+      },
+      "code_evidence": [
+        "src/lib/counterparties/engine.ts:9-13,230-348,577-683",
+        "src/lib/integrations/parasut/mappers.ts:677-790",
+        "supabase/migrations/0078_control_checks_views.sql:37-40",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:125-160"
+      ]
+    },
+    {
+      "entity_group_id": "fx_rates",
+      "tables": [
+        "public.fx_rate_snapshots",
+        "public.fx_positions"
+      ],
+      "primary_authority": "tcmb_official_fx (fx_rate_snapshots: source = 'tcmb', ForexSelling / Unit)",
+      "fallback_source": "manual_operator_4eye (recordRate: source in ('manual','bank','other')) ve excel_v2_legacy (13_FX_POZISYONU.try_kuru — yalnız fx_positions.entry_rate ilk kayıt maliyeti için)",
+      "forbidden_sources": [
+        "Kur bulunamadığında 1,00 veya son bilinen alakasız kur uydurulması (BLANK != ZERO)",
+        "Mevcut fx_rate_snapshots satırının UPDATE veya DELETE ile değiştirilmesi (0066 append-only trigger)"
+      ],
+      "freshness_sla": "İş günlerinde günlük TCMB bülteni; hafta sonu/tatilde <= 7 gün resmi arşiv geri bakışı (provider.ts:11,132-143).",
+      "identity_binding": "fx_rate_snapshots UNIQUE (base_currency, quote_currency, rate_date, source) + import_external_keys(entity_table='fx_positions', external_id)",
+      "period_semantics": "rate_date TCMB'nin yayımladığı gerçek bülten tarihidir (bulletinDate); sorgulanan tatil günü (queriedDate) source_ref içinde ayrıca saklanır.",
+      "currency_policy": "base_currency <> quote_currency; fx_positions yalnız yabancı para (currency <> 'TRY') kabul eder; kur yoksa revalue() tüm türev TRY alanlarında NULL döner.",
+      "entity_and_branch_scope": "fx_rate_snapshots tüm grup için paylaşımlı resmi gözlem tablosudur (evidence sınıfı).",
+      "last_updated_tracking": "fx_rate_snapshots.fetched_at / created_at (append-only) + fx_positions.updated_at + audit_logs",
+      "status_monotonicity_guard": "fx_rate_snapshots_block_mutation() superuser dahil UPDATE/DELETE/TRUNCATE işlemlerini reddeder; kur geldiğinde provisional_fx fişler otomatik posted durumuna yükselir.",
+      "field_authorities": [
+        {
+          "field": "fx_rate_snapshots.rate, forex_buying, forex_selling, banknote_buying, banknote_selling",
+          "primary": "tcmb_official_fx (parseTcmbXml: ForexSelling / Unit öncelikli)",
+          "fallback": "manual_operator_4eye (farklı source etiketiyle yeni satır)",
+          "rule": "Aynı (çift, tarih, kaynak) için ikinci kayıt ON CONFLICT DO NOTHING ile atlanır; düzeltme ancak yeni source ile eklenebilir."
+        },
+        {
+          "field": "fx_positions.amount, entry_rate, as_of_date",
+          "primary": "excel_v2_legacy (13_FX_POZISYONU) veya manual_operator_4eye",
+          "fallback": "Yok",
+          "rule": "entry_rate boşsa gerçekleşmemiş kur farkı (unrealizedGainLoss) 0 değil NULL döner ve positions_without_entry_rate sayacında gösterilir."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "fx_exposure_summary (positions_without_rate, positions_without_entry_rate)",
+          "missingFxCurrencies in consolidateCurrencyAmounts",
+          "management_journal_entries (status = 'provisional_fx')"
+        ],
+        "human_resolution_trail": "importRates / recordRate -> fx_rate_snapshots (append-only) + revalueProvisionalFxEntries + audit_logs"
+      },
+      "code_evidence": [
+        "src/lib/fx/provider.ts:9-162",
+        "src/lib/fx/engine.ts:49-246",
+        "src/lib/fx/rules.ts:48-68,212-250",
+        "supabase/migrations/0066_fx_positions_rates.sql:12-121"
+      ]
+    },
+    {
+      "entity_group_id": "management_ledger_vs_trial_balance",
+      "tables": [
+        "public.management_accounts",
+        "public.management_journal_entries",
+        "public.management_journal_lines",
+        "public.statutory_trial_balances",
+        "public.statutory_trial_balance_lines",
+        "public.trial_balance_reconciliation_runs",
+        "public.trial_balance_reconciliation_items",
+        "public.reconciliation_signoffs"
+      ],
+      "primary_authority": "Operasyonel günlük iz, fiili 7xx ABC maliyeti ve yönetim EBITDA'sı için management_journal_entries; VUK/TDHP yasal bakiye ve 690 dönem kârı referansı için statutory_trial_balances (SMMM mizanı)",
+      "fallback_source": "none (iki defter birbirinin yedeği değil, bağımsız mutabakat taraflarıdır)",
+      "forbidden_sources": [
+        "Yasal mizan yüklendiğinde yönetim defterine otomatik denkleştirme (plug) fişi kesilmesi",
+        "Yönetim defteri rakamlarıyla yasal mizan satırlarının ezilmesi",
+        "Kendi içinde dengesiz mizanın (total_debit_try <> total_credit_try) sessizce yuvarlanarak dengelenmesi"
+      ],
+      "freshness_sla": "Yönetim defteri günlük kapalı çevrim hattında (sync-pipeline.ts) anlık/günlük; SMMM yasal mizanı aylık/dönem kapanışında.",
+      "identity_binding": "management_journal_entries UNIQUE (idempotency_key) + statutory_trial_balance_lines UNIQUE (trial_balance_id, account_code) + trial_balance_reconciliation_items UNIQUE (run_id, tdhp_group_code)",
+      "period_semantics": "Mutabakat tam olarak je.entry_date <= statutory_trial_balances.as_of_date kesitinde çalışır; kapanış reconciliation_signoffs(scope='trial_balance') ve accounting_periods(status='locked') ile mühürlenir.",
+      "currency_policy": "Yevmiye satırları hem orijinal dövizi (native_currency, debit_native, credit_native) hem TCMB kurlu TRY karşılığını (debit_try, credit_try) taşır; mizan karşılaştırması kuruş hassasiyetli TRY (< 0,005 TRY eşleşme eşiği) üzerinden yapılır.",
+      "entity_and_branch_scope": "management_journal_entries (0116) legal_entity_id ve branch_id taşır; yevmiye satırları party_id, project_id, cost_center_id, department_id boyutlarını korur. CSG-04/CSG-06 ile statutory_trial_balances için F4.4'te kapsam ve tekillik kuralı bağlanmıştır.",
+      "last_updated_tracking": "management_journal_entries.created_at (ters kayıt storno ile çalışır) + trial_balance_reconciliation_runs.created_at + reconciliation_signoffs.signed_at",
+      "status_monotonicity_guard": "Kesinleşmiş (posted) yevmiye fişleri silinmez, reverseManagementEntryWithClient ile storno (status='reversed' + yeni reversal fişi) yapılır; reconciliation_signoffs append-only trigger ile korunur (0103:225-243).",
+      "field_authorities": [
+        {
+          "field": "management_journal_entries & lines (100..780 yönetim fişleri)",
+          "primary": "Otomatik domain olay senkronu (syncDomainEventWithClient) + manual_operator_4eye (dönem sonu tahakkuk / storno)",
+          "fallback": "Yok",
+          "rule": "Her fiş borç=alacak dengelidir; döviz kuru eksikse status='provisional_fx' ve TRY kolonları NULL kalır."
+        },
+        {
+          "field": "statutory_trial_balances & lines",
+          "primary": "statutory_cpa_mizan (importStatutoryMizan)",
+          "fallback": "Yok",
+          "rule": "Toplamlar yalnız yaprak hesaplardan (is_leaf = true) alınır; üst hesap uyuşmazlıkları parentWarnings ile raporlanır, is_self_balanced = false ise kritik uyarı korunur."
+        },
+        {
+          "field": "trial_balance_reconciliation_items & reconciliation_signoffs",
+          "primary": "reconcileTrialBalance (12 kök neden motoru) + manual_operator_4eye (CFO/onaycı imzası)",
+          "fallback": "Yok",
+          "rule": "signed_clean yalnız open_exception_count = 0 iken verilebilir; istisnalı kapanış (signed_with_exceptions) zorunlu açıklama notu gerektirir (0103:212-217)."
+        }
+      ],
+      "conflict_policy": {
+        "principle": "FLAG_NEVER_MUTATE",
+        "flag_artifacts": [
+          "trial_balance_reconciliation_items (12 kök neden: CASH_100_INFLATION, UNBOOKED_BANK_TXN_OR_FX, MISSING_PURCHASE_INVOICE, PARTNER_ACCOUNT_PLUG, MANAGEMENT_EBITDA_TO_STATUTORY_690_BRIDGE vb.)",
+          "statutory_trial_balances.is_self_balanced = false & parentWarnings",
+          "action_items (trial_balance_reconciliation_items.action_item_id)"
+        ],
+        "human_resolution_trail": "action_items görev ataması + SMMM düzeltme/ek belge yükleme + append-only reconciliation_signoffs(scope='trial_balance') + accounting_periods kilidi"
+      },
+      "code_evidence": [
+        "src/lib/ledger/posting-engine.ts:171-437,466-800",
+        "src/lib/ledger/statutory-mizan-importer.ts:173-280,539-635",
+        "src/lib/ledger/trial-balance-bridge.ts:105-229,467-800",
+        "supabase/migrations/0103_close_operational_loops_and_reconciliation_signoffs.sql:198-243",
+        "supabase/migrations/0106_statutory_trial_balance_reconciliation.sql:13-124"
+      ]
+    }
+  ],
+  "verified_idempotent_paths": [
+    {
+      "path_id": "VIP-01",
+      "description": "Standart Import V2 aynı external_id ile tekrar koştuğunda pg_advisory_xact_lock + import_external_keys üzerinden mevcut entity_id güncellenir, yeni satır açılmaz.",
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:1293-1340,1508-1538",
+        "supabase/migrations/0088_import_external_keys.sql:60-67"
+      ]
+    },
+    {
+      "path_id": "VIP-02",
+      "description": "Standart Import V2 external_id olmayan taksit, sipariş, ürün, proje, makine ve aynı V2 banka hareketlerinde findByNaturalKey / transactionFingerprint ile kendi kanalında mükerrer üretmez.",
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:312-322,462-463,621-673,808-809,827-828,845-846,964-965"
+      ]
+    },
+    {
+      "path_id": "VIP-03",
+      "description": "Paraşüt API v4 fatura senkronu invoices.external_key UNIQUE indeksi ve integration_entity_links ile tekrar koşuda veri artışı üretmez; ham JSON yükleri payload_sha256 ile tekilleşir.",
+      "code_evidence": [
+        "src/lib/integrations/parasut/mappers.ts:626-670,815-952",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:49,87,190-192"
+      ]
+    },
+    {
+      "path_id": "VIP-04",
+      "description": "Hibrit banka ekstresi (MT940 / camt.053 / Paraşüt XLSX) ile Paraşüt API v4 /transactions arasında computeCrossChannelDedupeHash ('xch:...') çift yönlü tekilleştirme sağlar.",
+      "code_evidence": [
+        "src/lib/integrations/parasut/mappers.ts:69-82,1345-1399",
+        "src/lib/importers/bank-formats/mt940-camt053-parasut.ts:489-535"
+      ]
+    },
+    {
+      "path_id": "VIP-05",
+      "description": "Standart banka ekstresi içe aktarımı (importBankStatement) aynı dosyayla tekrar koştuğunda (bank_account_id, dedupe_hash) benzersiz indeksi sayesinde 0 yeni satır ekler.",
+      "code_evidence": [
+        "src/lib/bank/engine.ts:296-315",
+        "src/lib/bank/rules.ts:188-198",
+        "supabase/migrations/0042_bank_transactions.sql:123"
+      ]
+    },
+    {
+      "path_id": "VIP-06",
+      "description": "TCMB kur çekimi (importRates) ON CONFLICT (base_currency, quote_currency, rate_date, source) DO NOTHING ile tekrar koşuda sıfır satır ekler.",
+      "code_evidence": [
+        "src/lib/fx/engine.ts:85-96",
+        "supabase/migrations/0066_fx_positions_rates.sql:40"
+      ]
+    },
+    {
+      "path_id": "VIP-07",
+      "description": "Yönetim defteri fiş motoru (postJournalEntryWithClient) idempotency_key kontrolüyle aynı domain olayı için mükerrer yevmiye fişi üretmez.",
+      "code_evidence": [
+        "src/lib/ledger/posting-engine.ts:181-212,705,773",
+        "supabase/migrations/0105_double_entry_management_ledger.sql:119"
+      ]
+    }
+  ],
+  "cross_source_conflict_and_idempotency_findings": [
+    {
+      "gap_id": "CSG-01",
+      "title": "Fatura Çapraz-Kanal Kimlik Uzayı Ayrımı (Excel V2 08_FATURALAR ↔ Paraşüt API v4 ↔ Özel Entegratör UBL-TR) ve Düzenlenmiş Fatura Güncelleme Çarpışması",
+      "severity": "critical",
+      "involved_channels": [
+        "excel_v2_legacy",
+        "parasut_v4",
+        "manual_operator_4eye"
+      ],
+      "affected_tables": [
+        "public.invoices",
+        "public.import_external_keys",
+        "public.integration_entity_links",
+        "public.management_journal_entries"
+      ],
+      "current_code_behavior": "Excel V2 writeInvoice (v2/mapper.ts:710-782) yalnız import_external_keys tablosuna bakar, external_key ve ubl_uuid kolonlarını NULL bırakır ve findByNaturalKey çağırmaz. Paraşüt API v4 (parasut/mappers.ts:815-826) yalnız external_key = 'parasut:{resourceType}:{id}' arar; Özel Entegratör (integrator-connector.ts:703-709) yalnız ubl_uuid veya external_key = 'einvoice:{provider}:{ublUuid}' arar. public.invoices üzerinde (party_id, direction, invoice_no) tekillik kısıtı yoktur (0078:55). Ayrıca düzenlenmiş (status <> 'draft') bir V2 faturası V2'den farklı tutar/vade ile tekrar yüklendiğinde invoices_content_immutability_guard (0104:195-218) tüm V2 transaction'ını WRITE_FAILED ile düşürür.",
+      "duplicate_or_conflict_risk": "Aynı GİB fatura numaralı ticari hareket hem Excel V2'den hem Paraşüt v4 / e-Fatura entegrasyonundan geldiğinde iki ayrı invoices satırı, iki ayrı 120/320 yevmiye fişi ve çift likidite tahmini oluşur; V2'de external_id boş bırakılan faturalar ikinci V2 koşusunda da çiftlenir.",
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:710-782,1508-1538",
+        "src/lib/integrations/parasut/mappers.ts:815-952",
+        "src/lib/integrations/einvoice/integrator-connector.ts:703-750",
+        "supabase/migrations/0078_control_checks_views.sql:55-76",
+        "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql:190-218"
+      ],
+      "assigned_cards": [
+        "F2.5",
+        "F4.5"
+      ],
+      "binding_acceptance_criteria": [
+        "F2.5: writeInvoice (v2/mapper.ts) yazmadan önce (coalesce(legal_entity_id, current_legal_entity_id()), party_id, direction, upper(btrim(invoice_no))) doğal anahtarıyla mevcut faturayı arayacak; tutar/para birimi birebir aynıysa yeni satır açmadan mevcut kayda bağlayacak; düzenlenmiş faturada (status <> 'draft') tutar/tarih çelişkisi varsa transaction'ı patlatmak yerine satırı yazmayıp mapping_reviews (issue_type='cross_source_invoice_conflict') açacaktır.",
+        "F4.5: Paraşüt API v4 ve Özel Entegratör e-Fatura yazıcıları external_key / ubl_uuid bulunamadığında aynı (party_id, direction, upper(btrim(invoice_no))) için açık/ödenmiş faturayı kontrol edecek; tutar ve döviz uyumluysa mevcut faturaya integration_entity_links + external_key bağlayacak, tutar/vade çelişiyorsa mevcut kaydı değiştirmeden (Flag, Never Mutate) control_alerts / inceleme kaydı üretecektir."
+      ]
+    },
+    {
+      "gap_id": "CSG-02",
+      "title": "Banka Hareketlerinde Kısmi Çapraz-Kanal Tekilleştirme ve Standart Ekstre Para Birimi Kaybı (V2 07_BANKA_HAREKETLERI & bank/engine.ts ↔ Hibrit Ekstre & Paraşüt API)",
+      "severity": "high",
+      "involved_channels": [
+        "official_bank_statement",
+        "excel_v2_legacy",
+        "parasut_v4"
+      ],
+      "affected_tables": [
+        "public.bank_transactions",
+        "public.integration_account_mappings"
+      ],
+      "current_code_behavior": "importHybridBankStatement (mt940-camt053-parasut.ts:490-535) ve parasutConnector (mappers.ts:1345-1399) computeCrossChannelDedupeHash ('xch:...') üretip kontrol ederken, V2 writeBankTransaction (v2/mapper.ts:628-706) cross_channel_dedupe_hash ve channel alanlarını hiç yazmaz ve 'ext:{id}' / 'date:...|amt:...|dir:...|desc:...' parmak izi kullanır. Benzer şekilde standart importBankStatement (bank/engine.ts:296-315) cross_channel_dedupe_hash üretmez ve INSERT listesinde currency kolonunu atlayarak tüm hareketleri varsayılan 'TRY' yazar. Ayrıca parasutConnector (mappers.ts:1298-1325) ve bankApiConnector (connectors.ts:191) eşleşmemiş harici hesapları sessizce ilk banka hesabına (ORDER BY created_at ASC LIMIT 1) yönlendirir.",
+      "duplicate_or_conflict_risk": "Önce Paraşüt API veya Hibrit Ekstre ile gelen hareket, sonra V2 07_BANKA_HAREKETLERI veya standart importBankStatement ile yüklendiğinde farklı dedupe_hash ad alanları nedeniyle çift banka hareketi üretir; dövizli ekstre standart yoldan girerse 'TRY' olarak kaydedilir; eşlenmemiş Paraşüt banka hesabı yanlış MAS hesabına düşer.",
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:621-706",
+        "src/lib/bank/engine.ts:296-315",
+        "src/lib/importers/bank-formats/mt940-camt053-parasut.ts:489-597",
+        "src/lib/integrations/parasut/mappers.ts:1298-1325,1345-1424",
+        "src/lib/integrations/connectors.ts:182-202"
+      ],
+      "assigned_cards": [
+        "F2.5",
+        "F3.4",
+        "F4.5"
+      ],
+      "binding_acceptance_criteria": [
+        "F2.5: V2 writeBankTransaction cross_channel_dedupe_hash hesaplayıp yazacak, channel = 'import_v2' atayacak ve aynı hesapta cross_channel_dedupe_hash ile eşleşen resmi ekstre/Paraşüt hareketi varsa ikinci satır açmayacaktır.",
+        "F3.4: bank/engine.ts importBankStatement kasa/ekstre para birimini (currency) açıkça yazacak (hesap para birimiyle çelişirse reddedecek/bayraklayacak) ve computeCrossChannelDedupeHash kontrolünü tüm ekstre formatlarında (MT940/camt.053/XLSX/CSV) ortaklaştıracaktır.",
+        "F4.5: parasutConnector ve bankApiConnector eşleşmemiş (integration_account_mappings.bank_account_id IS NULL) harici hesap hareketlerini rastgele ilk banka hesabına yazmayacak; görünür hesap eşleme incelemesi/uyarısı açarak bekletecektir."
+      ]
+    },
+    {
+      "gap_id": "CSG-03",
+      "title": "Cari Kart (parties) Çözümlemesinde V2 Otomatik Üretim vs Entegrasyon S-10 VKN Kalkanı Ayrışması",
+      "severity": "medium",
+      "involved_channels": [
+        "excel_v2_legacy",
+        "parasut_v4",
+        "manual_operator_4eye"
+      ],
+      "affected_tables": [
+        "public.parties",
+        "public.counterparty_profiles",
+        "public.integration_staged_parties"
+      ],
+      "current_code_behavior": "Paraşüt v4 ve Özel Entegratör S-10 kalkanıyla VKN -> IBAN -> normalized_name sırasıyla arar ve bulamadığını integration_staged_parties tablosunda bekletir (mappers.ts:677-790). V2 mapper.ts:169-173 ise VKN taşımadan yalnız normalized_name üzerinden resolveOrCreateOperatorPartyWithClient çağırarak yeni parties satırı açar.",
+      "duplicate_or_conflict_risk": "Excel'de kısa adla ('ABC Makina') açılan VKN'siz cari ile Paraşüt'ten tam resmi ünvan ve VKN ile gelen cari arasında ünvan farkı varsa Paraşüt kaydı staged kuyruğunda kalır; operatör yeni cari yaratmayı seçerse aynı şirketin borç/alacak yaşlandırması iki cariye bölünür.",
+      "code_evidence": [
+        "src/lib/importers/v2/mapper.ts:169-173",
+        "src/lib/integrations/parasut/mappers.ts:677-790",
+        "src/lib/counterparties/engine.ts:9-13,577-683"
+      ],
+      "assigned_cards": [
+        "F2.5",
+        "F4.5"
+      ],
+      "binding_acceptance_criteria": [
+        "F2.5 & F4.5: integration_staged_parties onay ekranı mevcut VKN'siz V2 carilerini benzerlik adayı (suggested_party_id) olarak gösterecek; operatör 'Mevcut Cariye Bağla (link)' seçtiğinde VKN/IBAN mevcut cari profiline işlenip bekleyen faturalar tek cari kimliği altında replayDeferredParasutInvoices ile birleştirilecektir."
+      ]
+    },
+    {
+      "gap_id": "CSG-04",
+      "title": "Tüzel Kişilik ve Şube Kapsamı (legal_entity_id, branch_id) İçe Aktarım & Entegrasyon Yayılım Eksikliği",
+      "severity": "high",
+      "involved_channels": [
+        "excel_v2_legacy",
+        "parasut_v4",
+        "statutory_cpa_mizan"
+      ],
+      "affected_tables": [
+        "public.cash_accounts",
+        "public.payments",
+        "public.invoices",
+        "public.checks",
+        "public.loans",
+        "public.credit_facilities",
+        "public.statutory_trial_balances",
+        "public.import_external_keys",
+        "public.integration_entity_links"
+      ],
+      "current_code_behavior": "0122:626-639 ile eklenen 7 tabloda legal_entity_id DEFAULT public.current_legal_entity_id() varken, 0116:77-92 ile eklenen 10 çekirdek tabloda (invoices, payments, checks, loans, cash_accounts vb.) DEFAULT tanımlı değildir ve V2/Paraşüt yazıcıları INSERT sırasında legal_entity_id / branch_id geçirmez. Ayrıca statutory_trial_balances (0106) üzerinde legal_entity_id kolonu yoktur.",
+      "duplicate_or_conflict_risk": "Varsayılan merkez tüzel kişilik (MAS-HQ, is_default=true) dışında ikinci bir iç tüzel kişilik seçildiğinde NULL legal_entity_id yazımı RESTRICTIVE RLS (matches_active_legal_entity) tarafından reddedilir; mizan mutabakatı ise tüzel kişilik bazında yalıtılamaz.",
+      "code_evidence": [
+        "supabase/migrations/0116_group_entities_and_period_authority.sql:77-113",
+        "supabase/migrations/0122_audit_hardening_schema_outbox_controls_entity_rls.sql:626-662,735-762",
+        "supabase/migrations/0106_statutory_trial_balance_reconciliation.sql:13-25"
+      ],
+      "assigned_cards": [
+        "F2.5",
+        "F4.4",
+        "F4.5"
+      ],
+      "binding_acceptance_criteria": [
+        "F2.5 & F4.5: 0116'daki çekirdek finansal tablolarda aktif oturum tüzel kişiliği (coalesce(explicit, current_legal_entity_id(), default_hq)) tutarlı biçimde yazılacak ve kimlik aramaları aktif legal_entity_id kapsamına saygı duyacaktır.",
+        "F4.4: SMMM mizanı ve mutabakat koşuları aktif legal_entity_id kapsamıyla ilişkilendirilecektir."
+      ]
+    },
+    {
+      "gap_id": "CSG-05",
+      "title": "8 Zorunlu Provenance Alanında Kanal Bazlı Kısmi Boşluklar (source_workbooks.as_of_date ve TCMB XML Checksum)",
+      "severity": "medium",
+      "involved_channels": [
+        "excel_v2_legacy",
+        "official_bank_statement",
+        "tcmb_official_fx"
+      ],
+      "affected_tables": [
+        "public.source_workbooks",
+        "public.fx_rate_snapshots",
+        "public.integration_raw_payloads"
+      ],
+      "current_code_behavior": "8 zorunlu provenance alanının tamamı sistemde türetilebilir karşılığa sahip olmakla birlikte: (1) source_workbooks üst tablosunda açık bir as_of_date kolonu yoktur (satır tarihlerinden türetilir), (2) tcmbProvider doğrudan çağrıldığında fx_rate_snapshots içinde bülten XML gövdesinin SHA-256 özeti tutulmaz (source_ref metni tutulur).",
+      "duplicate_or_conflict_risk": "Veri kaybı yaratmaz ancak CFO makbuzunda ve denetim izinde 'bu iş kitabı hangi kesit tarihini temsil ediyor' ve 'bu kur hangi ham XML baytlarından okundu' sorularının tek sorguda yanıtlanmasını zorlaştırır.",
+      "code_evidence": [
+        "supabase/migrations/0001_source_layer.sql:3-13",
+        "src/lib/fx/engine.ts:84-95",
+        "supabase/migrations/0066_fx_positions_rates.sql:12-41"
+      ],
+      "assigned_cards": [
+        "F2.8",
+        "F3.4",
+        "F4.5"
+      ],
+      "binding_acceptance_criteria": [
+        "F2.8: İçeri alım makbuzunda iş kitabının kapsadığı dönem/kesit tarihi (as_of) açıkça özetlenecektir.",
+        "F3.4: Banka ekstresi eşleştirme/mutabakat zamanı (reconciled_at) makbuz ve mutabakat görünümünde doğrudan izlenebilir olacaktır.",
+        "F4.5: TCMB kur senkronu çalıştığında ham XML bülten özeti (payload_sha256) entegrasyon kanıt zincirine kaydedilecektir."
+      ]
+    },
+    {
+      "gap_id": "CSG-06",
+      "title": "SMMM Yasal Mizanı (statutory_trial_balances) Aynı Dosya Tekrar Yükleme Tekilleştirmesi",
+      "severity": "medium",
+      "involved_channels": [
+        "statutory_cpa_mizan"
+      ],
+      "affected_tables": [
+        "public.statutory_trial_balances",
+        "public.trial_balance_reconciliation_runs"
+      ],
+      "current_code_behavior": "importStatutoryMizan (statutory-mizan-importer.ts:555-571) file_sha256 hesaplayıp kaydetmesine rağmen statutory_trial_balances tablosunda (as_of_date, file_sha256) üzerinde benzersizlik kontrolü veya idempotent geri dönüş yoktur; aynı mizan dosyası iki kez yüklendiğinde iki ayrı statutory_trial_balances başlığı ve satır kümesi oluşur.",
+      "duplicate_or_conflict_risk": "Yönetim defterini bozmaz (salt okunur karşılaştırma), ancak aynı dönem için mükerrer mizan kopyaları oluşturarak hangi mizan ID'sinin imzalandığı konusunda operatör karışıklığına yol açabilir.",
+      "code_evidence": [
+        "src/lib/ledger/statutory-mizan-importer.ts:544-572",
+        "supabase/migrations/0106_statutory_trial_balance_reconciliation.sql:13-32"
+      ],
+      "assigned_cards": [
+        "F4.4"
+      ],
+      "binding_acceptance_criteria": [
+        "F4.4: Aynı (legal_entity_id, as_of_date, file_sha256) ile SMMM mizanı tekrar yüklendiğinde yeni kopya satır üretmek yerine mevcut mizan kaydı idempotent olarak döndürülecek; aynı as_of_date için farklı içerikli (farklı file_sha256) revize mizan yüklendiğinde ise önceki mizan sürümüyle farkı/revizyon sırası açıkça işaretlenecektir."
+      ]
+    }
+  ],
+  "flag_never_mutate_matrix": [
+    {
+      "scenario_id": "FNM-01",
+      "conflict_scenario": "Excel V2 satır doğrulama hatası, birleştirilmiş hücre, kırık formül, bilinmeyen kolon veya üst kayıt engeli",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "public.import_rows (mapping_status in ('needs_review','rejected','blocked_by_parent')) + public.mapping_reviews (status='open')",
+      "human_decision_trail": "mapping_reviews.status ('accepted'|'rejected'|'resolved'), reviewed_by, reviewed_at + createActionFromReview -> public.action_items + public.audit_logs"
+    },
+    {
+      "scenario_id": "FNM-02",
+      "conflict_scenario": "Şüpheli mükerrer çek veya ödeme şablonu (aynı cari + vade + tutar + döviz, eksik/farklı seri no)",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "mapping_reviews (issue_type='duplicate_check') + control_duplicate_checks + evaluateUniquenessDimension (PENDING_HUMAN_DOCUMENT_REVIEW)",
+      "human_decision_trail": "Fiziksel çek/koçan kontrolü sonrası ACCEPTED_DISTINCT_INSTRUMENT veya kontrollü arşiv (archived_at, archive_reason, archived_by_label) + audit_logs"
+    },
+    {
+      "scenario_id": "FNM-03",
+      "conflict_scenario": "Paraşüt v4 veya Özel Entegratör e-Fatura akışında MAS'ta tanınmayan yeni VKN / cari ünvanı (S-10)",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "public.integration_staged_parties (status='pending') + fatura ham kanıtı integration_raw_payloads içinde bekletilir",
+      "human_decision_trail": "integration_staged_parties (status -> 'linked' | 'created' | 'ignored', resolved_party_id, reviewed_by, reviewed_at) -> replayDeferredParasutInvoices + audit_logs"
+    },
+    {
+      "scenario_id": "FNM-04",
+      "conflict_scenario": "Banka ekstresinde eşleşmeyen veya birden fazla açık kayda yakın skorlanan hareket",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "bank_transactions (status='unmatched' | 'suggested') + bank_transaction_match_candidates + yönetim defterinde 102 <-> 102.99 geçici mutabakat fişi",
+      "human_decision_trail": "Operatör settleBankMatch / manualMatch / ignore(reason) kararı -> 102.99 ters kayıt (storno) + invoice_allocations + audit_logs"
+    },
+    {
+      "scenario_id": "FNM-05",
+      "conflict_scenario": "Dövizli fatura, banka hareketi veya maliyet kaleminde TCMB kurunun henüz yayımlanmamış / eksik olması",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "management_journal_entries (status='provisional_fx', debit_try=NULL, credit_try=NULL) + consolidateCurrencyAmounts (tryEquivalent=null, missingFxCurrencies)",
+      "human_decision_trail": "TCMB kuru çekildiğinde (importRates) veya yetkili operatör recordRate girdiğinde revalueProvisionalFxEntries otomatik değerler ve audit_logs kaydı düşer"
+    },
+    {
+      "scenario_id": "FNM-06",
+      "conflict_scenario": "Yönetim defteri ile SMMM yasal mizanı arasında bakiye / dönemsellik / kasa şişkinliği / eksik fatura farkı veya dengesiz mizan",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "statutory_trial_balances.is_self_balanced=false + trial_balance_reconciliation_items (12 kök neden kodu, candidate_evidence_json, severity)",
+      "human_decision_trail": "action_items görev takibi + SMMM belge tamamlama + append-only public.reconciliation_signoffs (signed_clean | signed_with_exceptions, notes, signed_by, signed_at)"
+    },
+    {
+      "scenario_id": "FNM-07",
+      "conflict_scenario": ">= 100.000 TRY fatura/ödeme, ödeme koşusu (payment_runs), yeni IBAN veya yeni cari işleminde yetki/onay eşiği",
+      "automatic_mutation_performed": false,
+      "review_or_alert_record": "public.approvals (status='pending') + banka eşleştirme/ihraç kapısında DomainError('FORBIDDEN') engeli",
+      "human_decision_trail": "Bağımsız 2. göz approvals.decided_by (veya tek aktif onaycıda gerekçeli admin self_approved_override) + append-only approval_steps + audit_logs"
+    }
+  ]
+}
