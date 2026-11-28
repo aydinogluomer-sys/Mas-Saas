@@ -1,0 +1,281 @@
+{
+  "schema_version": "mas-f2.8-receipt-and-f2-phase-gate-evidence-v1",
+  "metadata": {
+    "phase": "F2",
+    "feature": "F2.8",
+    "phase_gate": "F2_PHASE_GATE",
+    "title": "İçeri Alım Makbuzu, 5 Adımlı Türev Yeniden Hesaplama + Background Worker Kurtarma Zinciri, Standart Import V2 Sözleşme Senkronizasyonu ve F2 Faz Kapısı (5 CLI Kapısı + Gerçek Tarayıcıdan V2 & Legacy Çift Biçim Commit Kanıtı)",
+    "executed_at": "2026-11-29T02:38:50+03:00",
+    "base_sha": "ef79030b6d0cda9e53e503c1a8b9c754f2604c0c",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md",
+      "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.json",
+      "docs/release-evidence/pr-2026-11-28/F2.2-upload-and-async-job.json",
+      "docs/release-evidence/pr-2026-11-28/F2.3-review-commit-and-concurrency.json",
+      "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.json",
+      "docs/release-evidence/pr-2026-11-28/F2.7-machine-roi-mapping.json",
+      "tests/fixtures/pr-golden/generator.ts",
+      "tests/fixtures/pr-golden/oracle.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/importers/v2/recompute-receipt.ts",
+      "src/app/(dashboard)/data/imports/v2/actions.ts",
+      "src/components/imports/v2-import-flow.tsx",
+      "docs/standard-import-v2.md",
+      "tests/importers/f28-receipt-and-recompute.test.ts",
+      "tests/importers/f28-browser-dual-format-commit.spec.ts",
+      "docs/release-evidence/pr-2026-11-28/F2.8-receipt-and-f2-phase-gate.json",
+      "docs/release-evidence/pr-2026-11-28/F2.8-receipt-and-f2-phase-gate.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_structured_recompute_and_worker_recovery": {
+      "gap_closed": "F2.8 & FND-03 — Sessiz .catch(() => undefined) yutmalarının kaldırılması, 5 adımlı yapılandırılmış post-import türev hesaplama zinciri ve yarım kalan adımlar için background_jobs kurtarma kuyruğu",
+      "files": [
+        "src/lib/importers/v2/recompute-receipt.ts",
+        "src/app/(dashboard)/data/imports/v2/actions.ts",
+        "src/components/imports/v2-import-flow.tsx",
+        "tests/importers/f28-receipt-and-recompute.test.ts"
+      ],
+      "steps": [
+        {
+          "key": "payment_window",
+          "trigger_tables": ["payments"],
+          "actions": [
+            "syncUpdatedGeneratedPaymentInstances (yalnız status='open' && paid_amount=0 generated örnekler şablonla güncellenir; partial/paid dokunulmaz)",
+            "ensureWindow (24 aylık ufuk)"
+          ]
+        },
+        {
+          "key": "cashflow_continuity",
+          "trigger_tables": ["cashflow_months", "cashflow_lines"],
+          "actions": ["validateContinuity"]
+        },
+        {
+          "key": "management_ledger_sync",
+          "trigger_tables": [
+            "invoices",
+            "checks",
+            "loans",
+            "loan_installments",
+            "bank_transactions",
+            "bank_accounts",
+            "cash_accounts"
+          ],
+          "actions": ["rebuildOrSyncManagementLedger"]
+        },
+        {
+          "key": "part_profitability",
+          "trigger_tables": ["production_parts", "cost_model_items"],
+          "actions": ["recalculateActivePartProfitability"]
+        },
+        {
+          "key": "metric_snapshots",
+          "trigger_tables": ["*"],
+          "actions": ["refreshMetricSnapshots"]
+        }
+      ],
+      "worker_fallback_contract": {
+        "job_type": "read_model_refresh",
+        "payload_source": "v2_import_recompute_fallback",
+        "committed_import_preserved_on_step_error": true,
+        "error_message_redacted": true,
+        "recovery_helper": "recoverQueuedImportRecomputeJobs",
+        "verified_on_live_pg16": true
+      }
+    },
+    "2_zero_silent_row_loss_asof_and_three_click_shortcuts": {
+      "gap_closed": "Sıfır sessiz satır kaybı makbuzu, CSG-05 asOfRange dönem kesiti, <=3 tıklama KPI ve kaynak hücre bağlantıları ve istemci paketi sunucu sızıntısı (fs / pg / next/headers) izolasyonu",
+      "files": [
+        "src/lib/importers/v2/recompute-receipt.ts",
+        "src/components/imports/v2-import-flow.tsx"
+      ],
+      "golden_v2_accounting": {
+        "rows_staged": 55,
+        "rows_mapped": 52,
+        "rows_needs_review": 3,
+        "rows_rejected": 0,
+        "rows_blocked_by_parent": 0,
+        "rows_staged_only": 0,
+        "unaccounted_rows": 0,
+        "zero_silent_loss": true,
+        "preview_matches_commit": true
+      },
+      "golden_v2_asof_range": {
+        "min_date": "2026-01-01",
+        "max_date": "2027-06-30",
+        "dated_row_count": 39,
+        "sheets_with_dates_count": 13
+      },
+      "max_clicks_to_kpi_or_source_cell": 2,
+      "client_bundle_server_leak_fixed": "v2-import-flow.tsx yalnızca `import type` kullanacak şekilde izole edildi; üretim derlemesinde (`next build`) fs/pg/next-headers sızıntısı sıfırlandı."
+    },
+    "3_standard_import_v2_doc_sync": {
+      "gap_closed": "F2 Faz Kapısı — docs/standard-import-v2.md içindeki bayat 16 sekme / 187 kolon ve bekleyen boşluk ifadelerinin gerçek kod ve ekran kanıtıyla tam hizalanması",
+      "file": "docs/standard-import-v2.md",
+      "canonical_sheet_count": 17,
+      "canonical_column_count": 200,
+      "required_columns": 57,
+      "enum_columns": 37,
+      "column_resolution_matrix": {
+        "mapped_direct": 56,
+        "read_from_source": 2,
+        "supported_optional": 131,
+        "pending_resolution": 11
+      },
+      "documented_bridges_and_policies": [
+        "17_KREDI_LIMITLERI → credit_facilities + facility_movements",
+        "15_MALIYET → cost_model_items (14 kategori sınıfı) + cost_models rollup + unrated_foreign_cost_item kalkanı + part_profitability_runs",
+        "16_MAKINE_ROI → atomik machine_assets + machine_roi_snapshots (full_12m_run_rate vs partial_year vs incomplete_monthly_basis + unrated_foreign_roi_item kalkanı)",
+        "TRY/USD/EUR/GBP TCMB spot vs kursuz ayrı döviz kovası (0 adet 1:1 TRY sızıntısı)",
+        "Mac Excel date1904 (+1462 gün) seri tarih kalkanı",
+        "Senkron & /api/imports/v2/async önizleme → SHA-256 kilitli onay → makbuz, 5 türev adım ve background_jobs kurtarma zinciri"
+      ]
+    },
+    "4_f2_phase_gate_and_dual_format_browser_commit": {
+      "gap_closed": "F2 Faz Kapısı & Uygulama Emri #3 — 5 V2 CLI kapısı + gerçek Chromium tarayıcıda gerçek /login oturumuyla hem Standart V2 hem Legacy (v1) yükleme, onay, <=3 tıklama KPI/kaynak okuma ve 2. yükleme KPI güncelleme kanıtı",
+      "browser_spec": "tests/importers/f28-browser-dual-format-commit.spec.ts",
+      "auth_mode": "Gerçek /login Argon2 parola + mas_session çerezi (MAS_QA_BYPASS_AUTH kapalı, MAS_LOCAL_PASSWORDLESS=0, MAS_LOCAL_WORKSTATION_AUTOLOGIN=0)",
+      "v2_flow_verified": {
+        "preview_zero_db_writes": true,
+        "receipt_zero_silent_row_loss": true,
+        "click_1_production_roi": "120.000 TRY yatırım, 24.000 TRY yıllık net, %20.00 yalın ROI",
+        "click_1_source_sheet_01_odemeler": "PR-ODM-G03-30K · TEDARİKÇİ ÇELİK Hammadde Ödemesi (G03) · 30000 · yazıldı",
+        "click_1_and_2_payments_radar_and_items": "/payments 80.000 TL (1.295.000 TL portföy) → /payments/items 30.000 TRY",
+        "second_mutated_upload_update": "0 kopya satır (payments=5, machine_assets=2, machine_roi_snapshots=2); /payments 80.000 TL → 92.500 TL (1.307.500 TL portföy), /payments/items 30.000 → 42.500 TRY, /production/roi 24.000/%20.00 → 36.000/%30.00",
+        "runtime_page_errors": 0,
+        "runtime_5xx_responses": 0
+      },
+      "legacy_v1_flow_verified": {
+        "wizard_upload_and_atomic_commit": "/data/imports ColumnMappingWizard ('tablo' → '16_MAKINE_ROI') → machine_assets: 1 → workbook detayı + /production/roi ('Awea', 120.000 TRY)",
+        "classic_coordinate_workbook_actions": "/data/imports/[workbookId] ('kabul edilenleri radar\\'a aktar →' → /payments 80.000 TL & /payments/items 30.000/50.000; 'üretim analitiğini aktar →' → /production & /production/costs 15)",
+        "runtime_page_errors": 0,
+        "runtime_5xx_responses": 0
+      }
+    }
+  },
+  "disposable_db_lifecycle": {
+    "database_name": "mas_radar_f28_e2e_verify",
+    "postgres_version": "16.14",
+    "migrations_applied": 125,
+    "isolated_server_bind": "127.0.0.1:3228",
+    "server_stopped": true,
+    "next_dist_cleaned": true,
+    "dropped_with_force": true,
+    "post_drop_pg_database_count": 0
+  },
+  "checks": [
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> vitest run --fileParallelism=false tests/importers/f28-receipt-and-recompute.test.ts",
+      "exit": 0,
+      "tests_passed": 11,
+      "tests_failed": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> vitest run --fileParallelism=false tests/importers/f23-review-commit-concurrency.test.ts src/app/api/imports/v2/async/route.test.ts",
+      "exit": 0,
+      "tests_passed": 25,
+      "tests_skipped": 2,
+      "tests_failed": 0
+    },
+    {
+      "command": "node --import tsx scripts/import/generate-standard-template-v2.ts",
+      "exit": 0,
+      "template_bytes": 96714,
+      "template_sha256": "d835eaf6779fbe34311d6ab7d00cd95d86d38e2bcde3612a51d57c54fe3f17f3",
+      "sheets": 20
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> node --import tsx scripts/import/v2-enum-parity.ts",
+      "exit": 0,
+      "enum_columns_verified": 17,
+      "mismatches": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> node --import tsx scripts/import/v2-import-e2e.ts",
+      "exit": 0,
+      "assertions": 86
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> node --import tsx scripts/import/v2-currency-safety.ts",
+      "exit": 0,
+      "assertions": 15
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> node --import tsx scripts/import/v2-concurrency-proof.ts",
+      "exit": 0,
+      "assertions": 18
+    },
+    {
+      "command": "PORT=3228 BASE_URL=http://127.0.0.1:3228 DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> MAS_E2E_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> MAS_E2E_SEED_DATABASE_URL=<swapped:mas_radar_f28_e2e_verify> playwright test tests/importers/f28-browser-dual-format-commit.spec.ts",
+      "exit": 0,
+      "tests_passed": 2,
+      "tests_failed": 0,
+      "page_errors": 0,
+      "server_5xx": 0
+    },
+    {
+      "command": "./node_modules/.bin/tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "./node_modules/.bin/eslint src/lib/importers/v2/recompute-receipt.ts \"src/app/(dashboard)/data/imports/v2/actions.ts\" src/components/imports/v2-import-flow.tsx tests/importers/f28-receipt-and-recompute.test.ts tests/importers/f28-browser-dual-format-commit.spec.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "interaction_manifest_compatibility": "tests/interaction/manifest.ts değiştirilmedi; makbuza eklenen tüm kısayollar standart <a href> (NAVIGATION_FALLBACK kapsamında) olup mevcut buton/etiket sözleşmeleri birebir korundu.",
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu worktree'deki F2.8 değişiklikleri henüz kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz. Yerel eşdeğer olarak izole PORT=3228 üretim sunucusu üzerinde gerçek Chromium çift biçim (V2 & Legacy) E2E kapısı çalıştırılıp doğrulanmıştır.",
+    "residuals": [
+      {
+        "target_card": "F3.1",
+        "summary": "11 adet 'pending_resolution' durumundaki ileri V2 opsiyonel alanın (vade kuralı / banka IBAN maske / tedarikçi Vergi No vb.) F3–F5 domain kartlarındaki tüketicilerle derinleştirilmesi."
+      },
+      {
+        "target_card": "F6.5",
+        "summary": "Windows Görev Zamanlayıcısı altında çalışan arka plan işçisinin (background-worker.ts) read_model_refresh kurtarma işlerini telemetri ve ölü-mektup (dead-letter) alarmlarıyla uçtan uca izlemesi."
+      },
+      {
+        "target_card": "F8.4",
+        "summary": "Mevcut kod tabanındaki src/app/health/route.ts GET(request?: Request) opsiyonel parametre imzasının Next.js 15.5 .next/types ParamCheck kısıtıyla hizalanması (tsc --noEmit temiz; F2.8 write_paths dışında olduğu için dokunulmadı)."
+      }
+    ]
+  }
+}
