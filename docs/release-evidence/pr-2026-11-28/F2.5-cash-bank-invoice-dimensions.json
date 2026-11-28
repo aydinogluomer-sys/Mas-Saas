@@ -1,0 +1,286 @@
+{
+  "schema_version": "mas-f2.5-cash-bank-invoice-dimensions-evidence-v1",
+  "metadata": {
+    "phase": "F2",
+    "feature": "F2.5",
+    "title": "Nakit, Banka, Fatura ve Boyutlar (05_NAKIT_AKISI..13_FX_POZISYONU), CSG-01 Çapraz-Kanal Fatura Kalkanı, CSG-02 Banka Cross-Channel Dedupe, CSG-04 Çoklu Tüzel Kişilik RLS ve GOLDEN_PR_ORACLE Paritesi",
+    "executed_at": "2026-11-28T18:27:00+03:00",
+    "base_sha": "63cea0eca184991a26b1734ba212783b61a10901",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.json",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md",
+      "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.json",
+      "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/importers/v2/mapper.ts",
+      "src/lib/importers/v2/mapper.test.ts",
+      "tests/importers/f25-cash-bank-invoice-dimensions.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F2.5-cash-bank-invoice-dimensions.json",
+      "docs/release-evidence/pr-2026-11-28/F2.5-cash-bank-invoice-dimensions.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_csg01_cross_source_invoice_dedupe_and_immutability_shield": {
+      "gap_closed": "CSG-01",
+      "files": [
+        "src/lib/importers/v2/mapper.ts",
+        "src/lib/importers/v2/mapper.test.ts",
+        "tests/importers/f25-cash-bank-invoice-dimensions.test.ts"
+      ],
+      "mechanism": {
+        "natural_key_lookup": "(legal_entity_id scope, parties.normalized_name, direction, upper(btrim(invoice_no))) when import_external_keys has no binding yet",
+        "party_type_agnostic_join": "joins public.parties on p.id = i.party_id using p.normalized_name so Paraşüt customer/vendor parties match V2 company rows without creating duplicate invoices",
+        "same_commercial_values_on_finalized_invoice": "idempotent non-frozen metadata/lineage/project update on public.invoices (never touches 0044 frozen columns, never creates 2nd invoice row, binds import_external_keys safely when unbound)",
+        "conflicting_commercial_values_on_finalized_cross_source_invoice": "Flag, Never Mutate: skips domain write before 0044 invoices_content_immutability_guard trigger, preserves existing finalized invoice verbatim, opens mapping_reviews(issue_type='cross_source_invoice_conflict', severity='high'), marks import_rows.mapping_status='needs_review'",
+        "same_channel_v2_mutated_replay_preserved": "purely V2-originated bound finalized invoice mutated replay still hits 0044 immutability trigger (WRITE_FAILED) per F2.3 contract",
+        "dry_run_write_parity": true
+      },
+      "verified_live_pg16_case": {
+        "seeded_parasut_same_amount": {
+          "external_key": "parasut:sales_invoices:99001",
+          "invoice_no": "GIB2026000099001",
+          "status": "open",
+          "gross_amount": "120000.00",
+          "v2_gross_amount": "120000.00",
+          "outcome": "updated_in_place_0_duplicate_rows"
+        },
+        "seeded_parasut_conflicting_amount": {
+          "external_key": "parasut:sales_invoices:99002",
+          "invoice_no": "GIB2026000099002",
+          "status": "open",
+          "parasut_gross_amount": "120000.00",
+          "v2_gross_amount": "144000.00",
+          "outcome": "flagged_cross_source_invoice_conflict_high_parasut_row_preserved_120000_00",
+          "workbook_write_failed_prevented": true
+        }
+      }
+    },
+    "2_csg02_bank_transactions_cross_channel_dedupe_hash": {
+      "gap_closed": "CSG-02",
+      "files": [
+        "src/lib/importers/v2/mapper.ts",
+        "src/lib/importers/v2/mapper.test.ts",
+        "tests/importers/f25-cash-bank-invoice-dimensions.test.ts"
+      ],
+      "mechanism": {
+        "hash_function": "computeCrossChannelDedupeHash ({ bankAccountId, txnDate, amount: signedAmount, currency, reference }) -> 'xch:<sha256_40>'",
+        "v2_channel_tag": "import_v2",
+        "cross_channel_lookup": "matches existing bank_transactions with coalesce(channel, '') <> 'import_v2' by cross_channel_dedupe_hash (with legacy null-hash fallback on txn_date + amount + currency + normalized reference_no)",
+        "authority_preservation": "preserves MT940 / camt.053 / Paraşüt API row channel, dedupe_hash, balance_after, and matched/reconciled status without inserting a second row",
+        "same_channel_ordinal_safety": "multiple identical same-day V2 rows (|ord:2) remain distinct within import_v2 while consumed external IDs match 1-to-1",
+        "dry_run_write_parity": true
+      },
+      "verified_live_pg16_bidirectional_proof": {
+        "direction_a_mt940_then_v2": {
+          "mt940_inserted": 4,
+          "v2_inserted": 0,
+          "v2_updated": 4,
+          "final_bank_transactions_count": 4,
+          "channel_preserved": "mt940"
+        },
+        "direction_b_v2_then_camt053": {
+          "v2_inserted": 4,
+          "camt053_inserted": 0,
+          "camt053_duplicates_skipped": 4,
+          "final_bank_transactions_count": 4,
+          "cross_channel_hash_prefix": "xch:"
+        }
+      }
+    },
+    "3_csg04_multi_entity_legal_entity_id_binding": {
+      "gap_closed": "CSG-04",
+      "migrations_enforced": [
+        "0116_group_entities_and_period_authority.sql",
+        "0122_audit_hardening_schema_outbox_controls_entity_rls.sql"
+      ],
+      "tables_bound_in_f25": [
+        "cash_accounts",
+        "bank_transactions",
+        "invoices",
+        "projects",
+        "budgets"
+      ],
+      "previously_bound_in_f24_verified_together": [
+        "payments",
+        "checks",
+        "loans",
+        "credit_facilities"
+      ],
+      "secondary_entity_live_rls_proof": {
+        "entity_code": "MAS-SUB-F25",
+        "is_default": false,
+        "db_role": "mas_radar_finance_manager",
+        "sheets_written": "01..17 (including all 05..13 sheets)",
+        "rows_mapped": 50,
+        "rls_violations": 0,
+        "hq_entity_leakage_rows": 0
+      }
+    },
+    "4_sheets_05_to_13_business_rules_and_golden_oracle_parity": {
+      "disposable_db_name": "mas_radar_f25_verify",
+      "live_db_name_untouched": "mas_radar_dev",
+      "migrations_applied": 125,
+      "latest_migration": "0125",
+      "sheets_verified": {
+        "05_NAKIT_AKISI": {
+          "rows_mapped": 4,
+          "blank_vs_zero": {
+            "PR-NAK-NULL": { "expected_amount": null, "actual_amount": null, "amount_status": "missing" },
+            "PR-NAK-ZERO": { "expected_amount": "0.00", "actual_amount": "0.00", "amount_status": "known" }
+          },
+          "continuity_gaps_2026_11_to_2026_12": 0
+        },
+        "06_BANKA_HESAPLARI_and_07_BANKA_HAREKETLERI": {
+          "accounts_mapped": 4,
+          "transactions_mapped": 4,
+          "fin03_opening_balance_separation": {
+            "PR-BNK-TRY-MAIN": { "opening_balance": 100000, "net_movement": 15000, "closing_balance": 115000, "opening_unknown": false },
+            "PR-BNK-TRY-NULL": { "opening_balance": null, "net_movement": 0, "closing_balance": null, "opening_unknown": true },
+            "PR-BNK-TRY-ZERO": { "opening_balance": 0, "net_movement": 0, "closing_balance": 0, "opening_unknown": false },
+            "PR-BNK-USD-MAIN": { "currency": "USD", "opening_balance": 2000, "closing_balance": 2000, "excluded_from_naive_try_sum": true }
+          },
+          "treasury_unknown_opening_count": 1,
+          "identity_stability_on_reimport": "verified via external_id, IBAN, (bank_name, account_number), and entity-scoped account name",
+          "orphan_account_protection": "ADV-HRK-BLOCKED -> blocked_by_parent (0 orphan bank_transactions)"
+        },
+        "08_FATURALAR_09_SIPARISLER_10_URUNLER_11_PROJELER": {
+          "invoices_mapped": 5,
+          "orders_mapped": 2,
+          "products_mapped": 3,
+          "projects_mapped": 2,
+          "project_fk_traceability": "PR-FTR-G05-10K, PR-FTR-G05-20K, PR-SIP-001 -> PR-PRJ-001; PR-SIP-002 -> PR-PRJ-002",
+          "orphan_project_protection": "rejected/needs_review 11_PROJELER row marks dependent 08_FATURALAR and 09_SIPARISLER rows blocked_by_parent",
+          "g05_multi_invoice_allocation_and_reversal": {
+            "bank_inflow_try": 25000,
+            "inv_10k_status_after_alloc": "paid",
+            "inv_20k_status_after_alloc": "partial",
+            "inv_20k_remaining_try": 5000,
+            "inv_20k_status_after_reversal": "open",
+            "inv_20k_remaining_after_reversal_try": 20000
+          },
+          "orders_not_double_counted_in_ar_ap": {
+            "counterparty_open_receivables_try": 30000,
+            "open_orders_try_kept_separate": 250000
+          },
+          "products_persistence": {
+            "PR-URN-CNC01": { "unit_cost": "18500.00", "unit_price": "26000.00", "currency": "TRY" },
+            "PR-URN-EXP02": { "unit_cost": "420.00", "unit_price": "650.00", "currency": "EUR" },
+            "PR-URN-RAW03_blank_not_zero": { "unit_cost": null, "unit_price": "0.00", "currency": "TRY" }
+          }
+        },
+        "12_BUTCE_and_13_FX_POZISYONU": {
+          "budgets_scenarios_created": ["base_case", "stress_case"],
+          "budget_lines_mapped": 4,
+          "fx_positions_mapped": 3,
+          "g06_try_equivalent_not_stored_computed_from_rate": {
+            "PR-FX-USD-AR": { "currency": "USD", "amount": "5000.00", "entry_rate": "29.500000", "revalued_at_30_gain_loss_try": 2500 },
+            "PR-FX-EUR-AP": { "currency": "EUR", "amount": "-3000.00", "entry_rate": "32.000000", "revalued_at_33_gain_loss_try": -3000 },
+            "PR-FX-USD-UNRATED": { "currency": "USD", "amount": "1000.00", "entry_rate": null, "unrated_without_tcmb": true }
+          }
+        }
+      },
+      "second_pass_idempotency": {
+        "inserted_on_second_pass": 0,
+        "updated_on_second_pass": 50
+      },
+      "dropped_with_force": true,
+      "post_drop_pg_database_count": 0
+    }
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "cmd /c .\\node_modules\\.bin\\eslint.cmd src/lib/importers/v2/mapper.ts src/lib/importers/v2/mapper.test.ts tests/importers/f25-cash-bank-invoice-dimensions.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run src/lib/importers/v2/mapper.test.ts src/lib/importers/v2/domain-map.test.ts tests/contracts/source-authority-contract.test.ts tests/importers/f25-cash-bank-invoice-dimensions.test.ts",
+      "exit": 0,
+      "test_files": 4,
+      "tests_passed": 36,
+      "tests_skipped_without_db_env": 4
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f25_verify> DATABASE_URL=<swapped:mas_radar_f25_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f25_verify> DATABASE_URL=<swapped:mas_radar_f25_verify> node .\\node_modules\\vitest\\vitest.mjs run src/lib/importers/v2/mapper.test.ts tests/importers/f25-cash-bank-invoice-dimensions.test.ts",
+      "exit": 0,
+      "test_files": 2,
+      "tests_passed": 22,
+      "tests_skipped": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f25_verify> DATABASE_URL=<swapped:mas_radar_f25_verify> node .\\node_modules\\vitest\\vitest.mjs run tests/importers/f23-review-commit-concurrency.test.ts tests/importers/f24-payments-checks-loans-oracle.test.ts",
+      "exit": 0,
+      "test_files": 2,
+      "tests_passed": 12
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f25_verify> DATABASE_URL=<swapped:mas_radar_f25_verify> node --import tsx scripts/import/v2-currency-safety.ts",
+      "exit": 0,
+      "assertions": 15
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f25_verify> DATABASE_URL=<swapped:mas_radar_f25_verify> node --import tsx scripts/import/v2-import-e2e.ts",
+      "exit": 0,
+      "assertions": 86
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f25_verify> DATABASE_URL=<swapped:mas_radar_f25_verify> node --import tsx scripts/import/v2-concurrency-proof.ts",
+      "exit": 0,
+      "assertions": 18
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu worktree'deki F2.5 değişiklikleri kamuya açık bir staging hedefine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F2.6 / F2.7",
+        "summary": "14_KAPASITE, 15_MALIYET ve 16_MAKINE_ROI sekmelerinin maliyet modeli versiyonlama, kategori sözlüğü ve dönem bazlı yıllık ROI snapshot sözleşmelerinin tamamlanması."
+      },
+      {
+        "target_card": "F3.4 / F4.5",
+        "summary": "Paraşüt v4 sync (src/lib/integrations/parasut/sync.ts) tarafında V2 ile önceden yazılmış fatura/banka kayıtlarına karşı ters yönlü CSG-01 / CSG-02 ve CSG-04 legal_entity_id bağlamasının F4.5 kartında doğrulanması."
+      }
+    ]
+  }
+}

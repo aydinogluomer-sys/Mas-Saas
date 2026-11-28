@@ -5,6 +5,7 @@
 // Bunlar sahte bir istemciyle ölçülebilir ve ölçülmeli — çünkü en pahalı hatalar
 // (önizlemenin sessizce yazması, bir ailenin sessizce atlanması) tam burada olur.
 import { describe, expect, it, beforeAll } from "vitest";
+import { computeCrossChannelDedupeHash } from "../../integrations/parasut/mappers";
 import { buildFixtureWorkbook, FIXTURE_ORACLE } from "./fixture";
 import { parseWorkbook, type WorkbookParseResult } from "./parser";
 import { mapWorkbook, FAMILY_WRITERS, type MapperResult } from "./mapper";
@@ -359,7 +360,17 @@ describe("F2.4 · 01-04 & 17 kredi/taksit mutabakatı, 0102 çek statü monotonl
     const fake = new ActiveEntityClient();
     await mapWorkbook(asWriter(fake), parsed, { filename: "entity-b.xlsx", actorId: ACTOR });
 
-    for (const table of ["payments", "checks", "loans", "credit_facilities"]) {
+    for (const table of [
+      "payments",
+      "checks",
+      "loans",
+      "credit_facilities",
+      "cash_accounts",
+      "bank_transactions",
+      "invoices",
+      "projects",
+      "budgets",
+    ]) {
       const rows = fake.queries
         .map((q) => {
           const sql = q.text.trim().replace(/\s+/g, " ");
@@ -379,5 +390,267 @@ describe("F2.4 · 01-04 & 17 kredi/taksit mutabakatı, 0102 çek statü monotonl
         expect(r.values[idx], `${table}.legal_entity_id değeri`).toBe(ENTITY_B);
       }
     }
+  });
+});
+
+describe("F2.5 · CSG-01 fatura çapraz-kanal kalkanı, CSG-02 banka cross_channel_dedupe_hash ve 05-13 kuralları", () => {
+  const ACTOR = "00000000-0000-0000-0000-000000000001";
+
+  it("CSG-01: Paraşüt'ten gelmiş 'open' fatura ile aynı tutar idempotent bağlanırken, çelişen tutar WRITE_FAILED yerine cross_source_invoice_conflict açar ve dryRun=write paritesini korur", async () => {
+    const wb = await buildFixtureWorkbook();
+    const ws = wb.getWorksheet("08_FATURALAR")!;
+    const spec = sheetByName("08_FATURALAR")!;
+    // Satır: FTR-001 (A-1001, 120.000 TRY) aynı tutar, yeni FTR-CONFLICT (A-9999, V2=150.000 TRY vs Paraşüt=120.000 TRY) çelişkili
+    const conflictRow: Record<string, unknown> = {
+      external_id: "FTR-CONFLICT-01",
+      fatura_tipi: "sales",
+      fatura_no: "A-9999",
+      duzenleme_tarihi: "2026-05-10",
+      vade_tarihi: "2026-06-10",
+      karsi_taraf: "Müşteri A",
+      net_tutar: 125000,
+      vergi_tutari: 25000,
+      toplam_tutar: 150000,
+      para_birimi: "TRY",
+      durum: "open",
+    };
+    ws.addRow(spec.columns.map((c) => (c.key in conflictRow ? conflictRow[c.key] : null)));
+    const p = parseWorkbook(wb);
+
+    const existingInvoicesByNo: Record<string, Record<string, unknown>> = {
+      "A-1001": {
+        id: "inv-parasut-a1001",
+        party_id: "party-musteri-a",
+        direction: "sales",
+        invoice_no: "A-1001",
+        issue_date: "2026-05-02",
+        due_date: "2026-06-01",
+        currency: "TRY",
+        net_amount: "100000.00",
+        tax_amount: "20000.00",
+        gross_amount: "120000.00",
+        paid_amount: "0.00",
+        status: "open",
+        external_key: "parasut:sales_invoices:501",
+        ubl_uuid: null,
+        legal_entity_id: null,
+      },
+      "A-9999": {
+        id: "inv-parasut-a9999",
+        party_id: "party-musteri-a",
+        direction: "sales",
+        invoice_no: "A-9999",
+        issue_date: "2026-05-10",
+        due_date: "2026-06-10",
+        currency: "TRY",
+        net_amount: "100000.00",
+        tax_amount: "20000.00",
+        gross_amount: "120000.00",
+        paid_amount: "0.00",
+        status: "open",
+        external_key: "parasut:sales_invoices:502",
+        ubl_uuid: null,
+        legal_entity_id: null,
+      },
+    };
+
+    class CrossInvoiceReadOnlyClient extends ReadOnlyFakeClient {
+      override async query<T>(text: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+        const res = await super.query<T>(text, values);
+        if (text.toLowerCase().includes("from public.invoices i") && text.toLowerCase().includes("join public.parties p")) {
+          const invNo = String(values[1] ?? "").toUpperCase();
+          const hit = existingInvoicesByNo[invNo];
+          if (hit) return { rows: [hit as T], rowCount: 1 };
+        }
+        return res;
+      }
+    }
+
+    class CrossInvoiceWriteClient extends RecordingFakeClient {
+      override async query<T>(text: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+        if (text.toLowerCase().includes("from public.invoices i") && text.toLowerCase().includes("join public.parties p")) {
+          this.queries.push({ text, values });
+          const invNo = String(values[1] ?? "").toUpperCase();
+          const hit = existingInvoicesByNo[invNo];
+          return hit ? { rows: [hit as T], rowCount: 1 } : { rows: [] as T[], rowCount: 0 };
+        }
+        return super.query<T>(text, values);
+      }
+    }
+
+    const preview = await mapWorkbook(asClient(new CrossInvoiceReadOnlyClient()), p, {
+      filename: "csg01.xlsx",
+      actorId: ACTOR,
+      dryRun: true,
+    });
+    const writerFake = new CrossInvoiceWriteClient();
+    const written = await mapWorkbook(asWriter(writerFake), p, {
+      filename: "csg01.xlsx",
+      actorId: ACTOR,
+    });
+
+    // Önizleme = Gerçek yazma tam sayaç paritesi
+    expect(preview.rowsMapped).toBe(written.rowsMapped);
+    expect(preview.rowsNeedsReview).toBe(written.rowsNeedsReview);
+    expect(preview.reviewsOpened).toBe(written.reviewsOpened);
+    expect(preview.perTable.invoices).toEqual(written.perTable.invoices);
+
+    // FTR-001 (aynı tutar) -> güncellendi (yeni satır açılmadı), FTR-002 -> yaratıldı, FTR-CONFLICT-01 -> yazılmadı!
+    expect(written.perTable.invoices).toEqual({ inserted: 1, updated: 1 });
+    expect(writerFake.ledger.get("invoices/FTR-001")).toBe("inv-parasut-a1001");
+    expect(writerFake.ledger.has("invoices/FTR-CONFLICT-01")).toBe(false);
+
+    const conflictReviews = writerFake.inserts("mapping_reviews").filter((v) => v[3] === "cross_source_invoice_conflict");
+    expect(conflictReviews).toHaveLength(1);
+    expect(conflictReviews[0]![4]).toBe("high");
+    expect(String(conflictReviews[0]![5])).toContain("A-9999");
+    expect(String(conflictReviews[0]![5])).toContain("120000.00");
+    expect(String(conflictReviews[0]![5])).toContain("150000.00");
+  });
+
+  it("CSG-02: 07_BANKA_HAREKETLERI cross_channel_dedupe_hash ('xch:...') üretir ve MT940 satırı mevcutsa çift kayıt açmaz", async () => {
+    const VAKIF_ACCT_ID = "acct-vakif-tl-001";
+    const mt940CrossHash = computeCrossChannelDedupeHash({
+      bankAccountId: VAKIF_ACCT_ID,
+      txnDate: "2026-05-03",
+      amount: -35000,
+      currency: "TRY",
+      reference: null,
+    });
+
+    class CrossBankReadOnlyClient extends ReadOnlyFakeClient {
+      override async query<T>(text: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+        const res = await super.query<T>(text, values);
+        const low = text.trim().toLowerCase();
+        if (low.startsWith("select entity_id from public.import_external_keys")) {
+          if (values[0] === "bank_accounts" && values[1] === "BANKA-VAKIF-TL") {
+            return { rows: [{ entity_id: VAKIF_ACCT_ID } as T], rowCount: 1 };
+          }
+        }
+        if (low.includes("from public.bank_transactions") && low.includes("cross_channel_dedupe_hash = $2")) {
+          if (values[0] === VAKIF_ACCT_ID && values[1] === mt940CrossHash) {
+            return { rows: [{ id: "bt-mt940-existing", channel: "mt940", status: "unmatched" } as T], rowCount: 1 };
+          }
+        }
+        return res;
+      }
+    }
+
+    class CrossBankWriteClient extends RecordingFakeClient {
+      override async query<T>(text: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+        const low = text.trim().toLowerCase();
+        if (low.startsWith("select 1 from public.bank_accounts where cash_account_id")) {
+          this.queries.push({ text, values });
+          return values[0] === VAKIF_ACCT_ID
+            ? { rows: [{ "?column?": 1 } as T], rowCount: 1 }
+            : { rows: [] as T[], rowCount: 0 };
+        }
+        if (low.includes("from public.bank_transactions") && low.includes("cross_channel_dedupe_hash = $2")) {
+          this.queries.push({ text, values });
+          if (values[0] === VAKIF_ACCT_ID && values[1] === mt940CrossHash) {
+            return { rows: [{ id: "bt-mt940-existing", channel: "mt940", status: "unmatched" } as T], rowCount: 1 };
+          }
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        return super.query<T>(text, values);
+      }
+    }
+
+    const preview = await mapWorkbook(asClient(new CrossBankReadOnlyClient()), parsed, {
+      filename: "csg02.xlsx",
+      actorId: ACTOR,
+      dryRun: true,
+    });
+    const fakeWrite = new CrossBankWriteClient({ "bank_accounts/BANKA-VAKIF-TL": VAKIF_ACCT_ID });
+    const written = await mapWorkbook(asWriter(fakeWrite), parsed, {
+      filename: "csg02.xlsx",
+      actorId: ACTOR,
+    });
+
+    // 3 hazır banka hareketinden 1'i MT940 ile eşleşti (updated: 1), kalan 2'si yeni (inserted: 2)
+    expect(preview.perTable.bank_transactions).toEqual({ inserted: 2, updated: 1 });
+    expect(written.perTable.bank_transactions).toEqual({ inserted: 2, updated: 1 });
+    expect(fakeWrite.ledger.get("bank_transactions/HRK-001")).toBe("bt-mt940-existing");
+
+    // Yeni yazılan V2 banka hareketlerinde channel='import_v2' ve cross_channel_dedupe_hash='xch:...' bulunur
+    const btInserts = fakeWrite.queries.filter((q) =>
+      q.text.trim().toLowerCase().startsWith("insert into public.bank_transactions"),
+    );
+    expect(btInserts).toHaveLength(2);
+    for (const ins of btInserts) {
+      const m = /^insert into public\.bank_transactions\s*\(([^)]+)\)/i.exec(ins.text.trim().replace(/\s+/g, " "))!;
+      const cols = m[1]!.split(",").map((c) => c.trim());
+      const chIdx = cols.indexOf("channel");
+      const xchIdx = cols.indexOf("cross_channel_dedupe_hash");
+      expect(ins.values[chIdx]).toBe("import_v2");
+      expect(String(ins.values[xchIdx])).toMatch(/^xch:[0-9a-f]{40}$/);
+    }
+  });
+
+  it("07->06 ve 08/09->11 reddedilen üst kayıtlar alt satırları blocked_by_parent yapar ve 13_FX borç işareti negatiftir", async () => {
+    const wb = await buildFixtureWorkbook();
+    // 06_BANKA_HESAPLARI: zorunlu 'banka' boş -> rejected; bağlı 07 satırı blocked_by_parent
+    const ws06 = wb.getWorksheet("06_BANKA_HESAPLARI")!;
+    const spec06 = sheetByName("06_BANKA_HESAPLARI")!;
+    ws06.addRow(spec06.columns.map((c) => {
+      const bad06: Record<string, unknown> = { external_id: "BNK-RED-01", banka: null, hesap_adi: "Eksik Bankalı", para_birimi: "TRY" };
+      return c.key in bad06 ? bad06[c.key] : null;
+    }));
+    const ws07 = wb.getWorksheet("07_BANKA_HAREKETLERI")!;
+    const spec07 = sheetByName("07_BANKA_HAREKETLERI")!;
+    ws07.addRow(spec07.columns.map((c) => {
+      const child07: Record<string, unknown> = { external_id: "HRK-BLK-01", account_external_id: "BNK-RED-01", islem_tarihi: "2026-05-20", yon: "inflow", tutar: 9000, para_birimi: "TRY" };
+      return c.key in child07 ? child07[c.key] : null;
+    }));
+
+    // 11_PROJELER: zorunlu 'proje_adi' boş -> rejected; bağlı 08 ve 09 satırları blocked_by_parent
+    const ws11 = wb.getWorksheet("11_PROJELER")!;
+    const spec11 = sheetByName("11_PROJELER")!;
+    ws11.addRow(spec11.columns.map((c) => {
+      const bad11: Record<string, unknown> = { external_id: "PRJ-RED-01", proje_adi: null, para_birimi: "TRY" };
+      return c.key in bad11 ? bad11[c.key] : null;
+    }));
+    const ws08 = wb.getWorksheet("08_FATURALAR")!;
+    const spec08 = sheetByName("08_FATURALAR")!;
+    ws08.addRow(spec08.columns.map((c) => {
+      const child08: Record<string, unknown> = {
+        external_id: "FTR-BLK-01", fatura_tipi: "sales", fatura_no: "BLK-1", duzenleme_tarihi: "2026-05-20",
+        karsi_taraf: "Müşteri A", net_tutar: 1000, vergi_tutari: 200, toplam_tutar: 1200, para_birimi: "TRY",
+        durum: "open", project_external_id: "PRJ-RED-01",
+      };
+      return c.key in child08 ? child08[c.key] : null;
+    }));
+    const ws09 = wb.getWorksheet("09_SIPARISLER")!;
+    const spec09 = sheetByName("09_SIPARISLER")!;
+    ws09.addRow(spec09.columns.map((c) => {
+      const child09: Record<string, unknown> = {
+        external_id: "SIP-BLK-01", siparis_tipi: "sales", siparis_no: "SO-BLK-1", siparis_tarihi: "2026-05-20",
+        karsi_taraf: "Müşteri A", toplam_tutar: 5000, para_birimi: "TRY", durum: "open", project_external_id: "PRJ-RED-01",
+      };
+      return c.key in child09 ? child09[c.key] : null;
+    }));
+
+    const p = parseWorkbook(wb);
+    const seed = {
+      "bank_accounts/BNK-RED-01": "stale-old-bank-id",
+      "projects/PRJ-RED-01": "stale-old-project-id",
+    };
+    const preview = await mapWorkbook(asClient(new ReadOnlyFakeClient()), p, { filename: "blk.xlsx", actorId: ACTOR, dryRun: true });
+    const fakeWrite = new RecordingFakeClient(seed);
+    const written = await mapWorkbook(asWriter(fakeWrite), p, { filename: "blk.xlsx", actorId: ACTOR });
+
+    expect(preview.rowsBlockedByParent).toBe(3);
+    expect(written.rowsBlockedByParent).toBe(3);
+    expect(preview.reviewsOpened).toBe(written.reviewsOpened);
+    expect(fakeWrite.ledger.has("bank_transactions/HRK-BLK-01")).toBe(false);
+    expect(fakeWrite.ledger.has("invoices/FTR-BLK-01")).toBe(false);
+    expect(fakeWrite.ledger.has("orders/SIP-BLK-01")).toBe(false);
+
+    // 13_FX_POZISYONU: FX-002 ('payable', 20000 EUR) negatif maruziyet (-20000) olarak yazılır
+    const fxInserts = fakeWrite.inserts("fx_positions");
+    expect(fxInserts).toHaveLength(3);
+    const eurPayable = fxInserts.find((vals) => vals[0] === "EUR" && vals[2] === "payable");
+    expect(eurPayable).toBeDefined();
+    expect(eurPayable![1]).toBe(-20000);
   });
 });

@@ -21,6 +21,10 @@
 import type { PoolClient } from "pg";
 import { audit } from "../../audit";
 import { resolveOrCreateOperatorPartyWithClient } from "../../counterparties/engine";
+import {
+  computeCrossChannelDedupeHash,
+  normalizeRefToken,
+} from "../../integrations/parasut/mappers";
 import { recomputeCostModelRollup } from "../../production/engine";
 import { toDecimal } from "../../money";
 import { sheetByName } from "./contract";
@@ -140,6 +144,10 @@ export interface MapperResult {
 // düzeyinde değil — en kötü ihtimalle satır yazılmaz ve dosya düzeltilir.
 const REVIEW_SEVERITY: Record<Severity, string> = { low: "low", medium: "medium", high: "high" };
 
+export type MapperIssue = Omit<Issue, "type"> & {
+  type: Issue["type"] | "cross_source_invoice_conflict";
+};
+
 /**
  * import_rows.mapping_status — 0089 'rejected', 0091 'blocked_by_parent' üyesini ekledi.
  *
@@ -147,10 +155,14 @@ const REVIEW_SEVERITY: Record<Severity, string> = { low: "low", medium: "medium"
  * sözleşmeye uyuyor. Kullanıcının yapacağı iş farklı — bu satırı değil, üst kaydı düzeltmek.
  * İkisini aynı kovaya koymak "hangi satırı düzelteyim?" sorusunu cevapsız bırakırdı.
  */
-function mappingStatusFor(row: ParsedRow, wroteDomain: boolean): string {
+function mappingStatusFor(
+  row: ParsedRow,
+  wroteDomain: boolean,
+  conflictedNeedsReview = false,
+): string {
   if (row.status === "rejected") return "rejected";
   if (row.status === "blocked_by_parent") return "blocked_by_parent";
-  if (row.status === "needs_review") return "needs_review";
+  if (row.status === "needs_review" || conflictedNeedsReview) return "needs_review";
   return wroteDomain ? "mapped" : "unmapped";
 }
 
@@ -218,6 +230,7 @@ export interface WriteContext {
   actorId: string;
   legalEntityId?: string | null;
   seenBankFingerprints?: Map<string, number>;
+  seenCrossChannelBankIds?: Set<string>;
 }
 
 /**
@@ -693,35 +706,178 @@ const writeCashflowLine: FamilyWriter = async (ctx, row, entityId) => {
 /* ── 06 · Banka hesapları ────────────────────────────────────────────────────────────── */
 
 /**
+ * Mevcut banka/kasa hesabını IBAN, (banka adı + hesap no) veya hesap adı üzerinden bulur.
+ * `legalEntityId` verildiğinde `0122` RESTRICTIVE tüzel kişilik izolasyonuyla uyumlu arama yapar:
+ * ikincil tüzel kişilik (`is_default = false`) yalnız kendi kayıtlarını, merkez tüzel kişilik
+ * (`is_default = true`) kendi kayıtlarını ve miras `NULL` kayıtları görür.
+ */
+async function findExistingBankAccountId(
+  client: PoolClient,
+  v: Record<string, unknown>,
+  legalEntityId: string | null,
+): Promise<string | null> {
+  const iban = str(v.iban);
+  if (iban) {
+    const byIban = await client.query<{ id: string }>(
+      `select ba.cash_account_id::text as id
+         from public.bank_accounts ba
+         join public.cash_accounts ca on ca.id = ba.cash_account_id
+        where ba.iban is not null
+          and ba.iban_normalized = upper(regexp_replace($1, '\s', '', 'g'))
+          and (
+            $2::uuid is null
+            or ca.legal_entity_id = $2::uuid
+            or (
+              ca.legal_entity_id is null
+              and exists (
+                select 1 from public.legal_entities le
+                 where le.id = $2::uuid and le.is_default = true
+              )
+            )
+          )
+        limit 1`,
+      [iban, legalEntityId],
+    );
+    if (byIban.rows[0]?.id) return byIban.rows[0].id;
+  }
+
+  const bankName = str(v.banka);
+  const accountNo = str(v.hesap_no);
+  if (bankName && accountNo) {
+    const byAcctNo = await client.query<{ id: string }>(
+      `select ba.cash_account_id::text as id
+         from public.bank_accounts ba
+         join public.cash_accounts ca on ca.id = ba.cash_account_id
+        where ba.bank_name is not null
+          and ba.account_number is not null
+          and lower(btrim(ba.bank_name)) = lower(btrim($1))
+          and upper(btrim(ba.account_number)) = upper(btrim($2))
+          and (
+            $3::uuid is null
+            or ca.legal_entity_id = $3::uuid
+            or (
+              ca.legal_entity_id is null
+              and exists (
+                select 1 from public.legal_entities le
+                 where le.id = $3::uuid and le.is_default = true
+              )
+            )
+          )
+        limit 1`,
+      [bankName, accountNo, legalEntityId],
+    );
+    if (byAcctNo.rows[0]?.id) return byAcctNo.rows[0].id;
+  }
+
+  const name = str(v.hesap_adi) ?? bankName ?? "(adsız hesap)";
+  const byName = await client.query<{ id: string }>(
+    `select ca.id::text as id
+       from public.cash_accounts ca
+      where ca.name = $1
+        and (
+          $2::uuid is null
+          or ca.legal_entity_id = $2::uuid
+          or (
+            ca.legal_entity_id is null
+            and exists (
+              select 1 from public.legal_entities le
+               where le.id = $2::uuid and le.is_default = true
+            )
+          )
+        )
+      limit 1`,
+    [name, legalEntityId],
+  );
+  return byName.rows[0]?.id ?? null;
+}
+
+/**
  * `bank_accounts` bağımsız bir tablo DEĞİL: birincil anahtarı `cash_account_id` ve
  * `cash_accounts`'un 1:1 uzantısı. Bu yüzden önce üst kayıt yazılır.
  *
- * Üst kayıt hesap ADIYLA eşsiz. Aynı adı taşıyan ikinci bir hesap yeni kayıt yaratmaz,
- * mevcut olanı günceller — iki "Ana vadesiz TL" hesabı, bakiyeyi ikiye bölmek demekti.
+ * Üst kayıt `external_id` defteri, IBAN, (banka + hesap_no) veya hesap adıyla kararlı biçimde
+ * eşleşir; yeni kayıtlarda aktif `legal_entity_id` (`CSG-04`) bağlanır.
  */
 const writeBankAccount: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
   const name = str(v.hesap_adi) ?? str(v.banka) ?? "(adsız hesap)";
+  const providerPartyId = await resolveParty(ctx.client, v.banka, "bank");
+  const accountType = str(v.hesap_tipi) ?? "bank_account";
+  const currency = str(v.para_birimi) ?? "TRY";
+  const openingBalance = num(v.acilis_bakiyesi);
+  const isActive = v.aktif === null || v.aktif === undefined ? true : Boolean(v.aktif);
+  const notes = str(v.notlar);
 
-  const parent = await ctx.client.query<{ id: string }>(
-    `insert into public.cash_accounts (name, provider_party_id, account_type, currency, opening_balance, is_active, notes)
-     values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (name) do update set
-       provider_party_id = excluded.provider_party_id,
-       account_type      = excluded.account_type,
-       currency          = excluded.currency,
-       opening_balance   = excluded.opening_balance,
-       is_active         = excluded.is_active
-     returning id`,
-    [name,
-      await resolveParty(ctx.client, v.banka, "bank"),
-      str(v.hesap_tipi) ?? "bank_account",
-      str(v.para_birimi) ?? "TRY",
-      num(v.acilis_bakiyesi),
-      v.aktif === null || v.aktif === undefined ? true : Boolean(v.aktif),
-      str(v.notlar)],
-  );
-  const cashAccountId = entityId ?? parent.rows[0].id;
+  const existingCashAccountId =
+    entityId ?? (await findExistingBankAccountId(ctx.client, v, ctx.legalEntityId ?? null));
+
+  let cashAccountId: string;
+  if (existingCashAccountId) {
+    const upd = await ctx.client.query(
+      `update public.cash_accounts
+          set name = case
+                when not exists (select 1 from public.cash_accounts c2 where c2.name = $2 and c2.id <> $1)
+                then $2
+                else name
+              end,
+              provider_party_id = $3,
+              account_type      = $4,
+              currency          = $5,
+              opening_balance   = $6,
+              is_active         = $7,
+              notes             = $8,
+              legal_entity_id   = coalesce(legal_entity_id, $9)
+        where id = $1`,
+      [
+        existingCashAccountId,
+        name,
+        providerPartyId,
+        accountType,
+        currency,
+        openingBalance,
+        isActive,
+        notes,
+        ctx.legalEntityId ?? null,
+      ],
+    );
+    if (upd.rowCount !== 1) {
+      throw new Error(
+        `UPDATE public.cash_accounts id=${existingCashAccountId} → ${upd.rowCount} satır etkiledi (1 bekleniyordu).`,
+      );
+    }
+    cashAccountId = existingCashAccountId;
+  } else if (ctx.legalEntityId) {
+    const parent = await ctx.client.query<{ id: string }>(
+      `insert into public.cash_accounts (name, provider_party_id, account_type, currency, opening_balance, is_active, notes, legal_entity_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)
+       on conflict (name) do update set
+         provider_party_id = excluded.provider_party_id,
+         account_type      = excluded.account_type,
+         currency          = excluded.currency,
+         opening_balance   = excluded.opening_balance,
+         is_active         = excluded.is_active,
+         notes             = excluded.notes
+       returning id`,
+      [name, providerPartyId, accountType, currency, openingBalance, isActive, notes, ctx.legalEntityId],
+    );
+    cashAccountId = parent.rows[0].id;
+  } else {
+    const parent = await ctx.client.query<{ id: string }>(
+      `insert into public.cash_accounts (name, provider_party_id, account_type, currency, opening_balance, is_active, notes)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (name) do update set
+         provider_party_id = excluded.provider_party_id,
+         account_type      = excluded.account_type,
+         currency          = excluded.currency,
+         opening_balance   = excluded.opening_balance,
+         is_active         = excluded.is_active,
+         notes             = excluded.notes
+       returning id`,
+      [name, providerPartyId, accountType, currency, openingBalance, isActive, notes],
+    );
+    cashAccountId = parent.rows[0].id;
+  }
+
   // Üst kayıt ada göre upsert edildiği için "yeni mi" sorusunun cevabı uzantı satırındadır.
   const before = await ctx.client.query(
     "select 1 from public.bank_accounts where cash_account_id = $1", [cashAccountId]);
@@ -763,6 +919,86 @@ export function transactionFingerprint(v: Record<string, unknown>, externalId: s
     .join("|") + (occurrenceOrdinal > 1 ? `|ord:${occurrenceOrdinal}` : "");
 }
 
+interface BankCrossChannelInfo {
+  signedAmount: number;
+  currency: string;
+  txnDate: string;
+  normRef: string;
+  crossHash: string;
+}
+
+function buildBankCrossChannelInfo(
+  bankAccountId: string,
+  v: Record<string, unknown>,
+): BankCrossChannelInfo | null {
+  const amount = num(v.tutar);
+  const txnDate = str(v.islem_tarihi);
+  if (amount === null || !txnDate) return null;
+  const signedAmount = str(v.yon) === "outflow" ? -Math.abs(amount) : Math.abs(amount);
+  const currency = str(v.para_birimi) ?? "TRY";
+  const reference = str(v.referans_no);
+  return {
+    signedAmount,
+    currency,
+    txnDate,
+    normRef: normalizeRefToken(reference),
+    crossHash: computeCrossChannelDedupeHash({
+      bankAccountId,
+      txnDate,
+      amount: signedAmount,
+      currency,
+      reference,
+    }),
+  };
+}
+
+/**
+ * CSG-02: Aynı banka hesabında MT940 / camt.053 / Paraşüt API / standart banka ekstresinden
+ * daha önce gelmiş olan aynı hareketi `cross_channel_dedupe_hash` (`xch:...`) üzerinden bulur.
+ * `coalesce(channel, '') <> 'import_v2'` koşulu sayesinde aynı V2 sayfasındaki birden fazla
+ * meşru aynı-gün hareketi (`|ord:2`) birbiriyle çarpışmaz; `consumedIds` ise dış ekstreden
+ * gelen tek bir satırın en fazla bir V2 satırıyla eşleşmesini garanti eder.
+ */
+async function findCrossChannelBankTransaction(
+  client: PoolClient,
+  bankAccountId: string,
+  crossInfo: BankCrossChannelInfo,
+  consumedIds: ReadonlySet<string>,
+): Promise<{ id: string; channel: string | null; status: string } | null> {
+  const r = await client.query<{ id: string; channel: string | null; status: string }>(
+    `select id::text as id, channel, status
+       from public.bank_transactions
+      where bank_account_id = $1
+        and not (id = any($3::uuid[]))
+        and coalesce(channel, '') <> 'import_v2'
+        and (
+          cross_channel_dedupe_hash = $2
+          or (
+            cross_channel_dedupe_hash is null
+            and txn_date = $4::date
+            and amount = $5::numeric
+            and currency = $6
+            and (
+              ($7::text <> '' and regexp_replace(upper(coalesce(reference_no, '')), '[^A-Z0-9]', '', 'g') = $7::text)
+              or ($7::text = '' and coalesce(reference_no, '') = '')
+            )
+          )
+        )
+      order by (cross_channel_dedupe_hash = $2) desc, created_at asc
+      limit 1`,
+    [
+      bankAccountId,
+      crossInfo.crossHash,
+      [...consumedIds],
+      crossInfo.txnDate,
+      crossInfo.signedAmount,
+      crossInfo.currency,
+      crossInfo.normRef,
+    ],
+  );
+  return r.rows[0] ?? null;
+}
+
 const writeBankTransaction: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
   const accountCode = str(v.account_external_id);
@@ -788,14 +1024,18 @@ const writeBankTransaction: FamilyWriter = async (ctx, row, entityId) => {
   // `bank_transactions.direction` ÜRETİLMİŞ bir kolon: değerini `amount`'un işaretinden
   // alıyor (amount < 0 → outflow, değilse inflow). Şablon ise işaretsiz tutar + ayrı yön
   // kolonu kullanıyor.
-  //
-  // Bu ikisi uzlaştırılmazsa hata SESSİZ ve AĞIR olurdu: 5.000 TL'lik bir ÖDEME artı
-  // yazıldığı için veritabanınca TAHSİLAT sayılırdı. Nakit akışı, banka mutabakatı ve açık
-  // hesaplaması o hareketi ters yönde toplardı; kullanıcı dosyasına doğru yönü yazmış olurdu.
-  //
-  // Bu yüzden yön burada işarete çevrilir ve `direction` HİÇ yazılmaz — üretilmiş bir kolona
-  // değer göndermek Postgres tarafından zaten reddediliyor.
   const signedAmount = str(v.yon) === "outflow" ? -Math.abs(amount) : Math.abs(amount);
+  const currency = str(v.para_birimi) ?? "TRY";
+  const crossInfo = buildBankCrossChannelInfo(accountId, v);
+  const crossHash =
+    crossInfo?.crossHash ??
+    computeCrossChannelDedupeHash({
+      bankAccountId: accountId,
+      txnDate: String(v.islem_tarihi ?? ""),
+      amount: signedAmount,
+      currency,
+      reference: str(v.referans_no),
+    });
 
   const baseFingerprint = transactionFingerprint(v, row.externalId, 1);
   let ordinal = 1;
@@ -805,20 +1045,77 @@ const writeBankTransaction: FamilyWriter = async (ctx, row, entityId) => {
     ctx.seenBankFingerprints.set(slotKey, ordinal);
   }
   const fingerprint = transactionFingerprint(v, row.externalId, ordinal);
-  // Parmak izi tam da bunun için var: aynı hesapta aynı hareket iki kez yazılmaz.
-  const existingTxn = entityId
-    ?? await findByNaturalKey(ctx.client, "bank_transactions", { bank_account_id: accountId, dedupe_hash: fingerprint });
 
-  let preservedBankStatus = "unmatched";
+  // Parmak izi ve çapraz-kanal tekilleştirme (CSG-02): önce V2 defteri ve V2 doğal parmak izi,
+  // bulunamazsa resmi ekstre / Paraşüt API `cross_channel_dedupe_hash` kontrol edilir.
+  let existingTxn =
+    entityId ??
+    (await findByNaturalKey(ctx.client, "bank_transactions", {
+      bank_account_id: accountId,
+      dedupe_hash: fingerprint,
+    }));
+  let existingChannel: string | null = null;
+  let prevStatus: string | undefined;
+
   if (existingTxn) {
-    const prevTxn = await ctx.client.query<{ status: string }>(
-      "select status from public.bank_transactions where id = $1",
+    const prevTxn = await ctx.client.query<{ status: string; channel: string | null }>(
+      "select status, channel from public.bank_transactions where id = $1",
       [existingTxn],
     );
-    const prevStatus = prevTxn.rows[0]?.status;
-    if (prevStatus && ["matched", "reconciled", "ignored"].includes(prevStatus)) {
-      preservedBankStatus = prevStatus;
+    prevStatus = prevTxn.rows[0]?.status;
+    existingChannel = prevTxn.rows[0]?.channel ?? null;
+  } else if (crossInfo) {
+    const crossMatch = await findCrossChannelBankTransaction(
+      ctx.client,
+      accountId,
+      crossInfo,
+      ctx.seenCrossChannelBankIds ?? new Set<string>(),
+    );
+    if (crossMatch) {
+      existingTxn = crossMatch.id;
+      existingChannel = crossMatch.channel ?? "external_statement";
+      prevStatus = crossMatch.status;
     }
+  }
+
+  // Resmi banka ekstresi / entegrasyon kanalı birincil otoritedir (F1.3): mevcut satır başka
+  // bir kanaldan geldiyse ikinci kopya yaratılmaz ve ekstre alanları ezilmez; yalnız eksik
+  // çapraz-kanal karması ve V2 kaynak izi güvenli biçimde zenginleştirilir.
+  if (existingTxn && existingChannel !== null && existingChannel !== "import_v2") {
+    ctx.seenCrossChannelBankIds?.add(existingTxn);
+    const upd = await ctx.client.query(
+      `update public.bank_transactions
+          set cross_channel_dedupe_hash = coalesce(cross_channel_dedupe_hash, $2),
+              value_date                = coalesce(value_date, $3::date),
+              notes                     = coalesce(notes, $4),
+              source_workbook_id        = coalesce(source_workbook_id, $5),
+              source_sheet_id           = coalesce(source_sheet_id, $6),
+              source_row_id             = coalesce(source_row_id, $7),
+              legal_entity_id           = coalesce(legal_entity_id, $8),
+              updated_at                = now()
+        where id = $1`,
+      [
+        existingTxn,
+        crossHash,
+        v.valor_tarihi ?? null,
+        str(v.notlar),
+        ctx.workbookId,
+        ctx.sheetId,
+        ctx.importRowId,
+        ctx.legalEntityId ?? null,
+      ],
+    );
+    if (upd.rowCount !== 1) {
+      throw new Error(
+        `UPDATE public.bank_transactions id=${existingTxn} → ${upd.rowCount} satır etkiledi (1 bekleniyordu).`,
+      );
+    }
+    return { id: existingTxn, created: false };
+  }
+
+  let preservedBankStatus = "unmatched";
+  if (prevStatus && ["matched", "reconciled", "ignored"].includes(prevStatus)) {
+    preservedBankStatus = prevStatus;
   }
 
   return upsertRow(ctx.client, "bank_transactions", existingTxn, {
@@ -830,91 +1127,377 @@ const writeBankTransaction: FamilyWriter = async (ctx, row, entityId) => {
     // kısaltılmış ve tutarsızdır; ondan taraf üretmek yanlış eşleşme riskidir.
     counterparty_name_raw: str(v.karsi_taraf),
     amount: signedAmount,
-    currency: str(v.para_birimi) ?? "TRY",
+    currency,
     // Kategori boşsa 'unknown'. Tahmin edilmez: açıklamadan kategori çıkarmak, kullanıcının
     // görmediği bir sınıflandırmayı finansal rapora sokmak olurdu.
     category: str(v.kategori) ?? "unknown",
     reference_no: str(v.referans_no),
+    channel: "import_v2",
     // Eşleştirme bu katmanın işi değil; her hareket eşleşmemiş başlar.
     status: preservedBankStatus,
     dedupe_hash: fingerprint,
+    cross_channel_dedupe_hash: crossHash,
     notes: str(v.notlar),
+    ...(existingTxn === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
     ...lineage(ctx),
   }, true);
 };
 
 /* ── 08 · Faturalar ──────────────────────────────────────────────────────────────────── */
 
-const writeInvoice: FamilyWriter = async (ctx, row, entityId) => {
-  const v = row.values;
+interface ExtractedV2InvoiceValues {
+  direction: string;
+  explicitInvoiceNo: string | null;
+  invoiceNo: string;
+  lookupInvoiceNo: string | null;
+  normalizedPartyName: string | null;
+  issueDate: string | null;
+  dueDate: string | null;
+  currency: string;
+  net: number;
+  tax: number;
+  gross: number;
+  netDec: ReturnType<typeof toDecimal>;
+  taxDec: ReturnType<typeof toDecimal>;
+  grossDec: ReturnType<typeof toDecimal>;
+}
 
-  // Üçlü tutar. Parser eksik olanın diğer ikisinden çıkarılabildiğini garanti ediyor
-  // (en az ikisi dolu, dolu olanlar tutarlı); burada o aritmetik uygulanır.
-  const n = num(v.net_tutar), t = num(v.vergi_tutari), g = num(v.toplam_tutar);
+interface ExistingInvoiceSnapshot {
+  id: string;
+  party_id: string;
+  direction: string;
+  invoice_no: string;
+  issue_date: string | null;
+  due_date: string | null;
+  currency: string;
+  net_amount: string | null;
+  tax_amount: string | null;
+  gross_amount: string;
+  paid_amount: string;
+  status: string;
+  external_key: string | null;
+  ubl_uuid: string | null;
+  legal_entity_id: string | null;
+}
+
+function extractV2InvoiceValues(row: ParsedRow): ExtractedV2InvoiceValues | null {
+  const v = row.values;
+  const n = num(v.net_tutar);
+  const t = num(v.vergi_tutari);
+  const g = num(v.toplam_tutar);
   const nDec = n !== null ? toDecimal(n).round(2) : null;
   const tDec = t !== null ? toDecimal(t).round(2) : null;
   const gDec = g !== null ? toDecimal(g).round(2) : null;
   const netDec = nDec ?? (gDec !== null && tDec !== null ? gDec.minus(tDec).round(2) : null);
   const taxDec = tDec ?? (gDec !== null && nDec !== null ? gDec.minus(nDec).round(2) : null);
   const grossDec = gDec ?? (netDec !== null && taxDec !== null ? netDec.plus(taxDec).round(2) : null);
-  const net = netDec ? Number(netDec.toFixed(2)) : null;
-  const tax = taxDec ? Number(taxDec.toFixed(2)) : null;
-  const gross = grossDec ? Number(grossDec.toFixed(2)) : null;
-  if (net === null || tax === null || gross === null) {
+  if (!netDec || !taxDec || !grossDec) return null;
+
+  const explicitInvoiceNo = str(v.fatura_no);
+  const partyRaw = str(v.karsi_taraf);
+  const normalizedPartyName = partyRaw
+    ? partyRaw.trim().toLocaleLowerCase("tr-TR").replace(/\s+/g, " ")
+    : null;
+
+  return {
+    direction: str(v.fatura_tipi) ?? "sales",
+    explicitInvoiceNo,
+    invoiceNo: explicitInvoiceNo ?? row.externalId ?? `(numarasız-satır-${row.rowIndex})`,
+    lookupInvoiceNo: explicitInvoiceNo ?? row.externalId,
+    normalizedPartyName,
+    issueDate: str(v.duzenleme_tarihi),
+    dueDate: str(v.vade_tarihi),
+    currency: str(v.para_birimi) ?? "TRY",
+    net: Number(netDec.toFixed(2)),
+    tax: Number(taxDec.toFixed(2)),
+    gross: Number(grossDec.toFixed(2)),
+    netDec,
+    taxDec,
+    grossDec,
+  };
+}
+
+function computeInvoiceCommercialDiffs(
+  invVals: ExtractedV2InvoiceValues,
+  existing: ExistingInvoiceSnapshot,
+): string[] {
+  const diffs: string[] = [];
+  if (invVals.currency !== existing.currency) {
+    diffs.push(`para birimi (mevcut: ${existing.currency}, V2: ${invVals.currency})`);
+  }
+  if (!invVals.grossDec.eq(toDecimal(existing.gross_amount).round(2))) {
+    diffs.push(
+      `toplam tutar (mevcut: ${toDecimal(existing.gross_amount).toFixed(2)}, V2: ${invVals.grossDec.toFixed(2)})`,
+    );
+  }
+  if (existing.net_amount !== null && !invVals.netDec.eq(toDecimal(existing.net_amount).round(2))) {
+    diffs.push(
+      `net tutar (mevcut: ${toDecimal(existing.net_amount).toFixed(2)}, V2: ${invVals.netDec.toFixed(2)})`,
+    );
+  }
+  if (existing.tax_amount !== null && !invVals.taxDec.eq(toDecimal(existing.tax_amount).round(2))) {
+    diffs.push(
+      `vergi tutarı (mevcut: ${toDecimal(existing.tax_amount).toFixed(2)}, V2: ${invVals.taxDec.toFixed(2)})`,
+    );
+  }
+  if (invVals.issueDate !== null && existing.issue_date !== null && invVals.issueDate !== existing.issue_date) {
+    diffs.push(`düzenleme tarihi (mevcut: ${existing.issue_date}, V2: ${invVals.issueDate})`);
+  }
+  if (invVals.dueDate !== null && existing.due_date !== null && invVals.dueDate !== existing.due_date) {
+    diffs.push(`vade tarihi (mevcut: ${existing.due_date}, V2: ${invVals.dueDate})`);
+  }
+  return diffs;
+}
+
+/**
+ * CSG-01: Hem `dryRun` hem gerçek yazma sırasında salt-okunur olarak mevcut faturayı
+ * (`import_external_keys` üzerinden veya `(legal_entity_id, party_id/normalized_name, direction, invoice_no)`
+ * doğal anahtarıyla) bulur ve kesinleşmiş (`status <> 'draft'`) çapraz-kaynak faturalarda
+ * tutar/para birimi/tarih çelişkisini `cross_source_invoice_conflict` (`severity = 'high'`) olarak yakalar.
+ */
+async function inspectInvoiceMatchAndConflict(
+  client: PoolClient,
+  sheetName: string,
+  row: ParsedRow,
+  existingEntityId: string | null,
+  legalEntityId: string | null,
+): Promise<{
+  matched: ExistingInvoiceSnapshot | null;
+  matchedViaNaturalKey: boolean;
+  diffs: string[];
+  conflictIssue: MapperIssue | null;
+}> {
+  const invVals = extractV2InvoiceValues(row);
+  if (!invVals) {
+    return { matched: null, matchedViaNaturalKey: false, diffs: [], conflictIssue: null };
+  }
+
+  let matched: ExistingInvoiceSnapshot | null = null;
+  let matchedViaNaturalKey = false;
+
+  if (existingEntityId) {
+    const byId = await client.query<ExistingInvoiceSnapshot>(
+      `select i.id::text as id,
+              i.party_id::text as party_id,
+              i.direction,
+              i.invoice_no,
+              to_char(i.issue_date, 'YYYY-MM-DD') as issue_date,
+              to_char(i.due_date, 'YYYY-MM-DD') as due_date,
+              i.currency,
+              i.net_amount::text as net_amount,
+              i.tax_amount::text as tax_amount,
+              i.gross_amount::text as gross_amount,
+              coalesce(i.paid_amount, 0)::text as paid_amount,
+              i.status,
+              i.external_key,
+              i.ubl_uuid,
+              i.legal_entity_id::text as legal_entity_id
+         from public.invoices i
+        where i.id = $1`,
+      [existingEntityId],
+    );
+    matched = byId.rows[0] ?? null;
+  } else if (invVals.lookupInvoiceNo && invVals.normalizedPartyName) {
+    const byNatural = await client.query<ExistingInvoiceSnapshot>(
+      `select i.id::text as id,
+              i.party_id::text as party_id,
+              i.direction,
+              i.invoice_no,
+              to_char(i.issue_date, 'YYYY-MM-DD') as issue_date,
+              to_char(i.due_date, 'YYYY-MM-DD') as due_date,
+              i.currency,
+              i.net_amount::text as net_amount,
+              i.tax_amount::text as tax_amount,
+              i.gross_amount::text as gross_amount,
+              coalesce(i.paid_amount, 0)::text as paid_amount,
+              i.status,
+              i.external_key,
+              i.ubl_uuid,
+              i.legal_entity_id::text as legal_entity_id
+         from public.invoices i
+         join public.parties p on p.id = i.party_id
+        where i.direction = $1
+          and upper(btrim(i.invoice_no)) = upper(btrim($2))
+          and i.status <> 'cancelled'
+          and i.archived_at is null
+          and p.normalized_name = $3
+          and (
+            $4::uuid is null
+            or i.legal_entity_id = $4::uuid
+            or (
+              i.legal_entity_id is null
+              and exists (
+                select 1 from public.legal_entities le
+                 where le.id = $4::uuid and le.is_default = true
+              )
+            )
+          )
+        order by (i.legal_entity_id = $4::uuid) desc nulls last,
+                 (i.external_key is not null or i.ubl_uuid is not null) desc,
+                 i.created_at asc
+        limit 1`,
+      [invVals.direction, invVals.lookupInvoiceNo, invVals.normalizedPartyName, legalEntityId],
+    );
+    matched = byNatural.rows[0] ?? null;
+    matchedViaNaturalKey = matched !== null;
+  }
+
+  if (!matched || matched.status === "draft") {
+    return { matched, matchedViaNaturalKey, diffs: [], conflictIssue: null };
+  }
+
+  const diffs = computeInvoiceCommercialDiffs(invVals, matched);
+  const isCrossSourceOrNaturalMatch =
+    matchedViaNaturalKey || matched.external_key !== null || matched.ubl_uuid !== null;
+
+  if (diffs.length > 0 && isCrossSourceOrNaturalMatch) {
+    const sourceLabel =
+      matched.external_key ?? (matched.ubl_uuid ? `ubl:${matched.ubl_uuid}` : "mevcut kayıt");
+    return {
+      matched,
+      matchedViaNaturalKey,
+      diffs,
+      conflictIssue: {
+        type: "cross_source_invoice_conflict",
+        severity: "high",
+        sheet: sheetName,
+        row: row.rowIndex,
+        column: "Toplam Tutar",
+        message:
+          `'${matched.invoice_no}' numaralı kesinleşmiş fatura (durum: ${matched.status}, kaynak: ${sourceLabel}) ` +
+          `ile V2 satırı çelişiyor: ${diffs.join("; ")}. Mevcut kesinleşmiş fatura değiştirilmedi (Flag, Never Mutate); ` +
+          "mutabakat için inceleyin.",
+      },
+    };
+  }
+
+  return { matched, matchedViaNaturalKey, diffs, conflictIssue: null };
+}
+
+const writeInvoice: FamilyWriter = async (ctx, row, entityId) => {
+  const v = row.values;
+  const invVals = extractV2InvoiceValues(row);
+  if (!invVals) {
     throw new Error(
       `08_FATURALAR satır ${row.rowIndex}: net/vergi/toplam üçlüsü tamamlanamadı. ` +
       "invoices üçünü de NOT NULL istiyor.",
     );
   }
 
-  const partyId = await resolveParty(ctx.client, v.karsi_taraf, "company");
+  const projectCode = str(v.project_external_id);
+  const projectId = projectCode ? await lookupExternalKey(ctx.client, "projects", projectCode) : null;
+
+  const inspected = await inspectInvoiceMatchAndConflict(
+    ctx.client,
+    "08_FATURALAR",
+    row,
+    entityId,
+    ctx.legalEntityId ?? null,
+  );
+  const matched = inspected.matched;
+
+  // Eşleşen kesinleşmiş faturada (`status <> 'draft'`) ticari tutarlar/tarihler/döviz birebir aynıysa
+  // ikinci kopya yaratılmaz ve `0044` `invoices_content_immutability_guard` tetiklenmeden yalnız
+  // dondurulmamış iz/proje/not alanları idempotent güncellenir.
+  if (matched && matched.status !== "draft" && inspected.diffs.length === 0) {
+    const upd = await ctx.client.query(
+      `update public.invoices
+          set project_id         = coalesce($2, project_id),
+              notes              = coalesce($3, notes),
+              legal_entity_id    = coalesce(legal_entity_id, $4),
+              source_workbook_id = $5,
+              source_sheet_id    = $6,
+              source_row_id      = $7,
+              updated_at         = now()
+        where id = $1`,
+      [
+        matched.id,
+        projectId,
+        str(v.notlar),
+        ctx.legalEntityId ?? null,
+        ctx.workbookId,
+        ctx.sheetId,
+        ctx.importRowId,
+      ],
+    );
+    if (upd.rowCount !== 1) {
+      throw new Error(
+        `UPDATE public.invoices id=${matched.id} → ${upd.rowCount} satır etkiledi (1 bekleniyordu).`,
+      );
+    }
+    return { id: matched.id, created: false };
+  }
+
+  const partyId =
+    matched?.status === "draft"
+      ? matched.party_id
+      : await resolveParty(ctx.client, v.karsi_taraf, "company");
   if (!partyId) {
     throw new Error(`08_FATURALAR satır ${row.rowIndex}: karşı taraf boş, ama invoices.party_id NOT NULL.`);
   }
 
-  const projectCode = str(v.project_external_id);
+  const targetEntityId = entityId ?? matched?.id ?? null;
   let preservedPaidAmount = 0;
   let preservedInvoiceStatus = str(v.durum) ?? "draft";
-  if (entityId && grossDec) {
+  if (matched) {
+    const prevPaid = toDecimal(matched.paid_amount).round(2);
+    if (prevPaid.gt(0) || matched.status === "paid" || matched.status === "partial") {
+      const cappedPaid = prevPaid.gt(invVals.grossDec) ? invVals.grossDec : prevPaid;
+      preservedPaidAmount = Number(cappedPaid.toFixed(2));
+      if (cappedPaid.gte(invVals.grossDec)) {
+        preservedInvoiceStatus = "paid";
+      } else if (cappedPaid.gt(0)) {
+        preservedInvoiceStatus = "partial";
+      } else {
+        preservedInvoiceStatus = matched.status;
+      }
+    } else if (matched.status !== "draft" && (!str(v.durum) || str(v.durum) === "draft")) {
+      preservedInvoiceStatus = matched.status;
+    }
+  } else if (entityId) {
     const prevInv = await ctx.client.query<{ paid_amount: string | number; status: string }>(
       "select paid_amount, status from public.invoices where id = $1",
       [entityId],
     );
-    const prev = prevInv.rows[0];
-    if (prev) {
-      const prevPaid = toDecimal(prev.paid_amount).round(2);
-      if (prevPaid.gt(0) || prev.status === "paid" || prev.status === "partial") {
-        const cappedPaid = prevPaid.gt(grossDec) ? grossDec : prevPaid;
+    const prevRow = prevInv.rows[0];
+    if (prevRow) {
+      const prevPaid = toDecimal(prevRow.paid_amount ?? 0).round(2);
+      if (prevPaid.gt(0) || prevRow.status === "paid" || prevRow.status === "partial") {
+        const cappedPaid = prevPaid.gt(invVals.grossDec) ? invVals.grossDec : prevPaid;
         preservedPaidAmount = Number(cappedPaid.toFixed(2));
-        if (cappedPaid.gte(grossDec)) {
+        if (cappedPaid.gte(invVals.grossDec)) {
           preservedInvoiceStatus = "paid";
         } else if (cappedPaid.gt(0)) {
           preservedInvoiceStatus = "partial";
         } else {
-          preservedInvoiceStatus = prev.status;
+          preservedInvoiceStatus = prevRow.status;
         }
+      } else if (prevRow.status !== "draft" && (!str(v.durum) || str(v.durum) === "draft")) {
+        preservedInvoiceStatus = prevRow.status;
       }
     }
   }
-  return upsertRow(ctx.client, "invoices", entityId, {
-    direction: str(v.fatura_tipi) ?? "sales",
+
+  return upsertRow(ctx.client, "invoices", targetEntityId, {
+    direction: invVals.direction,
     // Fatura numarası boş olamaz (btrim(invoice_no) <> ''). Kullanıcı kodu varsa o, yoksa
     // satırın kaynağından türetilmiş bir yer tutucu — uydurma bir numara değil, "bu satır
     // numarasız geldi" diyen okunabilir bir işaret.
-    invoice_no: str(v.fatura_no) ?? row.externalId ?? `(numarasız-satır-${row.rowIndex})`,
+    invoice_no: invVals.invoiceNo,
     party_id: partyId,
-    project_id: projectCode ? await lookupExternalKey(ctx.client, "projects", projectCode) : null,
+    project_id: projectId,
     issue_date: v.duzenleme_tarihi ?? null,
     due_date: v.vade_tarihi ?? null,
-    currency: str(v.para_birimi) ?? "TRY",
-    net_amount: net,
-    tax_amount: tax,
-    gross_amount: gross,
+    currency: invVals.currency,
+    net_amount: invVals.net,
+    tax_amount: invVals.tax,
+    gross_amount: invVals.gross,
     // Tahsilat bu import'un konusu değil. 0 yazmak "hiç ödenmedi" demek ve şu an doğru olan
     // tek şey bu: fatura yeni kaydediliyor, tahsilat kaydı ayrı bir olay.
     paid_amount: preservedPaidAmount,
     status: preservedInvoiceStatus,
     notes: str(v.notlar),
+    ...(targetEntityId === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
     ...lineage(ctx),
   }, true);
 };
@@ -980,8 +1563,8 @@ const writeProduct: FamilyWriter = async (ctx, row, entityId) => {
 const writeProject: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
   const code = deriveCode(null, row.externalId, v.proje_adi, row.rowIndex);
-  return upsertRow(ctx.client, "projects",
-    entityId ?? await findByNaturalKey(ctx.client, "projects", { code }), {
+  const existingProject = entityId ?? await findByNaturalKey(ctx.client, "projects", { code });
+  return upsertRow(ctx.client, "projects", existingProject, {
     code,
     name: str(v.proje_adi) ?? "(adsız proje)",
     party_id: await resolveParty(ctx.client, v.musteri, "customer"),
@@ -991,6 +1574,7 @@ const writeProject: FamilyWriter = async (ctx, row, entityId) => {
     start_date: v.baslangic_tarihi ?? null,
     end_date: v.bitis_tarihi ?? null,
     notes: str(v.notlar),
+    ...(existingProject === null && ctx.legalEntityId ? { legal_entity_id: ctx.legalEntityId } : {}),
   }, true);
 };
 
@@ -1011,12 +1595,44 @@ async function resolveBudget(
     ? Number(period.slice(0, 4))
     : new Date().getUTCFullYear();
 
+  const found = await ctx.client.query<{ id: string }>(
+    `select id::text as id
+       from public.budgets
+      where name = $1
+        and fiscal_year = $2
+        and (
+          $3::uuid is null
+          or legal_entity_id = $3::uuid
+          or (
+            legal_entity_id is null
+            and exists (
+              select 1 from public.legal_entities le
+               where le.id = $3::uuid and le.is_default = true
+            )
+          )
+        )
+      limit 1`,
+    [name, year, ctx.legalEntityId ?? null],
+  );
+  if (found.rows[0]?.id) return found.rows[0].id;
+
+  if (ctx.legalEntityId) {
+    const r = await ctx.client.query<{ id: string }>(
+      `insert into public.budgets (name, fiscal_year, period_kind, currency, legal_entity_id)
+       values ($1, $2, $3, $4, $5)
+       on conflict (name, fiscal_year) do update set period_kind = public.budgets.period_kind
+       returning id`,
+      [name, year, "monthly", str(currency) ?? "TRY", ctx.legalEntityId],
+    );
+    return r.rows[0].id;
+  }
+
   const r = await ctx.client.query<{ id: string }>(
     `insert into public.budgets (name, fiscal_year, period_kind, currency)
-     values ($1, $2, 'monthly', $3)
+     values ($1, $2, $3, $4)
      on conflict (name, fiscal_year) do update set period_kind = public.budgets.period_kind
      returning id`,
-    [name, year, str(currency) ?? "TRY"],
+    [name, year, "monthly", str(currency) ?? "TRY"],
   );
   return r.rows[0].id;
 }
@@ -1051,10 +1667,18 @@ const writeFxPosition: FamilyWriter = async (ctx, row, entityId) => {
   if (amount === null) {
     throw new Error(`13_FX_POZISYONU satır ${row.rowIndex}: döviz tutarı boş, ama fx_positions.amount NOT NULL.`);
   }
+  const positionKind = str(v.pozisyon_tipi) ?? "other";
+  // `fx_positions.amount` işaretli döviz maruziyetidir (0066: pozitif = varlık/alacak,
+  // negatif = borç/kredi yükümlülüğü); şablonda `payable` ve `loan` satırları işaretsiz
+  // girildiğinde borç yönü işarete taşınır, `try_karsiligi` ise saklanmayıp kurla hesaplanır (G06).
+  const signedAmount =
+    (positionKind === "payable" || positionKind === "loan") && amount > 0
+      ? -Math.abs(amount)
+      : amount;
   return upsertRow(ctx.client, "fx_positions", entityId, {
     currency: str(v.para_birimi) ?? "USD",
-    amount,
-    position_kind: str(v.pozisyon_tipi) ?? "other",
+    amount: signedAmount,
+    position_kind: positionKind,
     as_of_date: v.tarih ?? null,
     entry_rate: num(v.try_kuru),
     counterparty_party_id: await resolveParty(ctx.client, v.karsi_taraf, "company"),
@@ -1368,7 +1992,7 @@ async function stageRow(
 
 async function openReview(
   client: PoolClient, workbookId: string, sheetId: string | null,
-  importRowId: string | null, issue: Issue,
+  importRowId: string | null, issue: MapperIssue,
 ): Promise<void> {
   await client.query(
     `insert into public.mapping_reviews
@@ -1444,6 +2068,16 @@ async function lookupExternalKey(
     [entityTable, externalId],
   );
   return r.rowCount && r.rows[0] ? r.rows[0].entity_id : null;
+}
+
+async function lookupExternalKeyByEntity(
+  client: PoolClient, entityTable: string, entityId: string,
+): Promise<string | null> {
+  const r = await client.query<{ external_id: string }>(
+    "select external_id from public.import_external_keys where entity_table = $1 and entity_id = $2 limit 1",
+    [entityTable, entityId],
+  );
+  return r.rowCount && r.rows[0] ? r.rows[0].external_id : null;
 }
 
 /**
@@ -1545,7 +2179,11 @@ export async function mapWorkbook(
 
   if (dryRun) {
     // Yazmadan sayım. Yazıcısı olan ailelerde "kaç kayıt yaratılır/güncellenir" sorusunun
-    // cevabı defterin mevcut hâline bağlı olduğu için burada YALNIZ okuma yapılır.
+    // cevabı defterin ve çapraz-kaynak tablolarının mevcut hâline bağlı olduğu için burada
+    // YALNIZ okuma yapılır (`CSG-01` ve `CSG-02` dahil tam önizleme = yazma paritesi).
+    const dryLegalEntityId = await resolveActiveLegalEntityId(client);
+    const dryBankAccountIds = new Map<string, string>();
+
     for (const sheet of ordered) {
       if (!sheet.present) continue;
       result.sheetsStaged++;
@@ -1553,6 +2191,8 @@ export async function mapWorkbook(
       const table = spec?.domainTable ?? null;
       const writer = FAMILY_WRITERS[sheet.family];
       if (table && !writer) stagedOnly.add(sheet.family);
+      const seenDryBankFingerprints = new Map<string, number>();
+      const seenDryCrossChannelBankIds = new Set<string>();
 
       for (const row of sheet.rows) {
         result.rowsStaged++;
@@ -1561,18 +2201,102 @@ export async function mapWorkbook(
         if (row.status === "needs_review") { result.rowsNeedsReview++; continue; }
         if (!table || !writer) { result.rowsStagedOnly++; continue; }
 
-        // ÖNİZLEME NE BİLİR, NE BİLMEZ.
-        //
-        // Kullanıcı kodu olan satır için cevap kesin: defterde varsa güncellenir, yoksa
-        // yaratılır. Kodu OLMAYAN satır için kesin değil — yazıcı onu doğal anahtarından
-        // (ürün kodu, kredinin taksit numarası, hareketin parmak izi) bulabilir. Bunu
-        // önizlemede tekrarlamak, yazma mantığını ikinci kez ve ayrı yazmak olurdu; iki
-        // kopya zamanla ayrışır ve önizleme yalan söylemeye başlar.
-        //
-        // O yüzden burada TAHMİN EDİLMİYOR: kodsuz satırlar ayrı sayılıyor ve kullanıcıya
-        // "şu kadar satırın yeni mi güncelleme mi olduğu ancak yazarken belli olur" denebiliyor.
+        const existing = row.externalId ? await lookupExternalKey(client, table, row.externalId) : null;
+
+        if (sheet.family === "bank_accounts") {
+          const existingAcct =
+            existing ?? (await findExistingBankAccountId(client, row.values, dryLegalEntityId));
+          let hasBankExtension = Boolean(existing);
+          if (!hasBankExtension && existingAcct) {
+            const extCheck = await client.query(
+              "select 1 from public.bank_accounts where cash_account_id = $1",
+              [existingAcct],
+            );
+            hasBankExtension = (extCheck.rowCount ?? 0) > 0;
+          }
+          if (row.externalId && existingAcct) {
+            dryBankAccountIds.set(row.externalId, existingAcct);
+          }
+          if (row.externalId) {
+            bump(table, hasBankExtension ? "updated" : "inserted");
+          } else {
+            result.rowsUndetermined++;
+          }
+          result.rowsMapped++;
+          continue;
+        }
+
+        if (sheet.family === "bank_transactions") {
+          const baseFp = transactionFingerprint(row.values, row.externalId, 1);
+          let ord = 1;
+          const accountCode = str(row.values.account_external_id);
+          const accountId = accountCode
+            ? (await lookupExternalKey(client, "bank_accounts", accountCode)) ??
+              dryBankAccountIds.get(accountCode) ??
+              null
+            : null;
+          if (!row.externalId && accountId) {
+            const slotKey = `${accountId}|${baseFp}`;
+            ord = (seenDryBankFingerprints.get(slotKey) ?? 0) + 1;
+            seenDryBankFingerprints.set(slotKey, ord);
+          }
+          let matchedExisting = Boolean(existing);
+          if (!matchedExisting && accountId) {
+            const fp = transactionFingerprint(row.values, row.externalId, ord);
+            const byNat = await findByNaturalKey(client, "bank_transactions", {
+              bank_account_id: accountId,
+              dedupe_hash: fp,
+            });
+            if (byNat) {
+              matchedExisting = true;
+            } else {
+              const crossInfo = buildBankCrossChannelInfo(accountId, row.values);
+              if (crossInfo) {
+                const crossMatch = await findCrossChannelBankTransaction(
+                  client,
+                  accountId,
+                  crossInfo,
+                  seenDryCrossChannelBankIds,
+                );
+                if (crossMatch) {
+                  seenDryCrossChannelBankIds.add(crossMatch.id);
+                  matchedExisting = true;
+                }
+              }
+            }
+          }
+          if (row.externalId) {
+            bump(table, matchedExisting ? "updated" : "inserted");
+          } else {
+            result.rowsUndetermined++;
+          }
+          result.rowsMapped++;
+          continue;
+        }
+
+        if (sheet.family === "invoices") {
+          const invCheck = await inspectInvoiceMatchAndConflict(
+            client,
+            sheet.sheet,
+            row,
+            existing,
+            dryLegalEntityId,
+          );
+          if (invCheck.conflictIssue) {
+            result.rowsNeedsReview++;
+            result.reviewsOpened++;
+            continue;
+          }
+          if (row.externalId) {
+            bump(table, existing || invCheck.matched ? "updated" : "inserted");
+          } else {
+            result.rowsUndetermined++;
+          }
+          result.rowsMapped++;
+          continue;
+        }
+
         if (row.externalId) {
-          const existing = await lookupExternalKey(client, table, row.externalId);
           bump(table, existing ? "updated" : "inserted");
         } else {
           result.rowsUndetermined++;
@@ -1607,19 +2331,9 @@ export async function mapWorkbook(
     const writer = FAMILY_WRITERS[sheet.family];
     if (table && !writer) stagedOnly.add(sheet.family);
     const seenBankFingerprints = new Map<string, number>();
+    const seenCrossChannelBankIds = new Set<string>();
 
     // ── SAYFA DÜZEYİ SORUNLAR — SATIR SORUNLARI HARİÇ ────────────────────────────────
-    //
-    // `SheetResult.issues` hem sayfa düzeyi sorunları (bilinmeyen başlık, eksik kolon) HEM
-    // DE o sayfanın tüm satır sorunlarını biriktiriyor. Bir süre buradan hepsi yazılıyordu
-    // ve her satır sorunu inceleme kuyruğuna İKİ KEZ giriyordu: bir kez satırına bağlı,
-    // bir kez satırsız. İkinci kopya kuyruğu iki katına çıkarıp "hangi satır?" sorusunu
-    // cevapsız bırakıyordu — inceleme kuyruğunun tek işi o soruyu cevaplamak.
-    //
-    // Ayrım nesne kimliğiyle yapılır, alanlara bakarak değil: satır sorunları `row.issues`
-    // ile `sheet.issues` arasında AYNI nesnelerdir. Alan karşılaştırması (`row === undefined`
-    // gibi) yanlış olurdu — bilinmeyen başlık sayfa düzeyi bir sorun olduğu hâlde `row: 1`
-    // taşıyor.
     for (const issue of sheetLevelIssues(sheet)) {
       await openReview(client, workbookId, sheetId, null, issue);
       result.reviewsOpened++;
@@ -1640,31 +2354,14 @@ export async function mapWorkbook(
 
       let entityId: string | null = null;
       let wroteDomain = false;
+      let conflictedNeedsReview = false;
 
       if (row.status === "ready" && table && writer) {
-        // ═══ KANONİK SIRA — ARAMADAN ÖNCE KİLİT ═══
-        //
-        //   1. anahtarı kilitle (işlem kapsamlı)
-        //   2. defterde YENİDEN ara (kilit elde tutulurken)
-        //   3. bağlama varsa TAM O kaydı güncelle, yoksa yarat
-        //   4. bağlamayı yaz/doğrula
-        //
-        // Kilitten ÖNCE yapılan bir arama sonucu güvenilir değildir: iki import arasında
-        // pencere açık kalır ve ikisi de "yok" görüp ayrı kayıt yaratır. Bu yüzden arama
-        // kilit altında tekrarlanıyor — kilidin tek işi o aramayı anlamlı kılmak.
         let existing: string | null = null;
         if (row.externalId) {
           await lockExternalKey(client, table, row.externalId);
           existing = await lookupExternalKey(client, table, row.externalId);
 
-          // Defter bir kayda işaret ediyorsa O KAYIT GERÇEKTEN VAR MI? Bu soru yazmadan
-          // ÖNCE ve açıkça sorulur. `UPDATE`'in 0 satır etkilemesinden geriye doğru
-          // çıkarım yapmak da mümkündü, ama o zaman hata "0 satır güncellendi" gibi
-          // teşhis edilemez bir mesaj olurdu; burada hangi kod hangi kayda bağlıydı
-          // bilgisiyle birlikte söylenebiliyor.
-          //
-          // Tablo adı sözleşme sabitinden geliyor (spec.domainTable), kullanıcı verisinden
-          // değil; kimlik parametre olarak geçiyor.
           if (existing) {
             const alive = await client.query(
               `select 1 from public.${table} where ${identityColumn(table)} = $1`, [existing]);
@@ -1674,14 +2371,52 @@ export async function mapWorkbook(
           }
         }
 
-        const outcome = await writer({ client, workbookId, sheetId, importRowId, actorId: opts.actorId, legalEntityId, seenBankFingerprints }, row, existing);
-        entityId = outcome.id;
-        bump(table, outcome.created ? "inserted" : "updated");
-        wroteDomain = true;
-        result.rowsMapped++;
+        // CSG-01: Kesinleşmiş (`status <> 'draft'`) çapraz-kaynak fatura çelişkisinde
+        // mevcut kayda dokunulmaz (`Flag, Never Mutate`), `WRITE_FAILED` yerine inceleme açılır.
+        if (sheet.family === "invoices") {
+          const invCheck = await inspectInvoiceMatchAndConflict(
+            client,
+            sheet.sheet,
+            row,
+            existing,
+            legalEntityId,
+          );
+          if (invCheck.conflictIssue) {
+            await openReview(client, workbookId, sheetId, importRowId, invCheck.conflictIssue);
+            result.reviewsOpened++;
+            result.rowsNeedsReview++;
+            conflictedNeedsReview = true;
+          }
+        }
 
-        if (row.externalId) {
-          await recordExternalKey(client, table, row.externalId, entityId, workbookId);
+        if (!conflictedNeedsReview) {
+          const outcome = await writer(
+            {
+              client,
+              workbookId,
+              sheetId,
+              importRowId,
+              actorId: opts.actorId,
+              legalEntityId,
+              seenBankFingerprints,
+              seenCrossChannelBankIds,
+            },
+            row,
+            existing,
+          );
+          entityId = outcome.id;
+          bump(table, outcome.created ? "inserted" : "updated");
+          wroteDomain = true;
+          result.rowsMapped++;
+
+          if (row.externalId) {
+            const existingBoundKey = existing
+              ? row.externalId
+              : await lookupExternalKeyByEntity(client, table, entityId);
+            if (!existingBoundKey || existingBoundKey === row.externalId) {
+              await recordExternalKey(client, table, row.externalId, entityId, workbookId);
+            }
+          }
         }
       } else if (row.status === "ready") {
         // Hazır ama yazıcısı yok — hazırlık katmanında kalır ve raporda ADIYLA görünür.
@@ -1694,7 +2429,7 @@ export async function mapWorkbook(
       // gider), sebebi `row.issues` üzerinden inceleme kaydı olarak yukarıda açıldı.
       if (row.status === "blocked_by_parent") result.rowsBlockedByParent++;
 
-      const status = mappingStatusFor(row, wroteDomain);
+      const status = mappingStatusFor(row, wroteDomain, conflictedNeedsReview);
       await client.query(
         `update public.import_rows
             set mapping_status = $2, mapped_entity_table = $3, mapped_entity_id = $4
