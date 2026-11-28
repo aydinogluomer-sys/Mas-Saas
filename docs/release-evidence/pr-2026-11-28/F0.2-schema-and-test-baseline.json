@@ -1,0 +1,2305 @@
+{
+  "schemaVersion": "mas-f0.2-schema-and-test-baseline-v1",
+  "feature": "F0.2",
+  "title": "Şema ve test altyapısı baz çizgisi, 0001-0125 manifesti, script paritesi ve harcanabilir göç kanıtı",
+  "generatedAtISO": "2026-11-28T06:25:00.000Z",
+  "upstreamContracts": [
+    "docs/production-readiness-plan.md",
+    "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.json",
+    "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md"
+  ],
+  "dataClassesUsed": [
+    "REAL_READ_ONLY",
+    "DISPOSABLE_SYNTHETIC",
+    "DISPOSABLE_REDACTED_CLONE"
+  ],
+  "safetyGuarantees": {
+    "liveDbTarget": "mas_radar_dev",
+    "liveDbReadOnlyEnforced": true,
+    "liveDbReadOnlyNegativeSqlState": "25006",
+    "liveDbMutations": 0,
+    "liveAuditLogsUnchanged": true,
+    "liveSchemaMigrationsUnchanged": true,
+    "clusterRolesUnchanged": true,
+    "leftoverDisposableDatabases": [],
+    "secretsOrConnectionStringsLogged": 0,
+    "pnpmInstallExecuted": false,
+    "mainRepoWorkingTreeModified": false
+  },
+  "infrastructureFingerprint": {
+    "baseSha": "5cae3cb5bb0241ad07d27ec39d6a2d8847c01d2d",
+    "releaseBranch": "release/production-readiness-2026-11-28",
+    "masterSha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "mainSha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "masterEqualsMain": true,
+    "fileSha256": {
+      "package.json": "4a058ac017e29047999051555c581937c8e255d721e32b2efe3d71d493610ff3",
+      "pnpm-lock.yaml": "0b5a2644b9a11765ea17396a5fb6fb7ede45619b39bf6801c776f92dee2a285b",
+      ".github/workflows/ci.yml": "8deb96bf0e07ac51a6947cf57fd80bbd17ef228e59b1b82f14b629aaf4bedea7",
+      "docs/release-evidence/pr-2026-11-28/F0.2-migration-manifest-0125.txt": "d4f6ca1c9df6cc40e5a3d9242ab123b229392482a51f805e2c9e1b6891459d5f"
+    },
+    "runtimeAndToolVersions": {
+      "node": "v26.3.0",
+      "nodeEnginesConstraint": ">=22.0.0",
+      "pnpm": "11.10.0",
+      "packageManagerField": "pnpm@11.10.0",
+      "postgresBinary": "postgres (PostgreSQL) 16.14",
+      "psqlBinary": "psql (PostgreSQL) 16.14",
+      "pgDumpBinary": "pg_dump (PostgreSQL) 16.14",
+      "pgRestoreBinary": "pg_restore (PostgreSQL) 16.14",
+      "postgresServerVersion": "16.14",
+      "postgresServerBanner": "PostgreSQL 16.14, compiled by Visual C++ build 1944, 64-bit",
+      "next": "15.5.29",
+      "react": "19.1.0",
+      "pgDriver": "^8.22.0",
+      "bigJs": "^7.0.1",
+      "exceljs": "^4.4.0",
+      "vitest": "^4.1.9",
+      "playwright": "^1.61.1"
+    }
+  },
+  "migrationManifestAndParity": {
+    "manifestPath": "docs/release-evidence/pr-2026-11-28/F0.2-migration-manifest-0125.txt",
+    "normalizationRule": "UTF-8 BOM strip (0xFEFF) + CRLF/CR -> LF + SHA-256 hex (scripts/db/migration-lib.ts#checksumContent)",
+    "validateFileSetOk": true,
+    "fileCount": 125,
+    "firstMigration": "0001_source_layer.sql",
+    "lastMigration": "0125_perf_fk_covering_indexes.sql",
+    "manifestSha256Pass1": "d4f6ca1c9df6cc40e5a3d9242ab123b229392482a51f805e2c9e1b6891459d5f",
+    "manifestSha256Pass2": "d4f6ca1c9df6cc40e5a3d9242ab123b229392482a51f805e2c9e1b6891459d5f",
+    "deterministicTwoPassMatch": true,
+    "ledgerDigestSha256": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+    "legacyBaseline0019": {
+      "manifestFile": "scripts/db/legacy-baseline-0019.json",
+      "comparedCount": 19,
+      "matchedCount": 19,
+      "mismatches": []
+    },
+    "historicalManifest0087": {
+      "manifestFile": "docs/release-evidence/migration-manifest.txt",
+      "historicalGitSha": "093573e30f451bb8857bed777352e80838e2e80e",
+      "comparedCount": 87,
+      "matchedCount": 87,
+      "silentHistoryMutations": 0,
+      "mismatches": []
+    },
+    "deltaMigrations0088To0125Count": 38,
+    "deltaMigrations0088To0125": [
+      {
+        "version": "0088",
+        "name": "0088_import_external_keys.sql",
+        "relPath": "supabase/migrations/0088_import_external_keys.sql",
+        "checksum": "395dcac97d393ee0759be7c07fd5b6681a91dcae82ce2fef66f5df95c22cb826",
+        "rawBytesSha256": "395dcac97d393ee0759be7c07fd5b6681a91dcae82ce2fef66f5df95c22cb826",
+        "lineCount": 109
+      },
+      {
+        "version": "0089",
+        "name": "0089_standard_import_v2_staging.sql",
+        "relPath": "supabase/migrations/0089_standard_import_v2_staging.sql",
+        "checksum": "15000d97717c066b01a93f970ae3c4a978aa9326f1b0221b2e70818ae4af4aa9",
+        "rawBytesSha256": "15000d97717c066b01a93f970ae3c4a978aa9326f1b0221b2e70818ae4af4aa9",
+        "lineCount": 74
+      },
+      {
+        "version": "0090",
+        "name": "0090_check_loan_currency.sql",
+        "relPath": "supabase/migrations/0090_check_loan_currency.sql",
+        "checksum": "b288c4f294e8f145e3cbbb53e5ff88bae8b72cce84d8b57e58cc06718a296df3",
+        "rawBytesSha256": "b288c4f294e8f145e3cbbb53e5ff88bae8b72cce84d8b57e58cc06718a296df3",
+        "lineCount": 62
+      },
+      {
+        "version": "0091",
+        "name": "0091_import_rows_blocked_by_parent.sql",
+        "relPath": "supabase/migrations/0091_import_rows_blocked_by_parent.sql",
+        "checksum": "2e46d1497f0959031a21b0cd7b4d0e1eeff5ba72a54fd45696c3dee245e3bd37",
+        "rawBytesSha256": "2e46d1497f0959031a21b0cd7b4d0e1eeff5ba72a54fd45696c3dee245e3bd37",
+        "lineCount": 50
+      },
+      {
+        "version": "0092",
+        "name": "0092_risk_level_unsupported_currency.sql",
+        "relPath": "supabase/migrations/0092_risk_level_unsupported_currency.sql",
+        "checksum": "0fbb1617f79c916fa67d7f9c859366f2b1eeb5ad69902044bbdbfc5e5fb64f4c",
+        "rawBytesSha256": "0fbb1617f79c916fa67d7f9c859366f2b1eeb5ad69902044bbdbfc5e5fb64f4c",
+        "lineCount": 72
+      },
+      {
+        "version": "0093",
+        "name": "0093_tier1_try_threshold_views.sql",
+        "relPath": "supabase/migrations/0093_tier1_try_threshold_views.sql",
+        "checksum": "f0bfcdc4504466ca568a33729dd3586cf913470276caad59094c4f65ac35d4b0",
+        "rawBytesSha256": "f0bfcdc4504466ca568a33729dd3586cf913470276caad59094c4f65ac35d4b0",
+        "lineCount": 207
+      },
+      {
+        "version": "0094",
+        "name": "0094_tier2_tier3_try_only_views.sql",
+        "relPath": "supabase/migrations/0094_tier2_tier3_try_only_views.sql",
+        "checksum": "d767239dded5a8b9328ecc59b724475bd05d42850fa03e2abee82eb09506ac43",
+        "rawBytesSha256": "d767239dded5a8b9328ecc59b724475bd05d42850fa03e2abee82eb09506ac43",
+        "lineCount": 649
+      },
+      {
+        "version": "0095",
+        "name": "0095_user_must_change_password.sql",
+        "relPath": "supabase/migrations/0095_user_must_change_password.sql",
+        "checksum": "afee074ee598913141b16444d0ba964c8dee5ea48b0c278ba17cd9ae2fb7cfaa",
+        "rawBytesSha256": "afee074ee598913141b16444d0ba964c8dee5ea48b0c278ba17cd9ae2fb7cfaa",
+        "lineCount": 6
+      },
+      {
+        "version": "0096",
+        "name": "0096_audit_own_password_change.sql",
+        "relPath": "supabase/migrations/0096_audit_own_password_change.sql",
+        "checksum": "16195742d781b0bf87ac77a7200ff2f1cb20eb4710405ea2c81bf9bc019b40e3",
+        "rawBytesSha256": "16195742d781b0bf87ac77a7200ff2f1cb20eb4710405ea2c81bf9bc019b40e3",
+        "lineCount": 87
+      },
+      {
+        "version": "0097",
+        "name": "0097_hot_path_partial_indexes.sql",
+        "relPath": "supabase/migrations/0097_hot_path_partial_indexes.sql",
+        "checksum": "8b5d397c82688bf54f8b080b3d4658e3db73631ca8004201d561103300d38750",
+        "rawBytesSha256": "8b5d397c82688bf54f8b080b3d4658e3db73631ca8004201d561103300d38750",
+        "lineCount": 80
+      },
+      {
+        "version": "0098",
+        "name": "0098_view_security_invoker_and_rls_hardening.sql",
+        "relPath": "supabase/migrations/0098_view_security_invoker_and_rls_hardening.sql",
+        "checksum": "14e7c46db0d808fb6e6cc05bc94e4faec1a5d7c502e058a2617ae3ccc2357dfa",
+        "rawBytesSha256": "14e7c46db0d808fb6e6cc05bc94e4faec1a5d7c502e058a2617ae3ccc2357dfa",
+        "lineCount": 391
+      },
+      {
+        "version": "0099",
+        "name": "0099_view_math_fin03_constraints_and_indexes.sql",
+        "relPath": "supabase/migrations/0099_view_math_fin03_constraints_and_indexes.sql",
+        "checksum": "c2116e35c38466bfaac3f3aec530add04b6502e311c28c0cfe49440242f25649",
+        "rawBytesSha256": "c2116e35c38466bfaac3f3aec530add04b6502e311c28c0cfe49440242f25649",
+        "lineCount": 1600
+      },
+      {
+        "version": "0100",
+        "name": "0100_hard_period_lock_enforcement.sql",
+        "relPath": "supabase/migrations/0100_hard_period_lock_enforcement.sql",
+        "checksum": "7bd90bb08687de8344c45163f01edcbab3257ce582b65e0f1ad4151f8c9a1d18",
+        "rawBytesSha256": "7bd90bb08687de8344c45163f01edcbab3257ce582b65e0f1ad4151f8c9a1d18",
+        "lineCount": 408
+      },
+      {
+        "version": "0101",
+        "name": "0101_payment_runs_and_bank_settlement_links.sql",
+        "relPath": "supabase/migrations/0101_payment_runs_and_bank_settlement_links.sql",
+        "checksum": "47ef8500f635363ec1239203f8d024f54c28535620eb3585096b1ec6de750b23",
+        "rawBytesSha256": "47ef8500f635363ec1239203f8d024f54c28535620eb3585096b1ec6de750b23",
+        "lineCount": 858
+      },
+      {
+        "version": "0102",
+        "name": "0102_turkish_check_bordro_lifecycle.sql",
+        "relPath": "supabase/migrations/0102_turkish_check_bordro_lifecycle.sql",
+        "checksum": "2f2b797adbe5f8cf5990e750a1f23c8407f9941e0b7827c5134dab35b4b4f6a9",
+        "rawBytesSha256": "2f2b797adbe5f8cf5990e750a1f23c8407f9941e0b7827c5134dab35b4b4f6a9",
+        "lineCount": 743
+      },
+      {
+        "version": "0103",
+        "name": "0103_close_operational_loops_and_reconciliation_signoffs.sql",
+        "relPath": "supabase/migrations/0103_close_operational_loops_and_reconciliation_signoffs.sql",
+        "checksum": "0a56897ef5bf0a12f421d0a6c5d31b11530fbc947d2fc4db668eac6c8f09d7c0",
+        "rawBytesSha256": "0a56897ef5bf0a12f421d0a6c5d31b11530fbc947d2fc4db668eac6c8f09d7c0",
+        "lineCount": 932
+      },
+      {
+        "version": "0104",
+        "name": "0104_parasut_v4_lineage_and_hybrid_bank.sql",
+        "relPath": "supabase/migrations/0104_parasut_v4_lineage_and_hybrid_bank.sql",
+        "checksum": "6ec7752ba24bfb78117b1d2ba082340979c0c21118373af8f06b03a24c0ea80f",
+        "rawBytesSha256": "6ec7752ba24bfb78117b1d2ba082340979c0c21118373af8f06b03a24c0ea80f",
+        "lineCount": 707
+      },
+      {
+        "version": "0105",
+        "name": "0105_double_entry_management_ledger.sql",
+        "relPath": "supabase/migrations/0105_double_entry_management_ledger.sql",
+        "checksum": "744ba7430d4a8c5052c1a2659ab688d5397413a76b3837826487ca190b396e85",
+        "rawBytesSha256": "744ba7430d4a8c5052c1a2659ab688d5397413a76b3837826487ca190b396e85",
+        "lineCount": 804
+      },
+      {
+        "version": "0106",
+        "name": "0106_statutory_trial_balance_reconciliation.sql",
+        "relPath": "supabase/migrations/0106_statutory_trial_balance_reconciliation.sql",
+        "checksum": "c2e098d8b2f0a1d223b0d6fe4fad4bd1b6d398f7c5e147886e4ed478ee25a4e5",
+        "rawBytesSha256": "c2e098d8b2f0a1d223b0d6fe4fad4bd1b6d398f7c5e147886e4ed478ee25a4e5",
+        "lineCount": 186
+      },
+      {
+        "version": "0107",
+        "name": "0107_forecast_13w_snapshots_and_variance.sql",
+        "relPath": "supabase/migrations/0107_forecast_13w_snapshots_and_variance.sql",
+        "checksum": "eb8cda78e15585218f6393fdef0a0372691bea1c93a2722d61756d4ea2832871",
+        "rawBytesSha256": "eb8cda78e15585218f6393fdef0a0372691bea1c93a2722d61756d4ea2832871",
+        "lineCount": 253
+      },
+      {
+        "version": "0108",
+        "name": "0108_background_jobs_result_and_immutability.sql",
+        "relPath": "supabase/migrations/0108_background_jobs_result_and_immutability.sql",
+        "checksum": "cf3f863227e127d88fea6dd7090c23341648999182d2e8706a1177ca7ca7912f",
+        "rawBytesSha256": "cf3f863227e127d88fea6dd7090c23341648999182d2e8706a1177ca7ca7912f",
+        "lineCount": 117
+      },
+      {
+        "version": "0109",
+        "name": "0109_controlled_archive_restore_and_single_operator_policy.sql",
+        "relPath": "supabase/migrations/0109_controlled_archive_restore_and_single_operator_policy.sql",
+        "checksum": "70339e5509fb117e36894aff14a2ce4793853c445710ff76011c872857a5b560",
+        "rawBytesSha256": "70339e5509fb117e36894aff14a2ce4793853c445710ff76011c872857a5b560",
+        "lineCount": 213
+      },
+      {
+        "version": "0110",
+        "name": "0110_state_machine_untrap_and_forecast_fixes.sql",
+        "relPath": "supabase/migrations/0110_state_machine_untrap_and_forecast_fixes.sql",
+        "checksum": "9fd6b2295f3555d6547f4ff6e3353205b952d1d4e56917ba529a13bdb1ad6903",
+        "rawBytesSha256": "9fd6b2295f3555d6547f4ff6e3353205b952d1d4e56917ba529a13bdb1ad6903",
+        "lineCount": 545
+      },
+      {
+        "version": "0111",
+        "name": "0111_cfo_views_and_opening_equity_bridge.sql",
+        "relPath": "supabase/migrations/0111_cfo_views_and_opening_equity_bridge.sql",
+        "checksum": "1fb4f248ede41186ecb61caa75698eff3d9f83682c9e618c50f2f3b831fb33b3",
+        "rawBytesSha256": "1fb4f248ede41186ecb61caa75698eff3d9f83682c9e618c50f2f3b831fb33b3",
+        "lineCount": 65
+      },
+      {
+        "version": "0112",
+        "name": "0112_retire_legacy_zombie_tables.sql",
+        "relPath": "supabase/migrations/0112_retire_legacy_zombie_tables.sql",
+        "checksum": "8bc5844236379bdc66d04a4f07c01b9c48af646e4e6c67332cb7ac0ba1715279",
+        "rawBytesSha256": "8bc5844236379bdc66d04a4f07c01b9c48af646e4e6c67332cb7ac0ba1715279",
+        "lineCount": 131
+      },
+      {
+        "version": "0113",
+        "name": "0113_forecast_check_allocation_dedup_guard.sql",
+        "relPath": "supabase/migrations/0113_forecast_check_allocation_dedup_guard.sql",
+        "checksum": "9a1d8272b450257eac8c5128134963ad82038fd810b14cabcb592071ca6fd530",
+        "rawBytesSha256": "9a1d8272b450257eac8c5128134963ad82038fd810b14cabcb592071ca6fd530",
+        "lineCount": 324
+      },
+      {
+        "version": "0114",
+        "name": "0114_approvals_admin_single_operator_rls.sql",
+        "relPath": "supabase/migrations/0114_approvals_admin_single_operator_rls.sql",
+        "checksum": "77790ebb2e44ffb65b83d5b28dad0b86c5454f1bb5ba9b3521571a1dec728e90",
+        "rawBytesSha256": "77790ebb2e44ffb65b83d5b28dad0b86c5454f1bb5ba9b3521571a1dec728e90",
+        "lineCount": 163
+      },
+      {
+        "version": "0115",
+        "name": "0115_reminder_deliveries_operational_rls.sql",
+        "relPath": "supabase/migrations/0115_reminder_deliveries_operational_rls.sql",
+        "checksum": "fa709e152fa1a3e0a3d9ccf6df5ba0dc0754b2a9de93528920468d15b0563b25",
+        "rawBytesSha256": "fa709e152fa1a3e0a3d9ccf6df5ba0dc0754b2a9de93528920468d15b0563b25",
+        "lineCount": 31
+      },
+      {
+        "version": "0116",
+        "name": "0116_group_entities_and_period_authority.sql",
+        "relPath": "supabase/migrations/0116_group_entities_and_period_authority.sql",
+        "checksum": "6313b8abc9f81456c67b59f86a13ae162bbc6cc32d240ec3208ca4818a67429e",
+        "rawBytesSha256": "6313b8abc9f81456c67b59f86a13ae162bbc6cc32d240ec3208ca4818a67429e",
+        "lineCount": 342
+      },
+      {
+        "version": "0117",
+        "name": "0117_treasury_tax_checks_loans_and_ledger_closure.sql",
+        "relPath": "supabase/migrations/0117_treasury_tax_checks_loans_and_ledger_closure.sql",
+        "checksum": "0942077aedaa94c198ade02af68e7c82e199a0704f904ffa389b4e19965bb826",
+        "rawBytesSha256": "0942077aedaa94c198ade02af68e7c82e199a0704f904ffa389b4e19965bb826",
+        "lineCount": 628
+      },
+      {
+        "version": "0118",
+        "name": "0118_full_production_bom_inventory_workorders_oee.sql",
+        "relPath": "supabase/migrations/0118_full_production_bom_inventory_workorders_oee.sql",
+        "checksum": "be402dbb8580f63c082c5ed962a3e45376347059f830bcf71ab491026c84f8a9",
+        "rawBytesSha256": "be402dbb8580f63c082c5ed962a3e45376347059f830bcf71ab491026c84f8a9",
+        "lineCount": 397
+      },
+      {
+        "version": "0119",
+        "name": "0119_scenarios_approvals_jobs_security_and_v2_columns.sql",
+        "relPath": "supabase/migrations/0119_scenarios_approvals_jobs_security_and_v2_columns.sql",
+        "checksum": "006610c63bf7caab0865dfc4816f33680b25a645cf2d8c46c00c75438b889770",
+        "rawBytesSha256": "006610c63bf7caab0865dfc4816f33680b25a645cf2d8c46c00c75438b889770",
+        "lineCount": 249
+      },
+      {
+        "version": "0120",
+        "name": "0120_multi_loan_sheet_row_lineage.sql",
+        "relPath": "supabase/migrations/0120_multi_loan_sheet_row_lineage.sql",
+        "checksum": "93e047d9e6d864ffd334f7f730dd1b83d87224462f6b5b838827ade16d15fb2a",
+        "rawBytesSha256": "93e047d9e6d864ffd334f7f730dd1b83d87224462f6b5b838827ade16d15fb2a",
+        "lineCount": 29
+      },
+      {
+        "version": "0121",
+        "name": "0121_enterprise_gaps_kiosk_intercompany_reset_comments.sql",
+        "relPath": "supabase/migrations/0121_enterprise_gaps_kiosk_intercompany_reset_comments.sql",
+        "checksum": "d1b743198e53353e3e028eed3b4e5e41a513d3e76fdfb8f6c0184707cc6bd47a",
+        "rawBytesSha256": "d1b743198e53353e3e028eed3b4e5e41a513d3e76fdfb8f6c0184707cc6bd47a",
+        "lineCount": 359
+      },
+      {
+        "version": "0122",
+        "name": "0122_audit_hardening_schema_outbox_controls_entity_rls.sql",
+        "relPath": "supabase/migrations/0122_audit_hardening_schema_outbox_controls_entity_rls.sql",
+        "checksum": "7324b3b8cb4dde76322b61f6dec6ab57c9046d970acdda18ff5025393eb26c31",
+        "rawBytesSha256": "7324b3b8cb4dde76322b61f6dec6ab57c9046d970acdda18ff5025393eb26c31",
+        "lineCount": 765
+      },
+      {
+        "version": "0123",
+        "name": "0123_fix_settlement_approval_trigger_column.sql",
+        "relPath": "supabase/migrations/0123_fix_settlement_approval_trigger_column.sql",
+        "checksum": "97147a46ad51a27e4d5842124afc80012f29f3b7cd91250941eefa77ab956d53",
+        "rawBytesSha256": "97147a46ad51a27e4d5842124afc80012f29f3b7cd91250941eefa77ab956d53",
+        "lineCount": 68
+      },
+      {
+        "version": "0124",
+        "name": "0124_remediation_outbox_incidents_import_freshness.sql",
+        "relPath": "supabase/migrations/0124_remediation_outbox_incidents_import_freshness.sql",
+        "checksum": "0e76de06f02c3ca415666e6557b3916740b2e7e7719949bcf712c16641a7114d",
+        "rawBytesSha256": "0e76de06f02c3ca415666e6557b3916740b2e7e7719949bcf712c16641a7114d",
+        "lineCount": 227
+      },
+      {
+        "version": "0125",
+        "name": "0125_perf_fk_covering_indexes.sql",
+        "relPath": "supabase/migrations/0125_perf_fk_covering_indexes.sql",
+        "checksum": "1b18a56ecd6de87952d8c3a6e46388e5bbcf5331984b27381fcf9638946d5e4b",
+        "rawBytesSha256": "1b18a56ecd6de87952d8c3a6e46388e5bbcf5331984b27381fcf9638946d5e4b",
+        "lineCount": 35
+      }
+    ],
+    "liveRuntimeReadOnlyParity": {
+      "database": "mas_radar_dev",
+      "serverVersion": "16.14",
+      "serverVersionBanner": "PostgreSQL 16.14, compiled by Visual C++ build 1944, 64-bit",
+      "readOnlySessionSetting": "on",
+      "readOnlyNegativeWriteSqlState": "25006",
+      "ledgerRowCount": 125,
+      "ledgerMinVersion": "0001",
+      "ledgerMaxVersion": "0125",
+      "ledgerFirstName": "0001_source_layer.sql",
+      "ledgerLastName": "0125_perf_fk_covering_indexes.sql",
+      "ledgerAppliedByCounts": {
+        "baseline-backfill": 19,
+        "migrate-script": 106
+      },
+      "rpcSummary": {
+        "migration_count": 125,
+        "latest_version": "0125",
+        "checksum_digest": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+        "last_applied_at": "2026-11-19 15:11:05.732544+00"
+      },
+      "rpcDigestMatchesManifest": true,
+      "ledgerDriftCount": 0,
+      "ledgerDriftDetails": [],
+      "tables": {
+        "public_tables_total": 132,
+        "public_rls_enabled": 132,
+        "public_force_rls": 6,
+        "public_partitioned_tables": 0,
+        "public_matviews": 0,
+        "auth_tables_total": 1
+      },
+      "nonRlsPublicTables": [],
+      "zeroPolicyPublicTables": [
+        "schema_migrations"
+      ],
+      "views": {
+        "public_views_total": 91,
+        "security_invoker_views": 91
+      },
+      "nonSecurityInvokerViews": [],
+      "writableViewsForRuntimeOrTiers": []
+    },
+    "liveAppRoleReadOnlyParity": {
+      "roleFlags": {
+        "rolsuper": false,
+        "rolbypassrls": false,
+        "rolinherit": false,
+        "rolcanlogin": true
+      },
+      "rpcSummary": {
+        "migration_count": 125,
+        "latest_version": "0125",
+        "checksum_digest": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b"
+      },
+      "alignedWithDisk125": true,
+      "directSchemaMigrationsSelectBlockedSqlState": "42501"
+    }
+  },
+  "staleDocumentationRegistry": [
+    {
+      "docId": "DOC-01",
+      "file": "README.md",
+      "lines": "15, 17, 19, 24, 56, 91, 92",
+      "field": "Canonical migration version, public table count, and security_invoker view count",
+      "documentedValue": "Migration 0115 (0001..0115), 106 public tables (100% RLS), 87 public views (100% security_invoker = true)",
+      "measuredReality": "Migration 0125 (0001..0125, 125 files), 132 public tables (132/132 = 100% RLS) + 1 auth.users (133 total), 91 public views (91/91 = 100% security_invoker = true)",
+      "severity": "high",
+      "remediationCard": "F9.4"
+    },
+    {
+      "docId": "DOC-02",
+      "file": "README.md",
+      "lines": "23, 101",
+      "field": "Next.js package version and guarded dashboard page count",
+      "documentedValue": "Next.js 15.5.20; 80/80 dashboard pages protected by requireRouteAccess",
+      "measuredReality": "package.json dependencies.next = 15.5.29; 82/82 dashboard pages (+ /login and /change-password = 84 page.tsx)",
+      "severity": "low",
+      "remediationCard": "F9.4"
+    },
+    {
+      "docId": "DOC-03",
+      "file": "docs/database-schema.md",
+      "lines": "1, 4, 8",
+      "field": "Header summary migration count & max(version) vs document title & Faz 64 section",
+      "documentedValue": "Title says '(Migration 0125)' and lines 2901-2904 document 0125_perf_fk_covering_indexes.sql, but lines 4 & 8 still state '0001..0124 (124 migration, max(version) = 0124)'",
+      "measuredReality": "125 migrations (0001..0125), public.schema_migrations max(version) = '0125'; table/view counts in header (132 public + 1 auth = 133 tables, 91 security_invoker views) match live runtime",
+      "severity": "medium",
+      "remediationCard": "F9.4"
+    },
+    {
+      "docId": "DOC-04",
+      "file": "docs/database-schema.md",
+      "lines": "126",
+      "field": "Package manager runner invocation in migration ledger section",
+      "documentedValue": "npm run db:migrate and npm run db:migrate:verify",
+      "measuredReality": "Repository uses pnpm@11.10.0 (pnpm db:migrate / pnpm db:migrate:verify)",
+      "severity": "low",
+      "remediationCard": "F9.4"
+    },
+    {
+      "docId": "DOC-05",
+      "file": "docs/remediation/final-status.md",
+      "lines": "8",
+      "field": "First and last SQL migration filenames in Schema Ledger Head",
+      "documentedValue": "125 migrations (0001_initial_schema.sql .. 0125_reconciliation_views_invoker.sql, 0 checksum drift)",
+      "measuredReality": "125 migrations (0001_source_layer.sql .. 0125_perf_fk_covering_indexes.sql, 0 checksum drift) — both endpoints misnamed in historical V2 status summary",
+      "severity": "high",
+      "remediationCard": "F9.4"
+    },
+    {
+      "docId": "DOC-06",
+      "file": "docs/remediation/final-status.md",
+      "lines": "58",
+      "field": "Off-device backup verification CLI script name",
+      "documentedValue": "pnpm ops:backup:verify-offdevice",
+      "measuredReality": "Does not exist in package.json; actual script is 'pnpm backup:offdevice:verify' (scripts/ops/verify-offdevice-backup.ts)",
+      "severity": "high",
+      "remediationCard": "F8.4 / F9.4"
+    },
+    {
+      "docId": "DOC-07",
+      "file": "docs/remediation/release-verdict.json",
+      "lines": "5-9, 27",
+      "field": "Evaluated commit SHA/branch and truncated schema checksum digest",
+      "documentedValue": "verifiedCommitSha = 94812f025b38b6668ae926e6f4e2e33328066d0d (branch remediation/v2-hardening, CI Run 44830864724), checksum = 'e72837330855c2a4...'",
+      "measuredReality": "Schema counts (125/0125, RLS 132/132, invokerViews 91/91) and 16-hex digest prefix match current runtime (full SHA-256: e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b), but commit SHA predates master/main (6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58) and release branch (5cae3cb5bb0241ad07d27ec39d6a2d8847c01d2d)",
+      "severity": "medium",
+      "remediationCard": "F9.4 / F10.3"
+    },
+    {
+      "docId": "DOC-08",
+      "file": "implementation.md",
+      "lines": "54, 1094, 1112, 1143-1144",
+      "field": "Schema ceiling, live table/view counts, and undocumented Faz 61-64 migrations (0121..0125)",
+      "documentedValue": "Standing gate text cites 0098..0115; Faz 59 cites 0115 (106 tables, 87 views); Faz 65 ends at 0120 (120 migrations, 124 RLS tables, 88 security_invoker views)",
+      "measuredReality": "Disk & live mas_radar_dev are at 0125 (125 migrations, 132 RLS tables, 91 security_invoker views); migrations 0121..0125 are documented in docs/database-schema.md but absent from implementation.md",
+      "severity": "medium",
+      "remediationCard": "F9.4"
+    },
+    {
+      "docId": "DOC-09",
+      "file": "implementation.md",
+      "lines": "393, 1028, 1096",
+      "field": "Referenced script/test file paths not present in git ls-files",
+      "documentedValue": "scripts/qa/p24b-readonly-1-2.sh, scripts/qa/p24b-readonly-3-4-5.sh, scripts/perf/harness.ts, tests/unit/route-access.test.ts",
+      "measuredReality": "None of these 4 paths exist in git ls-files (superseded by scripts/db/p24b-readonly-negative-control.sh, scripts/perf/route-slo.ts, and src/lib/authz tests)",
+      "severity": "low",
+      "remediationCard": "F8.4 / F9.4"
+    },
+    {
+      "docId": "DOC-10",
+      "file": "docs/release-evidence/migration-manifest.txt",
+      "lines": "1-92",
+      "field": "Committed migration checksum manifest coverage",
+      "documentedValue": "git-sha 093573e30f451bb8857bed777352e80838e2e80e, file-count: 87 (0001..0087)",
+      "measuredReality": "87/87 historical checksums match 100%, but 38 migrations (0088..0125) were absent; frozen in F0.2-migration-manifest-0125.txt (125 files)",
+      "severity": "medium",
+      "remediationCard": "F0.2 (frozen) / F9.4"
+    },
+    {
+      "docId": "DOC-11",
+      "file": "docs/operations/financial-source-recovery-runbook.md & scripts/ops/verify-restore-drill-fast.ts",
+      "lines": "runbook:16, 130, 252; script:10",
+      "field": "Historical DR receipt version & unexposed fast restore drill script",
+      "documentedValue": "Runbook line 16 cites historical drill '124/0124' while line 5 & 134 cite '125/0125'; invokes 'node --import tsx scripts/ops/verify-restore-drill-fast.ts' directly (whose header comment at line 10 still says '122/0122')",
+      "measuredReality": "verify-restore-drill-fast.ts dynamically reads 125/0125 from disk at runtime, but has no package.json script alias (unlike release:restore-drill)",
+      "severity": "low",
+      "remediationCard": "F8.4 / F9.2 / F9.4"
+    },
+    {
+      "docId": "DOC-12",
+      "file": "src/lib/feature-registry.ts",
+      "lines": "39-53 (especially line 41)",
+      "field": "FEATURE_REGISTRY[18].verifiedBy script name, V2 column count title, and 11 generic ['test'] rows",
+      "documentedValue": "Row 18 title says '187 kolonluk' and verifiedBy: ['import:v2:verify']; rows 16, 17, 22..30 have verifiedBy: ['test']; rows 01..12, 14 rely on Class-B private-workbook scripts",
+      "measuredReality": "'import:v2:verify' does not exist in package.json (actual V2 gates: import:template:v2, import:bench:v2, import:enum-parity:v2, import:e2e:v2, import:currency-safety:v2, import:concurrency:v2); V2 contract has 17 sheets / 200 columns",
+      "severity": "high",
+      "remediationCard": "F2.1 / F8.4"
+    }
+  ],
+  "packageScriptsInventory": {
+    "totalScripts": 129,
+    "categoryCounts": {
+      "ops-backup-dr": 26,
+      "interaction-e2e": 10,
+      "static": 9,
+      "disposable-db-gate": 17,
+      "perf": 5,
+      "phase-verify": 43,
+      "p24b": 13,
+      "import-v2": 6
+    },
+    "missingGitTrackedScriptTargets": [],
+    "unidirectionalTestGapNote": "tests/package-script-references.test.ts verifies package.json#scripts -> git ls-files (PASS), but does NOT verify reverse references from src/lib/feature-registry.ts#verifiedBy or operational docs into package.json#scripts.",
+    "scripts": [
+      {
+        "name": "dev",
+        "command": "tsx scripts/ops/runtime-port-guard.ts --dev && tsx scripts/db/ensure.ts && tsx scripts/prepare-runtime.ts && next dev",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/runtime-port-guard.ts",
+          "scripts/db/ensure.ts",
+          "scripts/prepare-runtime.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:ensure",
+        "command": "tsx scripts/db/ensure.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/ensure.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:testsprite:reset",
+        "command": "tsx scripts/db/create-testsprite-db.ts",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/db/create-testsprite-db.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "dev:testsprite",
+        "command": "tsx scripts/start-testsprite.ts",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/start-testsprite.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "start:testsprite",
+        "command": "tsx scripts/start-testsprite.ts --production",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/start-testsprite.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "build",
+        "command": "node --import tsx scripts/build-safe.ts",
+        "category": "static",
+        "subKind": "production-compile-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC (schema parity)",
+        "referencedFiles": [
+          "scripts/build-safe.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "start",
+        "command": "tsx scripts/ops/runtime-port-guard.ts --start && tsx scripts/db/ensure.ts && tsx scripts/prepare-runtime.ts && node --experimental-strip-types --no-warnings scripts/ops/start-standalone.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/runtime-port-guard.ts",
+          "scripts/db/ensure.ts",
+          "scripts/prepare-runtime.ts",
+          "scripts/ops/start-standalone.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "lint",
+        "command": "eslint",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [],
+        "missingInGit": []
+      },
+      {
+        "name": "typecheck",
+        "command": "tsc --noEmit",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [],
+        "missingInGit": []
+      },
+      {
+        "name": "test",
+        "command": "vitest run",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [],
+        "missingInGit": []
+      },
+      {
+        "name": "spike",
+        "command": "tsx scripts/parse-spike.ts",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [
+          "scripts/parse-spike.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:verify",
+        "command": "bash scripts/db/ensure.sh && bash scripts/db/verify.sh",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.sh",
+          "scripts/db/verify.sh"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:types",
+        "command": "tsx scripts/db/gen-types.ts",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [
+          "scripts/db/gen-types.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:dev:reset",
+        "command": "bash scripts/db/dev-reset.sh",
+        "category": "disposable-db-gate",
+        "subKind": "disposable-db-utility",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/dev-reset.sh"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:migrate",
+        "command": "tsx scripts/db/migrate.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/migrate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:migrate:dev",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/db/migrate.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/db/migrate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:migrate:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/db/migrate-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/db/migrate-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:constraints:verify",
+        "command": "tsx scripts/db/constraints-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/constraints-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:transitions:verify",
+        "command": "tsx scripts/db/transitions-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/transitions-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:reconciliation:verify",
+        "command": "tsx scripts/db/reconciliation-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/reconciliation-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:legacy-repair:verify",
+        "command": "tsx scripts/db/legacy-repair-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/legacy-repair-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:roles:verify",
+        "command": "tsx scripts/db/roles-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/roles-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:roles-rls:verify",
+        "command": "tsx scripts/db/roles-rls-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/roles-rls-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:app-role:password",
+        "command": "tsx scripts/db/set-app-role-password.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/set-app-role-password.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:env:source",
+        "command": "tsx scripts/db/env-source-check.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/env-source-check.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:telemetry",
+        "command": "node --import tsx scripts/ops/telemetry-snapshot.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/telemetry-snapshot.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:telemetry:verify",
+        "command": "node --import tsx scripts/ops/telemetry-verify.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/telemetry-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:telemetry:alerting:verify",
+        "command": "node --import tsx scripts/ops/telemetry-alerting-verify.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/telemetry-alerting-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:telemetry:watch",
+        "command": "node --import tsx scripts/ops/telemetry-watch.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/telemetry-watch.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:telemetry:schedule",
+        "command": "node --import tsx scripts/ops/schedule-windows.ts --job telemetry",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/schedule-windows.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:worker:schedule",
+        "command": "node --import tsx scripts/ops/schedule-windows.ts --job worker",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/schedule-windows.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "perf:gate",
+        "command": "node --import tsx scripts/perf/perf-gate.ts",
+        "category": "perf",
+        "subKind": "performance-and-slo-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/perf/perf-gate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "perf:route-slo",
+        "command": "node --import tsx scripts/perf/route-slo.ts",
+        "category": "perf",
+        "subKind": "performance-and-slo-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/perf/route-slo.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "perf:write-slo",
+        "command": "node --import tsx scripts/perf/write-slo.ts",
+        "category": "perf",
+        "subKind": "performance-and-slo-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/perf/write-slo.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "boundary:verify",
+        "command": "node --import tsx scripts/boundary-verify.ts",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [
+          "scripts/boundary-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:real",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/import-real.ts",
+        "category": "disposable-db-gate",
+        "subKind": "disposable-db-utility",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/import-real.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase3:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase3-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase3-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase4:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase4-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase4-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase5:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase5-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase5-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase6:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase6-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase6-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase6b:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase6b-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase6b-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase7:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase7-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase7-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase8:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase8-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase8-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase9a:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase9a-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase9a-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase9b:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase9b-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase9b-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase9c:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase9c-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase9c-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase9d:verify",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/phase9d-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase9d-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase11b:verify",
+        "command": "node --import tsx scripts/phase11b-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/phase11b-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase12a:verify",
+        "command": "node --import tsx scripts/phase12a-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/phase12a-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase13a:verify",
+        "command": "node --import tsx scripts/phase13a-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/phase13a-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase13b:verify",
+        "command": "node --import tsx scripts/phase13b-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/phase13b-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase14a:verify",
+        "command": "node --import tsx scripts/phase14a-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-B-local-private-workbook",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + local data/source",
+        "referencedFiles": [
+          "scripts/phase14a-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase14b:verify",
+        "command": "node --import tsx scripts/phase14b-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/phase14b-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase14c:verify",
+        "command": "node --import tsx scripts/phase14c-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/phase14c-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase14d:verify",
+        "command": "node --import tsx scripts/phase14d-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/phase14d-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase14e:verify",
+        "command": "node --import tsx scripts/phase14e-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/phase14e-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase16:verify",
+        "command": "node --import tsx scripts/phase16-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-server-http",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + build",
+        "referencedFiles": [
+          "scripts/phase16-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase17:verify",
+        "command": "node --import tsx scripts/phase17-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-source-only",
+        "targetEnv": "NONE (source AST/text)",
+        "referencedFiles": [
+          "scripts/phase17-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase18:verify",
+        "command": "node --import tsx scripts/phase18-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-source-only",
+        "targetEnv": "NONE (source AST/text)",
+        "referencedFiles": [
+          "scripts/phase18-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase19:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase19-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase19-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase20:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase20-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase20-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase21:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase21-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase21-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase22:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase22-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase22-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase23:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase23-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase23-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase24a:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase24a-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase24a-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase25:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase25-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase25-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase26:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase26-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase26-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase27:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase27-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase27-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase28:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase28-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase28-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase29:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase29-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase29-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase30:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase30-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase30-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase31:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase31-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase31-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase32:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase32-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase32-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase33:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase33-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase33-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase34:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase34-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase34-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase35:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase35-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase35-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase36:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase36-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase36-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase37:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase37-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase37-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "phase38:verify",
+        "command": "tsx scripts/db/ensure.ts && node --import tsx scripts/phase38-verify.ts",
+        "category": "phase-verify",
+        "subKind": "class-A-disposable-db",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/phase38-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "perf:measure",
+        "command": "node --import tsx scripts/perf/measure.ts",
+        "category": "perf",
+        "subKind": "performance-and-slo-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/perf/measure.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "perf:index-audit",
+        "command": "node --import tsx scripts/perf/index-audit.ts",
+        "category": "perf",
+        "subKind": "performance-and-slo-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/perf/index-audit.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "seed:demo",
+        "command": "tsx scripts/db/ensure.ts && tsx scripts/seed-demo.ts",
+        "category": "disposable-db-gate",
+        "subKind": "disposable-db-utility",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/ensure.ts",
+          "scripts/seed-demo.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "test:visual",
+        "command": "playwright test",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [],
+        "missingInGit": []
+      },
+      {
+        "name": "test:visual:update",
+        "command": "playwright test --update-snapshots",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [],
+        "missingInGit": []
+      },
+      {
+        "name": "db:export-leakage:verify",
+        "command": "tsx scripts/db/export-leakage-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/export-leakage-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:security-matrix:verify",
+        "command": "tsx scripts/db/security-matrix-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/security-matrix-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "release:golden-fingerprint",
+        "command": "tsx scripts/release/golden-fingerprint.ts",
+        "category": "ops-backup-dr",
+        "subKind": "release-rehearsal-and-dr",
+        "targetEnv": "DISPOSABLE_REDACTED_CLONE",
+        "referencedFiles": [
+          "scripts/release/golden-fingerprint.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "release:restore-drill",
+        "command": "tsx scripts/release/restore-drill.ts",
+        "category": "ops-backup-dr",
+        "subKind": "release-rehearsal-and-dr",
+        "targetEnv": "DISPOSABLE_REDACTED_CLONE",
+        "referencedFiles": [
+          "scripts/release/restore-drill.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "release:real-clone-gate",
+        "command": "tsx scripts/release/real-clone-gate.ts",
+        "category": "ops-backup-dr",
+        "subKind": "release-rehearsal-and-dr",
+        "targetEnv": "DISPOSABLE_REDACTED_CLONE",
+        "referencedFiles": [
+          "scripts/release/real-clone-gate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:backup:daily",
+        "command": "node --import tsx scripts/ops/backup-daily.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/backup-daily.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:backup:prune",
+        "command": "node --import tsx scripts/ops/backup-prune.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/backup-prune.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:backup:offdevice",
+        "command": "node --import tsx scripts/ops/offdevice-copy.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/offdevice-copy.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "backup:offdevice:verify",
+        "command": "tsx --env-file=.env.local scripts/ops/verify-offdevice-backup.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/verify-offdevice-backup.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:backup:schedule",
+        "command": "node --import tsx scripts/ops/schedule-windows.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/schedule-windows.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "release:stage07-backup-gate",
+        "command": "node --import tsx scripts/release/stage07-backup-gate.ts",
+        "category": "ops-backup-dr",
+        "subKind": "release-rehearsal-and-dr",
+        "targetEnv": "DISPOSABLE_REDACTED_CLONE",
+        "referencedFiles": [
+          "scripts/release/stage07-backup-gate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:fixture-cleanup",
+        "command": "node --import tsx scripts/db/fixture-cleanup.ts",
+        "category": "disposable-db-gate",
+        "subKind": "disposable-db-utility",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/fixture-cleanup.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:receivable-totals:verify",
+        "command": "node --import tsx scripts/db/receivable-totals-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/receivable-totals-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:payment-day-flags:verify",
+        "command": "node --import tsx scripts/db/payment-day-flags-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/payment-day-flags-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:cancelled-kpi:verify",
+        "command": "node --import tsx scripts/db/cancelled-kpi-verify.ts",
+        "category": "disposable-db-gate",
+        "subKind": "db-invariant-or-rls-verify",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/db/cancelled-kpi-verify.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:p24b:integrity",
+        "command": "node --import tsx scripts/db/p24b-handoff-integrity.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/p24b-handoff-integrity.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:p24b:scope",
+        "command": "node --import tsx scripts/db/p24b-scope-integrity.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/p24b-scope-integrity.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:p24b:readonly-proof",
+        "command": "bash scripts/db/p24b-readonly-negative-control.sh",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/p24b-readonly-negative-control.sh"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "interaction:inventory",
+        "command": "node --import tsx scripts/qa/interaction-inventory.ts",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/qa/interaction-inventory.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "interaction:crawl",
+        "command": "node --import tsx scripts/qa/runtime-interaction-crawl.ts",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/qa/runtime-interaction-crawl.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "interaction:test",
+        "command": "playwright test --config playwright.interaction.config.ts",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [],
+        "missingInGit": []
+      },
+      {
+        "name": "interaction:gate",
+        "command": "node --import tsx scripts/qa/interaction-coverage-gate.ts",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/qa/interaction-coverage-gate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "interaction:gate:strict",
+        "command": "node --import tsx scripts/qa/interaction-coverage-gate.ts --strict",
+        "category": "interaction-e2e",
+        "subKind": "playwright-or-testsprite-ui",
+        "targetEnv": "DISPOSABLE_SYNTHETIC + server",
+        "referencedFiles": [
+          "scripts/qa/interaction-coverage-gate.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "audit:writer-manifest",
+        "command": "node --import tsx scripts/qa/writer-surface-manifest.ts docs/release-evidence/final-production-readiness/writer-surface-audit/05-writer-surface-manifest.json docs/release-evidence/final-production-readiness/writer-surface-audit/05-writer-surface-manifest.md",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [
+          "scripts/qa/writer-surface-manifest.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "audit:writer-evidence",
+        "command": "node --import tsx scripts/qa/writer-audit-evidence-check.ts",
+        "category": "static",
+        "subKind": "static-and-unit-gate",
+        "targetEnv": "NONE",
+        "referencedFiles": [
+          "scripts/qa/writer-audit-evidence-check.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "db:quiescence",
+        "command": "node --import tsx scripts/db/quiescence-snapshot.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/quiescence-snapshot.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:row-evidence",
+        "command": "node --import tsx scripts/qa/p24b-row-evidence.ts docs/release-evidence/final-production-readiness/p24b-v6/02-row-evidence-manifest.json docs/release-evidence/final-production-readiness/p24b-v6/02-row-evidence-manifest.md",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-row-evidence.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:evidence-check",
+        "command": "node --import tsx scripts/qa/p24b-v6-evidence-check.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-v6-evidence-check.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:cleanup-dryrun",
+        "command": "node --import tsx scripts/qa/p24b-cleanup-dryrun.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-cleanup-dryrun.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:cleanup",
+        "command": "node --import tsx scripts/db/p24b-fixture-cleanup.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/p24b-fixture-cleanup.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:binding",
+        "command": "node --import tsx scripts/db/p24b-cleanup-binding.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/db/p24b-cleanup-binding.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:toctou",
+        "command": "node --import tsx scripts/qa/p24b-toctou-control.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-toctou-control.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:negative-controls",
+        "command": "node --import tsx scripts/qa/p24b-negative-controls.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-negative-controls.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:wholedb-control",
+        "command": "node --import tsx scripts/qa/p24b-wholedb-control.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-wholedb-control.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:snapshot-bench",
+        "command": "node --import tsx scripts/qa/p24b-snapshot-bench.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-snapshot-bench.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "p24b:concurrent-control",
+        "command": "node --import tsx scripts/qa/p24b-concurrent-wholedb-control.ts",
+        "category": "p24b",
+        "subKind": "faz24b-isolation-and-evidence",
+        "targetEnv": "DISPOSABLE_SYNTHETIC / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/qa/p24b-concurrent-wholedb-control.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:template:v2",
+        "command": "node --import tsx scripts/import/generate-standard-template-v2.ts",
+        "category": "import-v2",
+        "subKind": "v2-contract-and-db-gate",
+        "targetEnv": "NONE / in-memory",
+        "referencedFiles": [
+          "scripts/import/generate-standard-template-v2.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:bench:v2",
+        "command": "node --expose-gc --import tsx scripts/import/bench-v2-parser.ts",
+        "category": "import-v2",
+        "subKind": "v2-parser-benchmark",
+        "targetEnv": "NONE / in-memory",
+        "referencedFiles": [
+          "scripts/import/bench-v2-parser.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:enum-parity:v2",
+        "command": "node --import tsx scripts/import/v2-enum-parity.ts",
+        "category": "import-v2",
+        "subKind": "v2-contract-and-db-gate",
+        "targetEnv": "NONE / in-memory",
+        "referencedFiles": [
+          "scripts/import/v2-enum-parity.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:e2e:v2",
+        "command": "node --import tsx scripts/import/v2-import-e2e.ts",
+        "category": "import-v2",
+        "subKind": "v2-contract-and-db-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/import/v2-import-e2e.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:currency-safety:v2",
+        "command": "node --import tsx scripts/import/v2-currency-safety.ts",
+        "category": "import-v2",
+        "subKind": "v2-contract-and-db-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/import/v2-currency-safety.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "import:concurrency:v2",
+        "command": "node --import tsx scripts/import/v2-concurrency-proof.ts",
+        "category": "import-v2",
+        "subKind": "v2-contract-and-db-gate",
+        "targetEnv": "DISPOSABLE_SYNTHETIC",
+        "referencedFiles": [
+          "scripts/import/v2-concurrency-proof.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:worker",
+        "command": "node --import tsx scripts/ops/background-worker.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/background-worker.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:worker:once",
+        "command": "node --import tsx scripts/ops/background-worker.ts --once",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/background-worker.ts"
+        ],
+        "missingInGit": []
+      },
+      {
+        "name": "ops:telegram:worker",
+        "command": "node --import tsx scripts/ops/telegram-assistant-worker.ts",
+        "category": "ops-backup-dr",
+        "subKind": "runtime-ops-backup-scheduler",
+        "targetEnv": "AUTHORIZED_HOST_OPERATION / REAL_READ_ONLY",
+        "referencedFiles": [
+          "scripts/ops/telegram-assistant-worker.ts"
+        ],
+        "missingInGit": []
+      }
+    ]
+  },
+  "scriptCrossReferenceAudit": {
+    "featureRegistryTotalRows": 30,
+    "brokenScriptReferences": [
+      {
+        "id": "BRK-01",
+        "upstreamFindingId": "FND-01",
+        "sourceFile": "src/lib/feature-registry.ts",
+        "line": 41,
+        "referencedScript": "import:v2:verify",
+        "context": "FEATURE_REGISTRY[18] (/data/imports/v2) verifiedBy",
+        "actualAvailableScripts": [
+          "import:template:v2",
+          "import:bench:v2",
+          "import:enum-parity:v2",
+          "import:e2e:v2",
+          "import:currency-safety:v2",
+          "import:concurrency:v2"
+        ],
+        "remediationCard": "F2.1 / F8.4"
+      },
+      {
+        "id": "BRK-02",
+        "upstreamFindingId": null,
+        "sourceFile": "docs/remediation/final-status.md",
+        "line": 58,
+        "referencedScript": "ops:backup:verify-offdevice",
+        "context": "Section 3 step 2 off-device backup verification command",
+        "actualAvailableScripts": [
+          "backup:offdevice:verify"
+        ],
+        "remediationCard": "F8.4 / F9.4"
+      }
+    ],
+    "featureRegistryGenericTestOnlyCount": 11,
+    "featureRegistryGenericTestOnlyIds": [
+      "16",
+      "17",
+      "22",
+      "23",
+      "24",
+      "25",
+      "26",
+      "27",
+      "28",
+      "29",
+      "30"
+    ],
+    "featureRegistryLocalPrivateDataRowCount": 13,
+    "featureRegistryLocalPrivateDataIds": [
+      "01",
+      "02",
+      "03",
+      "04",
+      "05",
+      "06",
+      "07",
+      "08",
+      "09",
+      "10",
+      "11",
+      "12",
+      "14"
+    ],
+    "checkedFilesSummary": [
+      {
+        "file": "src/lib/feature-registry.ts",
+        "checkedEntries": 30,
+        "brokenReferences": [
+          "import:v2:verify"
+        ],
+        "notes": "1 broken script (#18), 11 generic ['test'] rows (#16,#17,#22..#30), 13 rows referencing Class-B private-workbook gates"
+      },
+      {
+        "file": "docs/operations/financial-source-recovery-runbook.md",
+        "checkedEntries": 8,
+        "brokenReferences": [],
+        "notes": "All 8 pnpm <script> calls (ops:backup:prune, ops:backup:daily, ops:backup:offdevice, backup:offdevice:verify, seed:demo) exist in package.json; scripts/ops/verify-restore-drill-fast.ts exists on disk/git but is invoked via node --import tsx rather than a package.json script"
+      },
+      {
+        "file": "README.md",
+        "checkedEntries": 22,
+        "brokenReferences": [],
+        "notes": "All 22 pnpm <script> references exist in package.json (schema prose numbers stale at 0115)"
+      },
+      {
+        "file": ".github/workflows/ci.yml",
+        "checkedEntries": 24,
+        "brokenReferences": [],
+        "notes": "All 24 direct pnpm <script> references + 28 phase*:verify invocations in scripts/ci/run-phase-verifies.sh + 2 pnpm scripts in scripts/ci/provision-verify-db.sh exist in package.json"
+      },
+      {
+        "file": "docs/remediation/final-status.md",
+        "checkedEntries": 2,
+        "brokenReferences": [
+          "ops:backup:verify-offdevice"
+        ],
+        "notes": "Line 58 calls non-existent 'pnpm ops:backup:verify-offdevice' instead of 'pnpm backup:offdevice:verify'; line 60 scripts/qa/verify-rg-15-gates.ts exists in git"
+      },
+      {
+        "file": "docs/production-readiness-plan.md",
+        "checkedEntries": 7,
+        "brokenReferences": [],
+        "notes": "All 7 standing gate pnpm commands exist; line 23 explicitly notes that 'import:v2:verify' is missing from package.json"
+      },
+      {
+        "file": "implementation.md",
+        "checkedEntries": 147,
+        "brokenReferences": [],
+        "notes": "All 147 pnpm <script> calls exist in package.json; 4 historical script/test file paths (p24b-readonly-1-2.sh, p24b-readonly-3-4-5.sh, scripts/perf/harness.ts, tests/unit/route-access.test.ts) no longer exist in git"
+      }
+    ],
+    "extraDocsBrokenPnpmRefs": []
+  },
+  "disposableMigrationProofs": {
+    "emptySyntheticDbProof": {
+      "targetDb": "mas_radar_f02_empty_verify",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "negativePreBootstrapCheck": {
+        "expectedExitCode": 1,
+        "actualExitCode": 1,
+        "publicRelCountAfterAbort": 0,
+        "stderrSummary": "MIGRATION BAŞARISIZ: | local-bootstrap.sql henüz çalıştırılmamış, önce onu çalıştırın. (auth.users tablosu yok; auth.uid() fonksiyonu yok)",
+        "passed": true
+      },
+      "bootstrapExitCode": 0,
+      "migrateInitialRun": {
+        "exitCode": 0,
+        "durationMs": 28338,
+        "detectedStateEmpty": true,
+        "backupSkippedOnEmpty": true,
+        "schemaMigrationsPoliciesCountZero": true
+      },
+      "postMigrateInspection": {
+        "ledger": {
+          "cnt": 125,
+          "min_v": "0001",
+          "max_v": "0125",
+          "migrate_script_cnt": 125,
+          "backfill_cnt": 0
+        },
+        "rpcSummary": {
+          "migration_count": 125,
+          "latest_version": "0125",
+          "checksum_digest": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b"
+        },
+        "publicTables": 132,
+        "publicRlsTables": 132,
+        "publicViews": 91,
+        "securityInvokerViews": 91,
+        "writableViewsCount": 0,
+        "rowCounts": null,
+        "digestMatchesManifest0125": true
+      },
+      "migrateSecondIdempotentRun": {
+        "exitCode": 0,
+        "durationMs": 1722,
+        "detectedStateLedgerManaged": true,
+        "noOpUpToDate": true
+      },
+      "droppedCleanly": true
+    },
+    "redactedCloneDbProof": {
+      "targetDb": "mas_radar_f02_clone_verify",
+      "dataClass": "DISPOSABLE_REDACTED_CLONE",
+      "sourceDumpFileName": "daily-2026-11-28T04-29-30-193Z.dump",
+      "sourceDumpBytes": 2106631,
+      "sourceDumpMtimeISO": "2026-11-28T04:29:32.530Z",
+      "sourceDumpSha256": "fc8f1d686484d6524ad3528f93fbc8e91e2b4c6ef9d8492074d411910fa175ee",
+      "sidecarSha256Matched": true,
+      "tocEntryCount": 2364,
+      "pgRestoreExitCode": 0,
+      "preMigrateSnapshot": {
+        "ledger": {
+          "cnt": 125,
+          "min_v": "0001",
+          "max_v": "0125",
+          "migrate_script_cnt": 106,
+          "backfill_cnt": 19
+        },
+        "rpcSummary": {
+          "migration_count": 125,
+          "latest_version": "0125",
+          "checksum_digest": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b"
+        },
+        "publicTables": 132,
+        "publicRlsTables": 132,
+        "publicViews": 91,
+        "securityInvokerViews": 91,
+        "writableViewsCount": 0,
+        "rowCounts": {
+          "payments": 19,
+          "payment_instances": 536,
+          "checks": 7,
+          "loans": 1,
+          "loan_installments": 48,
+          "cashflow_months": 35,
+          "cash_accounts": 6,
+          "invoices": 0,
+          "bank_transactions": 0,
+          "source_workbooks": 1,
+          "import_rows": 1601,
+          "audit_logs": 983
+        }
+      },
+      "migrateIdempotencyRun": {
+        "exitCode": 0,
+        "durationMs": 2177,
+        "detectedStateLedgerManaged": true,
+        "noOpUpToDate": true,
+        "backupSkippedWhenUpToDate": true
+      },
+      "postMigrateSnapshot": {
+        "ledger": {
+          "cnt": 125,
+          "min_v": "0001",
+          "max_v": "0125",
+          "migrate_script_cnt": 106,
+          "backfill_cnt": 19
+        },
+        "rpcSummary": {
+          "migration_count": 125,
+          "latest_version": "0125",
+          "checksum_digest": "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b"
+        },
+        "publicTables": 132,
+        "publicRlsTables": 132,
+        "publicViews": 91,
+        "securityInvokerViews": 91,
+        "writableViewsCount": 0,
+        "rowCounts": {
+          "payments": 19,
+          "payment_instances": 536,
+          "checks": 7,
+          "loans": 1,
+          "loan_installments": 48,
+          "cashflow_months": 35,
+          "cash_accounts": 6,
+          "invoices": 0,
+          "bank_transactions": 0,
+          "source_workbooks": 1,
+          "import_rows": 1601,
+          "audit_logs": 983
+        },
+        "digestMatchesManifest0125": true
+      },
+      "rowCountsPreservedBeforeAfterMigrate": true,
+      "droppedCleanly": true
+    }
+  },
+  "standingSourceGates": {
+    "phase17:verify": {
+      "exitCode": 0,
+      "assertionsPassed": 9,
+      "assertionsTotal": 9
+    },
+    "phase18:verify": {
+      "exitCode": 0,
+      "assertionsPassed": 13,
+      "assertionsTotal": 13
+    },
+    "boundary:verify": {
+      "exitCode": 0,
+      "assertionsPassed": 8,
+      "assertionsTotal": 8
+    }
+  }
+}
