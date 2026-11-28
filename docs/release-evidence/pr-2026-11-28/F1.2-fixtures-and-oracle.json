@@ -1,0 +1,275 @@
+{
+  "metadata": {
+    "feature": "F1.2",
+    "title": "MAS Nakit Radar — CFO QA Sentetik Kabul Veri Seti (V2 / Legacy / Banka / SMMM / TCMB) ve Bağımsız Finansal Oracle",
+    "generated_at": "2026-11-28T10:05:00+03:00",
+    "cutoff_timestamp_iso": "2026-11-28T09:00:00+03:00",
+    "cutoff_date_istanbul": "2026-11-28",
+    "base_sha": "3163ed8ba97f8ea3f63a798eb40092695033fe30",
+    "review_reference_sha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi-pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b-bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "src/lib/importers/v2/contract.ts"
+    ],
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "oracle_independence_verified": {
+      "oracle_path": "tests/fixtures/pr-golden/oracle.ts",
+      "allowed_imports": ["big.js", "node:crypto"],
+      "app_engine_imports_count": 0,
+      "unredacted_iban_literals_in_source": 0
+    }
+  },
+  "deterministic_artifact_hashes": {
+    "golden_v2_17_sheets_200_cols": {
+      "bytes": 26746,
+      "sha256": "0d930e64cd0d5fe16d86056f8acaa5d75e66689ef8e46fbfb8e628defd49242f",
+      "zip_entries": 35,
+      "data_sheets": 17,
+      "columns": 200
+    },
+    "golden_v2_16_sheets_187_cols": {
+      "bytes": 25799,
+      "sha256": "04e28663dcecef40525e3e218fa17565a78b351f87691439a60e12992a67cfed",
+      "zip_entries": 34,
+      "data_sheets": 16,
+      "columns": 187
+    },
+    "empty_v2_workbook": {
+      "bytes": 20324,
+      "sha256": "14e36d5b6ebcb70e66adbd162e27ee6fd74ecafdfe0e5203a879f85c0d4e127d",
+      "zip_entries": 35
+    },
+    "adversarial_v2_workbook": {
+      "bytes": 22178,
+      "sha256": "b6d280b3e986dfb2dc22be54470b7e177c3295d6e8e782c4b1d1844751b34642",
+      "zip_entries": 36
+    },
+    "mutated_replay_v2_workbook_g01": {
+      "bytes": 26737,
+      "sha256": "6da84252e6069ae4fd1bf924cea122a3dc540ff451558d5021b3ddf74aea5542",
+      "zip_entries": 35
+    },
+    "corrupt_workbook_variants": {
+      "invalid_magic": {
+        "bytes": 42,
+        "sha256": "f6896fcefe30deb718a547a51dbc4b6439b9eda6e49ab4aa353125a16bf3a709"
+      },
+      "truncated_zip": {
+        "bytes": 18,
+        "sha256": "7c3bfe9c66f6bb8b18836655cf3499a5225f503cf4c9fce1afe4e75817fc559b"
+      },
+      "zero_bytes": {
+        "bytes": 0
+      }
+    },
+    "golden_legacy_v1_workbook": {
+      "bytes": 12677,
+      "sha256": "d0d86b4ff0b4d0fd2bcf3be3f6ce2e5361059f87f6e092a529e80f2edd385ab5",
+      "zip_entries": 23,
+      "sheets": 8
+    },
+    "bank_statements": {
+      "account_external_id": "PR-BNK-TRY-MAIN",
+      "masked_account_iban": "TR**...0101",
+      "opening_balance_try": 100000.0,
+      "stated_closing_balance_try": 137000.0,
+      "mt940_sha256": "e3228b6cda83347cb6b300ee87b574ac178a07bad08d364da601974cba3a8a09",
+      "camt053_xml_sha256": "d438797e57eb03b2d99f0cb1ddc2708b6f7da88de8a8827444964089cdbf98c1",
+      "csv_sha256": "444928e547b5a68c7f5103ba685afb37816d07e352aa303193744d1721478e65",
+      "xlsx_sha256": "6473ae8bc883aeeaaefe7f2fee4e5c1687f12bb29746ed3f9eb50ac38dd5cec4"
+    },
+    "smmm_statutory_mizan": {
+      "exact_match": {
+        "total_debit_try": 1035200.0,
+        "total_credit_try": 1035200.0,
+        "leaf_count": 19,
+        "non_leaf_count": 2,
+        "xlsx_sha256": "327c259b2558544931b3054ce2bf3cc2acdea022c290949edccfa2f81cb57500",
+        "csv_sha256": "2cbb809a8b9d742f4c3da937310dbfe4a8c8b0426bb2b0e865140a2775e1d760",
+        "xml_sha256": "c856066b322e006665f68a288fdcbb7784de0ef874bfcefc74d249718f63b14a"
+      },
+      "known_discrepancy": {
+        "total_debit_try": 980050.0,
+        "total_credit_try": 980050.0,
+        "leaf_count": 19,
+        "non_leaf_count": 2,
+        "xlsx_sha256": "9a6645253b93112b836771c92f62f6c8165a37f59799cdc163b3d3b51de0a420",
+        "csv_sha256": "45877088d626b1c23d6294988977fc5b3b1c93f3c0db0d1ee0e511d286db34c9",
+        "xml_sha256": "4bd8f939c063e7e42137edfcd5b1658fe479835f825d0e2cbb441bcf221b941f"
+      }
+    },
+    "g02_csv_export_control_sha256": "bc510d8ec4f80b0c8efc6f43e73040ba6a21a03ff0a1f9b06b17e3bc85144fe0"
+  },
+  "v2_sheet_oracle_summary": {
+    "totals_17_sheets": {
+      "sheets": 17,
+      "columns": 200,
+      "rows_read": 55,
+      "ready_mapped": 52,
+      "needs_review": 3,
+      "rejected": 0,
+      "blocked_by_parent": 0,
+      "dry_run_undetermined": 3
+    },
+    "totals_16_sheets": {
+      "sheets": 16,
+      "columns": 187,
+      "rows_read": 53,
+      "ready_mapped": 50,
+      "needs_review": 3,
+      "rejected": 0,
+      "blocked_by_parent": 0
+    },
+    "per_sheet": {
+      "01_ODEMELER": { "columns": 13, "domain_table": "payments", "rows_read": 5, "mapped": 5, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "02_CEKLER": { "columns": 10, "domain_table": "checks", "rows_read": 6, "mapped": 4, "needs_review": 2, "rejected": 0, "blocked_by_parent": 0 },
+      "03_KREDILER": { "columns": 18, "domain_table": "loans", "rows_read": 2, "mapped": 2, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "04_KREDI_TAKSITLERI": { "columns": 10, "domain_table": "loan_installments", "rows_read": 3, "mapped": 3, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "05_NAKIT_AKISI": { "columns": 12, "domain_table": "cashflow_lines", "rows_read": 4, "mapped": 4, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "06_BANKA_HESAPLARI": { "columns": 13, "domain_table": "bank_accounts", "rows_read": 4, "mapped": 4, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "07_BANKA_HAREKETLERI": { "columns": 12, "domain_table": "bank_transactions", "rows_read": 4, "mapped": 4, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "08_FATURALAR": { "columns": 13, "domain_table": "invoices", "rows_read": 4, "mapped": 4, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "09_SIPARISLER": { "columns": 11, "domain_table": "orders", "rows_read": 2, "mapped": 2, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "10_URUNLER": { "columns": 10, "domain_table": "products", "rows_read": 3, "mapped": 3, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "11_PROJELER": { "columns": 10, "domain_table": "projects", "rows_read": 2, "mapped": 2, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "12_BUTCE": { "columns": 9, "domain_table": "budget_lines", "rows_read": 3, "mapped": 3, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "13_FX_POZISYONU": { "columns": 10, "domain_table": "fx_positions", "rows_read": 3, "mapped": 3, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "14_KAPASITE": { "columns": 13, "domain_table": "production_parts", "rows_read": 3, "mapped": 2, "needs_review": 1, "rejected": 0, "blocked_by_parent": 0 },
+      "15_MALIYET": { "columns": 10, "domain_table": "cost_model_items", "rows_read": 3, "mapped": 3, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "16_MAKINE_ROI": { "columns": 13, "domain_table": "machine_assets", "rows_read": 2, "mapped": 2, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 },
+      "17_KREDI_LIMITLERI": { "columns": 13, "domain_table": "credit_facilities", "rows_read": 2, "mapped": 2, "needs_review": 0, "rejected": 0, "blocked_by_parent": 0 }
+    }
+  },
+  "adversarial_v2_oracle_summary": {
+    "rows_read": 16,
+    "ready": 1,
+    "needs_review": 2,
+    "rejected": 11,
+    "blocked_by_parent": 2,
+    "verified_issue_types": [
+      "formula_error",
+      "merged_cell",
+      "unknown_header",
+      "unknown_sheet",
+      "duplicate_external_id",
+      "missing_reference",
+      "blocked_by_parent",
+      "amount_mismatch",
+      "invalid_date",
+      "invalid_enum",
+      "personal_data_mixed"
+    ]
+  },
+  "ek_b_cases_oracle": {
+    "G01": {
+      "first_import_inserted": 52,
+      "second_identical_import_inserted": 0,
+      "second_identical_import_updated": 52,
+      "mutated_payment_delta_try": 3500.0,
+      "mutated_invoice_delta_try": 2000.0
+    },
+    "G02": {
+      "known_sum_try": 0.0,
+      "missing_count": 1,
+      "explicit_zero_count": 1
+    },
+    "G03": {
+      "principal_try": 30000.0,
+      "partial_paid_try": 12000.0,
+      "remaining_try": 18000.0,
+      "after_reversal_remaining_try": 30000.0
+    },
+    "G04": {
+      "opening_try": 100000.0,
+      "inflow_try": 30000.0,
+      "outflow_try": 12000.0,
+      "closing_try": 118000.0,
+      "next_week_opening_try": 118000.0,
+      "missing_opening_closing_try": null
+    },
+    "G05": {
+      "invoice_1_gross_try": 20000.0,
+      "invoice_2_gross_try": 10000.0,
+      "bank_allocation_try": 24000.0,
+      "invoice_1_remaining_try": 0.0,
+      "invoice_2_remaining_try": 6000.0,
+      "after_reversal_total_remaining_try": 30000.0
+    },
+    "G06": {
+      "try_bucket": 200.0,
+      "usd_bucket": 100.0,
+      "usd_rate_try": 30.0,
+      "consolidated_with_rate_try": 3200.0,
+      "consolidated_without_rate_try": null,
+      "missing_fx_without_rate": ["USD"]
+    },
+    "G07": {
+      "before_midnight_utc_2026_11_27T20_59_59Z_istanbul_date": "2026-11-27",
+      "after_midnight_utc_2026_11_27T21_00_01Z_istanbul_date": "2026-11-28",
+      "holiday_2026_10_29_vuk18_effective": "2026-10-30",
+      "cutoff_2026_11_28_saturday_vuk18_effective": "2026-11-30",
+      "due_day_31_feb_2026": "2026-02-28",
+      "due_day_31_mar_2026": "2026-03-31",
+      "due_day_31_feb_2028_leap": "2028-02-29"
+    },
+    "G08": {
+      "available_minutes": 600,
+      "required_minutes": 450,
+      "utilization_pct": 75.0,
+      "distributable_cost_try": 9000.0,
+      "normal_break_even_tl_per_min": 15.0,
+      "overtime_break_even_tl_per_min": 13.3333,
+      "verdict": "mesaili_iyilestiriyor"
+    },
+    "G09": {
+      "investment_try": 120000.0,
+      "monthly_revenue_try": 5000.0,
+      "monthly_operating_cost_try": 3000.0,
+      "annual_net_benefit_try": 24000.0,
+      "simple_roi_pct": 20.0,
+      "payback_years": 5.0,
+      "missing_month_roi_pct": null
+    },
+    "G10": {
+      "journal_debit_try": 5000.0,
+      "journal_credit_try": 5000.0,
+      "post_storno_net_effect_try": 0.0,
+      "traceable_entries": 2
+    },
+    "G11": {
+      "stale_threshold_days": 45,
+      "sample_stale_age_days": 58,
+      "watermark_required": true,
+      "worker_restart_duplicate_executions": 0
+    },
+    "G12": {
+      "restored_v2_mapped_rows": 52,
+      "restored_bank_closing_try": 137000.0,
+      "restored_mizan_balanced_try": 1035200.0,
+      "same_physical_disk_accepted_as_offdevice": false
+    }
+  },
+  "verification_runs": {
+    "vitest": {
+      "test_file": "tests/fixtures/pr-golden/golden-oracle.test.ts",
+      "test_cases_passed": 45,
+      "test_cases_failed": 0,
+      "exit_code": 0
+    },
+    "typecheck": {
+      "exit_code": 0
+    },
+    "secret_exposure_scan": {
+      "script": "scripts/ci/verify-secret-exposure.ts",
+      "findings": 0,
+      "exit_code": 0
+    }
+  }
+}
