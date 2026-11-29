@@ -18,6 +18,7 @@ import {
   OPERATION_TYPE_LABEL,
   type WorkCenterOperationType,
 } from "@/lib/production/erp-lite";
+import { evaluateCapacityAllocationSummary } from "@/lib/production/shopfloor-capacity";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
 export const dynamic = "force-dynamic";
@@ -96,6 +97,13 @@ export default async function CapacityPage({
     ? allocations.filter((a) => a.capacity_model_name === selectedModel.name)
     : allocations;
   const chartAllocations = filteredAllocations.length > 0 ? filteredAllocations : allocations;
+  const allocationSummary = evaluateCapacityAllocationSummary(
+    chartAllocations,
+    selectedModel?.sheetId ?? null,
+  );
+  const missingTimePartCount = selectedModel?.missingPartCount ?? 0;
+  const horizonLabel =
+    allocationSummary.horizonBasis === "annual_legacy" ? "Yıllık" : "Aylık Plan";
 
   return (
     <>
@@ -332,7 +340,25 @@ export default async function CapacityPage({
 
       <Panel
         title="Kapasite Modeli Makine-Dakika Tahsisi (Seçili Vardiya Modeli)"
-        subtitle="Çalışma kitabından veya manuel modelden türetilen yıllık talep / mevcut dakika karşılaştırması"
+        subtitle={`Çalışma kitabından veya manuel modelden türetilen ${horizonLabel.toLowerCase()} talep, boş kapasite ve darboğaz karşılaştırması`}
+        right={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {allocationSummary.isOverCapacityBottleneck ? (
+              <Badge tone="red">
+                Aşırı Yük Darboğazı (+{(allocationSummary.overCapacityMinutes ?? 0).toLocaleString("tr-TR")} dk)
+              </Badge>
+            ) : allocationSummary.utilizationPct != null ? (
+              <Badge tone="green">
+                Doluluk %{allocationSummary.utilizationPct.toFixed(1)} · Boş {(allocationSummary.idleMinutes ?? 0).toLocaleString("tr-TR")} dk
+              </Badge>
+            ) : null}
+            {missingTimePartCount > 0 ? (
+              <Badge tone="amber">
+                {missingTimePartCount} parçada operasyon süresi eksik (needs_review)
+              </Badge>
+            ) : null}
+          </div>
+        }
       >
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -341,32 +367,56 @@ export default async function CapacityPage({
                 <th>Model</th>
                 <th>Operasyon</th>
                 <th className="text-right">Makine</th>
-                <th className="text-right">Yıllık Talep (Dk)</th>
-                <th className="text-right">Yıllık Mevcut (Dk)</th>
+                <th className="text-right">{horizonLabel} Talep (Dk)</th>
+                <th className="text-right">{horizonLabel} Mevcut (Dk)</th>
+                <th className="text-right">Boş Kapasite (Dk)</th>
                 <th className="text-right">Kullanım</th>
+                <th className="text-right">Darboğaz / Durum</th>
               </tr>
             </thead>
             <tbody>
-              {chartAllocations.map((row, index) => (
-                <tr
-                  key={`${row.capacity_model_name}-${row.operation_type}-${index}`}
-                  className="border-t"
-                  style={{ borderColor: "var(--line-faint)" }}
-                >
-                  <td className="py-2">{row.capacity_model_name}</td>
-                  <td>{row.operation_type}</td>
-                  <td className="text-right font-mono tabular-nums">{row.machine_count ?? "—"}</td>
-                  <td className="text-right font-mono tabular-nums">
-                    {row.demand_minutes?.toLocaleString("tr-TR") ?? "—"}
-                  </td>
-                  <td className="text-right font-mono tabular-nums">
-                    {row.available_minutes?.toLocaleString("tr-TR") ?? "—"}
-                  </td>
-                  <td className="text-right font-mono tabular-nums">
-                    {row.utilization_rate == null ? "—" : `%${(row.utilization_rate * 100).toFixed(1)}`}
-                  </td>
-                </tr>
-              ))}
+              {chartAllocations.map((row, index) => {
+                const overloaded =
+                  (row.utilization_rate != null && row.utilization_rate > 1) ||
+                  (row.over_capacity_minutes != null && row.over_capacity_minutes > 0);
+                return (
+                  <tr
+                    key={`${row.capacity_model_name}-${row.operation_type}-${index}`}
+                    className="border-t"
+                    style={{ borderColor: "var(--line-faint)" }}
+                  >
+                    <td className="py-2">{row.capacity_model_name}</td>
+                    <td>{row.operation_type}</td>
+                    <td className="text-right font-mono tabular-nums">{row.machine_count ?? "—"}</td>
+                    <td className="text-right font-mono tabular-nums">
+                      {row.demand_minutes?.toLocaleString("tr-TR") ?? "—"}
+                    </td>
+                    <td className="text-right font-mono tabular-nums">
+                      {row.available_minutes?.toLocaleString("tr-TR") ?? "—"}
+                    </td>
+                    <td className="text-right font-mono tabular-nums">
+                      {row.idle_minutes?.toLocaleString("tr-TR") ?? "—"}
+                    </td>
+                    <td
+                      className="text-right font-mono tabular-nums"
+                      style={{ color: overloaded ? "var(--neg)" : "var(--text-1)" }}
+                    >
+                      {row.utilization_rate == null ? "—" : `%${(row.utilization_rate * 100).toFixed(1)}`}
+                    </td>
+                    <td className="text-right">
+                      {overloaded ? (
+                        <Badge tone="red">
+                          Aşırı Yük (+{(row.over_capacity_minutes ?? 0).toLocaleString("tr-TR")} dk)
+                        </Badge>
+                      ) : row.utilization_rate == null ? (
+                        <Badge tone="neutral">Bilinmiyor</Badge>
+                      ) : (
+                        <Badge tone="green">Kapasite İçi</Badge>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -3,6 +3,7 @@
 // planned_qty, good_qty, scrap_qty, status, downtime_reason, operator_note, last_kiosk_event_at).
 // Kasa, banka, kredi, maaş, birim satış fiyatı veya ciro verisi ASLA sorgulanmaz ve gösterilmez.
 
+import { randomUUID } from "node:crypto";
 import Link from "@/components/ui/app-link";
 import { FolioQrBadgeSvg, RadialMeterSvg } from "@/components/charts/folio-visuals";
 import { Badge, type Tone } from "@/components/ui/badge";
@@ -271,6 +272,15 @@ export default async function ProductionKioskPage({
         </div>
       ) : null}
 
+      {!canOperateKiosk ? (
+        <div
+          data-testid="kiosk-readonly-role-notice"
+          className="rounded-[var(--radius-md)] border border-line bg-surface-2 px-4 py-2.5 text-xs text-tone-2"
+        >
+          <strong>Salt Okunur İzleme Modu:</strong> Bu oturum rolü aktif iş emirlerini izleyebilir; iş emri başlatma, üretim/fire adedi veya duruş bildirimi için operatör yetkisi gerekir.
+        </div>
+      ) : null}
+
       {/* Barkod / Karekod Okuyucu Girişi */}
       <Panel
         title="Barkod / Karekod Okuyucu Girişi"
@@ -427,6 +437,7 @@ export default async function ProductionKioskPage({
                         <form action={kioskStartWorkOrderAction}>
                           <input type="hidden" name="workOrderId" value={wo.id} />
                           <input type="hidden" name="codeFilter" value={codeFilter} />
+                          <input type="hidden" name="idempotencyKey" value={randomUUID()} />
                           <SubmitButton
                             pendingLabel="Başlatılıyor…"
                             className="button-accent min-h-[48px] w-full px-4 py-2.5 text-sm font-semibold"
@@ -443,6 +454,7 @@ export default async function ProductionKioskPage({
                       <form action={kioskCompleteWorkOrderAction}>
                         <input type="hidden" name="workOrderId" value={wo.id} />
                         <input type="hidden" name="codeFilter" value={codeFilter} />
+                        <input type="hidden" name="idempotencyKey" value={randomUUID()} />
                         <SubmitButton
                           pendingLabel="Tamamlanıyor…"
                           className="button-ghost min-h-[48px] w-full px-4 py-2.5 text-sm font-semibold text-pos"
@@ -459,6 +471,7 @@ export default async function ProductionKioskPage({
                     >
                       <input type="hidden" name="workOrderId" value={wo.id} />
                       <input type="hidden" name="codeFilter" value={codeFilter} />
+                      <input type="hidden" name="idempotencyKey" value={randomUUID()} />
                       <div className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-tone-2">
                         Üretim &amp; Fire Bildirimi (+Ekle)
                       </div>
@@ -523,6 +536,7 @@ export default async function ProductionKioskPage({
                       <form action={kioskReportDowntimeAction} className="mt-2.5 space-y-2">
                         <input type="hidden" name="workOrderId" value={wo.id} />
                         <input type="hidden" name="codeFilter" value={codeFilter} />
+                        <input type="hidden" name="idempotencyKey" value={randomUUID()} />
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                           <label className="flex flex-col gap-1 text-xs font-medium text-tone-2">
                             <span>Duruş Süresi (dk)</span>

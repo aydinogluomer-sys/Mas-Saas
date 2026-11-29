@@ -1,0 +1,304 @@
+{
+  "schema_version": "mas-f5.1-capacity-and-kiosk-evidence-v1",
+  "metadata": {
+    "phase": "F5",
+    "feature": "F5.1",
+    "title": "Kapasite ve Kiosk — Parça/Operasyon Süreleri, Makine Yükü/Doluluk/Darboğaz (G08), Vardiya Değişimi, Eksik Süre (BOŞ != SIFIR), Çift Kayıt Kalkanı ve 5-Rol Kiosk RBAC/RLS/İdempotency Doğrulaması",
+    "executed_at": "2026-11-29T03:45:00+03:00",
+    "base_sha": "97f8c25be884788fc43fd76d35b895d20eb1af34",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.md",
+      "docs/release-evidence/pr-2026-11-28/F2.8-receipt-and-f2-phase-gate.md"
+    ],
+    "authorized_write_paths": [
+      "src/app/(dashboard)/production/actions.ts",
+      "src/app/(dashboard)/production/capacity/page.tsx",
+      "src/app/(dashboard)/production/kiosk/actions.ts",
+      "src/app/(dashboard)/production/kiosk/page.tsx",
+      "src/lib/production/kiosk-workflow.ts",
+      "src/lib/production/shopfloor-capacity.ts",
+      "tests/production/f51-capacity-and-kiosk.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.json",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.md"
+    ],
+    "untouched_protected_paths": [
+      "src/lib/production/actual-cost-bridge.ts",
+      "src/lib/production/capex-roi.ts",
+      "src/lib/production/engine.ts",
+      "src/lib/production/rules.ts",
+      "src/app/(dashboard)/production/page.tsx"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_g08_capacity_operations_idle_and_bottleneck_parity": {
+      "gap_closed": "G08 & Sekme 14 (14_KAPASITE Torna/Freze/Diğer Operasyon Yükü, %75 Doluluk, 150 dk Boş Kapasite ve >%100 Darboğaz İşareti)",
+      "files": [
+        "src/lib/production/shopfloor-capacity.ts",
+        "src/app/(dashboard)/production/actions.ts",
+        "src/app/(dashboard)/production/capacity/page.tsx",
+        "tests/production/f51-capacity-and-kiosk.test.ts"
+      ],
+      "g08_verified_metrics": {
+        "available_machine_minutes_normal": 600,
+        "available_machine_minutes_overtime": 840,
+        "torna_demand_minutes": 270,
+        "freze_demand_minutes": 180,
+        "total_required_machine_minutes": 450,
+        "torna_utilization_ratio": 0.45,
+        "freze_utilization_ratio": 0.3,
+        "total_utilization_ratio": 0.75,
+        "total_utilization_pct": 75,
+        "spare_idle_minutes": 150,
+        "over_capacity_minutes": 0,
+        "is_over_capacity_bottleneck": false,
+        "horizon_basis": "monthly_plan"
+      },
+      "overload_and_other_operation_verified_case": {
+        "parts": [
+          {
+            "part_code": "MAS-OVL-01",
+            "quantity": 50,
+            "torna_minutes": 6,
+            "freze_minutes": 4,
+            "other_operation_minutes": 5,
+            "required_minutes": 750
+          }
+        ],
+        "available_minutes": 600,
+        "total_demand_minutes": 750,
+        "utilization_ratio": 1.25,
+        "utilization_pct": 125,
+        "idle_minutes": 0,
+        "over_capacity_minutes": 150,
+        "is_over_capacity_bottleneck": true,
+        "chart_overload_annotation": "Kapasite aşıldı"
+      }
+    },
+    "2_shift_workday_efficiency_determinism_and_manual_sync": {
+      "gap_closed": "F5.1 Vardiya Değişimi (1 Vardiya -> 2 Vardiya / Gün / Verim) ve Manuel Kapasite/Parça Eylemlerinde machine_minute_allocations Senkronizasyonu",
+      "files": [
+        "src/lib/production/shopfloor-capacity.ts",
+        "src/app/(dashboard)/production/actions.ts",
+        "tests/production/f51-capacity-and-kiosk.test.ts"
+      ],
+      "verified_transitions": {
+        "v2_workbook_shift_double": {
+          "shift_1_available_minutes": 600,
+          "shift_1_utilization_ratio": 1.25,
+          "shift_1_bottleneck": true,
+          "shift_2_available_minutes": 1200,
+          "shift_2_utilization_ratio": 0.625,
+          "shift_2_idle_minutes": 450,
+          "shift_2_bottleneck": false
+        },
+        "manual_capacity_parameter_action": {
+          "shift_1_20d_80pct_monthly_minutes": 7680,
+          "shift_1_annual_minutes": 92160,
+          "shift_1_utilization_ratio": 0.0977,
+          "shift_2_22d_85pct_monthly_minutes": 17952,
+          "shift_2_annual_minutes": 215424,
+          "shift_2_utilization_ratio": 0.0418,
+          "capacity_model_row_count_after_upsert": 1
+        },
+        "work_center_shift_transition": {
+          "work_center_code": "WC-TORNA",
+          "shift_1_net_capacity_minutes": 16896,
+          "shift_1_planned_load_pct": 50.01,
+          "shift_2_net_capacity_minutes": 33792,
+          "shift_2_planned_load_pct": 25.01
+        }
+      }
+    },
+    "3_blank_not_zero_and_zero_duplicate_idempotency": {
+      "gap_closed": "F5.1 Eksik Süre (BLANK != ZERO) ve Tekrar Yükleme / Gönderimde Sıfır Kopya",
+      "verified_guarantees": {
+        "v2_null_operation_row_MAS_KP_300": "import_rows mapping_status = 'needs_review', mapping_reviews issue_type = 'missing_operation_time' (status = 'open'), domain production_parts tablosuna 0 dk olarak yazılmaz",
+        "db_null_operation_part_MAS_NULL_OP": "part_profitability_runs.missing_operation_time = true, confidence = 'needs_review', total_allocated_cost = null, total_margin = null, demand.missingPartCount = 1",
+        "v2_second_pass_reupload": {
+          "production_parts": { "inserted": 0, "updated": 2, "total_rows": 2 },
+          "capacity_models_total_rows": 2,
+          "machine_minute_allocations_total_rows": 6
+        },
+        "manual_part_and_work_center_re_upsert_duplicates": 0,
+        "duplicate_work_order_no_rejected_by_unique_constraint": true
+      }
+    },
+    "4_shopfloor_kiosk_5_role_rbac_rls_idempotency_and_zero_ledger_mutation": {
+      "gap_closed": "F5.1 /production/kiosk 5-Rol RBAC + PostgreSQL 16 RLS (42501) + Eşzamanlı Çift Tıklama İdempotency + Sıfır Finansal Defter Mutasyonu",
+      "files": [
+        "src/lib/production/kiosk-workflow.ts",
+        "src/app/(dashboard)/production/kiosk/actions.ts",
+        "src/app/(dashboard)/production/kiosk/page.tsx",
+        "tests/production/f51-capacity-and-kiosk.test.ts"
+      ],
+      "role_matrix_verified": {
+        "viewer": {
+          "can_see_kiosk_route": true,
+          "readonly_banner_rendered": true,
+          "server_action_mutation": "FORBIDDEN (0 DB queries)",
+          "postgres_rls_work_orders_write": "REFUSED (SQLSTATE 42501)",
+          "postgres_rls_audit_logs_insert": "REFUSED (SQLSTATE 42501)"
+        },
+        "finance_approver": {
+          "can_see_kiosk_route": true,
+          "readonly_banner_rendered": true,
+          "server_action_mutation": "FORBIDDEN (0 DB queries)",
+          "postgres_rls_work_orders_write": "REFUSED (SQLSTATE 42501)",
+          "postgres_rls_audit_logs_insert": "REFUSED (SQLSTATE 42501)"
+        },
+        "finance_operator": {
+          "can_see_kiosk_route": true,
+          "server_action_mutation": "ALLOWED",
+          "postgres_rls_work_orders_insert_update": "ALLOWED",
+          "postgres_rls_work_orders_delete": "REFUSED (SQLSTATE 42501)",
+          "postgres_rls_work_centers_write": "REFUSED (SQLSTATE 42501)"
+        },
+        "finance_manager": {
+          "can_see_kiosk_route": true,
+          "server_action_mutation": "ALLOWED",
+          "postgres_rls_work_orders_insert_update": "ALLOWED"
+        },
+        "admin": {
+          "can_see_kiosk_route": true,
+          "server_action_mutation": "ALLOWED",
+          "postgres_rls_work_orders_insert_update": "ALLOWED"
+        }
+      },
+      "kiosk_operator_e2e_and_double_click_idempotency": {
+        "work_order_no": "WO-F51-KIOSK-01",
+        "planned_qty": 50,
+        "planned_minutes": 250,
+        "concurrent_double_click_pairs_tested": 4,
+        "final_status": "completed",
+        "final_good_qty": 45,
+        "final_scrap_qty": 5,
+        "final_actual_run_minutes": 225,
+        "final_downtime_minutes": 25,
+        "verified_live_oee": {
+          "availability_pct": 90,
+          "performance_pct": 100,
+          "quality_pct": 90,
+          "oee_pct": 81
+        },
+        "post_completion_mutation_guard": "CONFLICT (reopen/output/downtime/complete on completed work order rejected)",
+        "audit_logs_created_exact_count": 4,
+        "audit_actions_in_order": [
+          "kiosk_start_work_order",
+          "kiosk_record_output_and_scrap",
+          "kiosk_report_downtime",
+          "kiosk_complete_work_order"
+        ],
+        "financial_ledger_tables_mutated": 0,
+        "financial_tables_verified_unchanged": [
+          "payments",
+          "payment_instances",
+          "invoices",
+          "invoice_lines",
+          "management_journal_entries",
+          "management_journal_lines",
+          "cash_accounts",
+          "bank_accounts",
+          "bank_transactions",
+          "checks",
+          "loans"
+        ]
+      }
+    }
+  },
+  "disposable_db_lifecycle": {
+    "disposable_db_name": "mas_radar_f51_verify",
+    "live_db_name_untouched": "mas_radar_dev",
+    "postgres_server_version": "16.14",
+    "migrations_applied": 125,
+    "latest_migration": "0125",
+    "rls_verified_roles": [
+      "mas_radar_viewer",
+      "mas_radar_finance_operator",
+      "mas_radar_finance_approver",
+      "mas_radar_finance_manager",
+      "mas_radar_admin"
+    ],
+    "dropped_with_force": true,
+    "post_drop_pg_database_count": 0
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\eslint\\bin\\eslint.js src/lib/production/shopfloor-capacity.ts src/lib/production/kiosk-workflow.ts src/app/(dashboard)/production/actions.ts src/app/(dashboard)/production/capacity/page.tsx src/app/(dashboard)/production/kiosk/actions.ts src/app/(dashboard)/production/kiosk/page.tsx tests/production/f51-capacity-and-kiosk.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f51_verify> DATABASE_URL=<swapped:mas_radar_f51_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f51_verify> DATABASE_URL=<swapped:mas_radar_f51_verify> node .\\node_modules\\vitest\\vitest.mjs run --pool=forks --maxWorkers=1 --fileParallelism=false tests/production/f51-capacity-and-kiosk.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 7,
+      "tests_skipped": 0
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/security/action-role-gates.test.ts src/lib/production/rules.test.ts",
+      "exit": 0,
+      "test_files": 2,
+      "tests_passed": 37,
+      "tests_skipped": 0
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "button_labels_preserved": "Görünür düğme ve bağlantı etiketlerinin tamamı (/production, /production/capacity, /production/kiosk) değiştirilmeden korundu.",
+    "protected_modules_untouched": "actual-cost-bridge.ts (F5.2) ve capex-roi.ts (F5.3) modüllerine dokunulmadı.",
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu worktree'deki F5.1 değişiklikleri kamuya açık bir staging hedefine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F5.2",
+        "summary": "Fiili 7xx yönetim defteri gider köprüsü (actual-cost-bridge.ts), maliyet dağıtım sürücüsü, TL/dk başabaş ve ürün/proje/parça kârlılığının doğrulanması."
+      },
+      {
+        "target_card": "F8.1",
+        "summary": "src/lib/production/engine.ts#syncV2ProductionModelsWithClient (F5.1 write_paths dışı) içinde 15_MALIYET sekmesi olmadan yalnız 14_KAPASITE yeniden yüklendiğinde mevcut monthly_minutes önbelleğinin vardiya/gün türetiminden önce gelmesi durumunun tek doğruluk kaynağı altında uzlaştırılması."
+      },
+      {
+        "target_card": "F7.5",
+        "summary": "/production/capacity ve /production/kiosk ekranlarının üretim derlemesinde tarayıcı ve etkileşim manifesti (interaction:test) üzerinden görsel QA doğrulaması."
+      }
+    ]
+  }
+}

@@ -33,6 +33,7 @@ import {
   upsertInventoryItem,
   upsertWorkCenter,
 } from "@/lib/production/erp-lite";
+import { syncCapacityMinuteAllocations } from "@/lib/production/shopfloor-capacity";
 import { formObject, parseOrThrow } from "@/lib/validation";
 import { z } from "zod";
 
@@ -82,9 +83,10 @@ export async function upsertCapacityParameterAction(formData: FormData): Promise
     safeRedirectPath(formData.get("backTo"), "/production"),
   );
   const back = safeRedirectPath(formData.get("backTo"), "/production");
+  const pool = getPool();
   try {
-    await upsertCapacityModelManual(
-      getPool(),
+    const modelId = await upsertCapacityModelManual(
+      pool,
       {
         name: String(formData.get("name") ?? "").trim(),
         scenarioType: String(formData.get("scenarioType") ?? "normal"),
@@ -98,6 +100,7 @@ export async function upsertCapacityParameterAction(formData: FormData): Promise
       },
       session.id,
     );
+    await syncCapacityMinuteAllocations(pool, modelId);
   } catch (e) {
     if (e instanceof DomainError) redirect(`${back}?error=${encodeURIComponent(e.message)}`);
     throw e;
@@ -191,10 +194,11 @@ export async function upsertProductionPartAction(formData: FormData): Promise<vo
     safeRedirectPath(formData.get("backTo"), "/production/costs"),
   );
   const back = safeRedirectPath(formData.get("backTo"), "/production/costs");
+  const pool = getPool();
   try {
     const parsed = parseOrThrow(partFormSchema, formObject(formData), "Üretim parçası formu");
     await upsertProductionPartManual(
-      getPool(),
+      pool,
       {
         id: parsed.id || null,
         partCode: parsed.partCode || null,
@@ -209,6 +213,7 @@ export async function upsertProductionPartAction(formData: FormData): Promise<vo
       },
       session.id,
     );
+    await syncCapacityMinuteAllocations(pool);
   } catch (e) {
     if (e instanceof DomainError) redirect(`${back}?error=${encodeURIComponent(e.message)}`);
     throw e;
@@ -234,10 +239,11 @@ export async function upsertOperationRatesAction(formData: FormData): Promise<vo
     safeRedirectPath(formData.get("backTo"), "/production/costs"),
   );
   const back = safeRedirectPath(formData.get("backTo"), "/production/costs");
+  const pool = getPool();
   try {
     const parsed = parseOrThrow(operationRatesFormSchema, formObject(formData), "Dakika tarifesi formu");
-    await upsertOperationRatesManual(
-      getPool(),
+    const out = await upsertOperationRatesManual(
+      pool,
       {
         scenarioType: parsed.scenarioType,
         tornaRateTLPerMin: optNum(parsed.tornaRateTLPerMin ?? null),
@@ -249,6 +255,7 @@ export async function upsertOperationRatesAction(formData: FormData): Promise<vo
       },
       session.id,
     );
+    await syncCapacityMinuteAllocations(pool, out.capacityModelId);
   } catch (e) {
     if (e instanceof DomainError) redirect(`${back}?error=${encodeURIComponent(e.message)}`);
     throw e;
