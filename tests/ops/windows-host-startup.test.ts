@@ -25,10 +25,8 @@ vi.mock("@/lib/db", async (importOriginal) => {
 import { readExpectedSchemaManifest } from "@/lib/db/schema-parity";
 import { GET as getHealth } from "@/app/health/route";
 import { GET as getReady } from "@/app/ready/route";
-import {
-  GET as getVersion,
-  resetVersionGitHeadCacheForTests,
-} from "@/app/version/route";
+import { GET as getVersion } from "@/app/version/route";
+import { resetVersionGitHeadCacheForTests } from "@/lib/ops/version-provenance";
 import {
   CANONICAL_PG_BIN_DIR,
   CANONICAL_PG_DATA_DIR,

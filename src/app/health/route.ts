@@ -171,7 +171,9 @@ async function readWorkerDiagnostics(): Promise<WorkerHealthDiagnostics> {
   }
 }
 
-export async function GET(request?: Request) {
+export async function GET(): Promise<NextResponse>;
+export async function GET(request: Request): Promise<NextResponse>;
+export async function GET(request?: Request): Promise<NextResponse> {
   const startedAt = Date.now();
   const requestId = request?.headers
     ? readOrCreateCorrelationId(request.headers)
