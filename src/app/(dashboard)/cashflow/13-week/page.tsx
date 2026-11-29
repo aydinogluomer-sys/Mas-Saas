@@ -35,6 +35,7 @@ const CURRENCY_TABS = [
   { key: "TRY", label: "TRY" },
   { key: "USD", label: "USD" },
   { key: "EUR", label: "EUR" },
+  { key: "GBP", label: "GBP" },
   { key: "CONSOLIDATED", label: "Konsolide TRY" },
 ] as const;
 
@@ -90,7 +91,7 @@ export default async function Rolling13WeekForecastPage({
     ? (rawCurrency as CurrencyTabKey)
     : "TRY";
   const isConsolidated = currencyTab === "CONSOLIDATED";
-  const displayCurrency: "TRY" | "USD" | "EUR" = isConsolidated ? "TRY" : currencyTab;
+  const displayCurrency: "TRY" | "USD" | "EUR" | "GBP" = isConsolidated ? "TRY" : currencyTab;
   const dbtMode = sp.dbtMode === "p75" ? "p75" : "median";
 
   const session = await getRequestUser();
@@ -120,7 +121,10 @@ export default async function Rolling13WeekForecastPage({
             totalInflow: number;
             totalOutflow: number;
             unknownOpeningCount: number;
+            unknownAmountCount?: number;
           }>,
+          scopeComplete: forecast.unknownOpeningCount === 0,
+          missingFxCurrencies: [] as string[],
         })),
     listFrozen13wSnapshots(pool, displayCurrency, 12),
     load13wOperationalInputs(pool),
@@ -211,7 +215,7 @@ export default async function Rolling13WeekForecastPage({
   const fmt = (val: number | null) =>
     val === null ? "Bilinmiyor (FIN-03)" : formatMoney(val, displayCurrency);
 
-  // Sum category totals with exact decimal arithmetic for 13W Liquidity Bridge Waterfall
+  // Exact 8-category partition with Big.js so chart steps & weekly table columns ALWAYS sum to netFlow / endingCash
   const sumCat = (side: "inflowByCategory" | "outflowByCategory", cat: (typeof ALL_CATEGORIES)[number]) =>
     money(
       forecast.weeks
@@ -219,52 +223,63 @@ export default async function Rolling13WeekForecastPage({
         .toString(),
     );
 
-  const arAndPosInflow = money(
+  const arAndPosNet = money(
     decimal(sumCat("inflowByCategory", "contracted_ar"))
       .plus(decimal(sumCat("inflowByCategory", "behavioral_ar")))
+      .minus(decimal(sumCat("outflowByCategory", "contracted_ar")))
+      .minus(decimal(sumCat("outflowByCategory", "behavioral_ar")))
       .toString(),
   );
-  const apScheduledCardOutflow = money(
-    decimal(sumCat("outflowByCategory", "open_ap"))
-      .plus(decimal(sumCat("outflowByCategory", "scheduled_payment")))
+  const apScheduledCardNet = money(
+    decimal(sumCat("inflowByCategory", "open_ap"))
+      .plus(decimal(sumCat("inflowByCategory", "scheduled_payment")))
+      .minus(decimal(sumCat("outflowByCategory", "open_ap")))
+      .minus(decimal(sumCat("outflowByCategory", "scheduled_payment")))
       .toString(),
   );
   const checkAndLoanNet = money(
     decimal(sumCat("inflowByCategory", "check_maturity"))
+      .plus(decimal(sumCat("inflowByCategory", "loan_installment")))
       .minus(decimal(sumCat("outflowByCategory", "check_maturity")))
       .minus(decimal(sumCat("outflowByCategory", "loan_installment")))
       .toString(),
   );
   const taxAndManualNet = money(
-    decimal(sumCat("inflowByCategory", "manual_override"))
+    decimal(sumCat("inflowByCategory", "statutory_tax_sgk"))
+      .plus(decimal(sumCat("inflowByCategory", "manual_override")))
       .minus(decimal(sumCat("outflowByCategory", "statutory_tax_sgk")))
       .minus(decimal(sumCat("outflowByCategory", "manual_override")))
       .toString(),
   );
+
+  const totalUnknownChartItems =
+    forecast.unknownOpeningCount + forecast.unknownAmountCount + unconvertibleFx.length;
 
   const liquidityBridgeModel =
     forecast.openingCash !== null && forecast.endingCash !== null
       ? waterfallModel({
           title: `13 Haftalık Nakit Köprüsü (${isConsolidated ? "Konsolide TRY" : displayCurrency})`,
           description:
-            "Açılış kasa/banka bakiyesinden 13. hafta sonu kapanış nakdine geçiş (Alacak & POS, Borç & Kurumsal Kart, Çek & Kredi, Vergi/SGK/Bordro)",
+            unconvertibleFx.length > 0
+              ? `Açılış kasa/banka bakiyesinden 13. hafta sonu kapanış nakdine geçiş (Kapsam Eksik — kursuz döviz hariç: ${unconvertibleFx.map((u) => u.currency).join(", ")})`
+              : "Açılış kasa/banka bakiyesinden 13. hafta sonu kapanış nakdine geçiş (Alacak & POS, Borç & Kurumsal Kart, Çek & Kredi, Vergi/SGK/Bordro)",
           format: "currency",
           asOf: forecast.asOfDate,
           sourceLabel: "13 Haftalık Doğrudan Likidite Motoru",
-          unknownCount: forecast.unknownOpeningCount,
+          unknownCount: totalUnknownChartItems,
           steps: [
             { key: "opening", label: "Açılış Kasa", value: forecast.openingCash, kind: "start" },
             {
               key: "ar_pos",
               label: "Alacak & POS (+)",
-              value: arAndPosInflow,
-              kind: "increase",
+              value: arAndPosNet,
+              kind: arAndPosNet >= 0 ? "increase" : "decrease",
             },
             {
               key: "ap_card",
               label: "Borç, Planlı & Kart (-)",
-              value: -apScheduledCardOutflow,
-              kind: "decrease",
+              value: apScheduledCardNet,
+              kind: apScheduledCardNet >= 0 ? "increase" : "decrease",
             },
             {
               key: "check_loan",
@@ -341,12 +356,23 @@ export default async function Rolling13WeekForecastPage({
                 {tab.label}
               </Link>
             ))}
-            <Badge tone={forecast.firstFloorBreachWeekStart ? "red" : "green"} dot>
+            <Badge
+              tone={
+                forecast.unknownOpeningCount > 0 || unconvertibleFx.length > 0
+                  ? "amber"
+                  : forecast.firstFloorBreachWeekStart
+                    ? "red"
+                    : "green"
+              }
+              dot
+            >
               {forecast.unknownOpeningCount > 0
                 ? `${forecast.unknownOpeningCount} hesapta açılış bakiyesi bilinmiyor`
-                : forecast.firstFloorBreachWeekStart
-                  ? `İlk taban ihlali: ${forecast.firstFloorBreachWeekStart}`
-                  : "13 hafta boyunca kasa tabanı korunuyor"}
+                : unconvertibleFx.length > 0
+                  ? `Kapsam eksik (kursuz döviz: ${unconvertibleFx.map((u) => u.currency).join(", ")})`
+                  : forecast.firstFloorBreachWeekStart
+                    ? `İlk taban ihlali: ${forecast.firstFloorBreachWeekStart}`
+                    : "13 hafta boyunca kasa tabanı korunuyor"}
             </Badge>
           </div>
         }
@@ -391,11 +417,15 @@ export default async function Rolling13WeekForecastPage({
           </div>
           {unconvertibleFx.length > 0 ? (
             <p className="mt-1.5 text-warn">
-              <strong>Dönüştürülemeyen Döviz Uyarısı (`unconvertible_fx`):</strong>{" "}
+              <strong>Dönüştürülemeyen Döviz Uyarısı (`unconvertible_fx` · Kapsam Eksik):</strong>{" "}
               {unconvertibleFx
                 .map(
                   (u) =>
-                    `${u.currency} (Giriş: +${formatMoney(u.totalInflow, u.currency)}, Çıkış: -${formatMoney(u.totalOutflow, u.currency)})`,
+                    `${u.currency} (Açılış: ${
+                      u.openingCash === null ? "Bilinmiyor (FIN-03)" : formatMoney(u.openingCash, u.currency)
+                    }, Giriş: +${formatMoney(u.totalInflow, u.currency)}, Çıkış: -${formatMoney(u.totalOutflow, u.currency)}${
+                      (u.unknownAmountCount ?? 0) > 0 ? `, Belirsiz Kalem: ${u.unknownAmountCount}` : ""
+                    })`,
                 )
                 .join(" · ")}{" "}
               için `fx_rate_snapshots` tablosunda güncel TCMB kuru bulunamadı; 1:1 varsayım yapılmamış ve konsolide TRY toplamına sessizce katılmamıştır.
@@ -409,11 +439,13 @@ export default async function Rolling13WeekForecastPage({
         <KeyStat
           label={`Açılış Kasa/Banka (${isConsolidated ? "Konsolide TRY" : displayCurrency})`}
           value={fmt(forecast.openingCash)}
-          tone={forecast.openingCash === null ? "warn" : "info"}
+          tone={forecast.openingCash === null || unconvertibleFx.length > 0 ? "warn" : "info"}
           sub={
             forecast.unknownOpeningCount > 0
               ? `${forecast.unknownOpeningCount} aktif hesapta açılış bakiyesi NULL`
-              : `Referans: ${forecast.asOfDate}`
+              : unconvertibleFx.length > 0
+                ? `Kapsam eksik (${unconvertibleFx.map((u) => u.currency).join(", ")} hariç) · ${forecast.asOfDate}`
+                : `Referans: ${forecast.asOfDate}`
           }
         />
         <KeyStat
@@ -510,30 +542,84 @@ export default async function Rolling13WeekForecastPage({
         </div>
       </div>
 
-      {/* Zero Today-Cliff Banner: Overdue Unscheduled Receivables */}
-      {forecast.overdueUnscheduledCount > 0 ? (
+      {/* Zero Today-Cliff Banner: Overdue Unscheduled & Doubtful Receivables */}
+      {forecast.overdueUnscheduledCount > 0 || forecast.doubtfulExcludedCount > 0 ? (
+        <div className="rounded border border-warn/40 bg-warn/10 px-3.5 py-2.5 text-xs" style={{ color: "var(--text-1)" }}>
+          {forecast.overdueUnscheduledCount > 0 ? (
+            <div>
+              <div className="font-semibold text-warn">
+                Takvime Bağlanmamış Gecikmiş Alacak Uyarısı ({forecast.overdueUnscheduledCount} fatura ·{" "}
+                {formatMoney(forecast.overdueUnscheduledAmount, displayCurrency)})
+              </div>
+              <p className="mt-0.5" style={{ color: "var(--text-2)" }}>
+                Vadesi geçmiş ve aktif ödeme sözü (`promise_to_pay`) bulunmayan bu alacaklar, 1. haftada sahte nakit
+                bolluğu yaratmamak için 13 haftalık nakit girişine <strong>dahil edilmemiştir</strong>. Tahsilat
+                tarihi netleştiğinde ödeme sözü girerek haftalık projeksiyona dahil edebilirsiniz.
+              </p>
+            </div>
+          ) : null}
+          {forecast.doubtfulExcludedCount > 0 ? (
+            <p className={forecast.overdueUnscheduledCount > 0 ? "mt-1.5 border-t border-warn/30 pt-1.5" : undefined} style={{ color: "var(--text-2)" }}>
+              <strong className="text-neg">
+                Şüpheli Alacak İstisnası ({forecast.doubtfulExcludedCount} fatura ·{" "}
+                {formatMoney(forecast.doubtfulExcludedAmount, displayCurrency)}):
+              </strong>{" "}
+              `bad_debt` işaretli alacaklar nakit giriş projeksiyonundan hariç tutulmuştur.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* G02 BLANK != ZERO Banner: Scheduled Payment Instances with NULL Amount */}
+      {forecast.unknownAmountCount > 0 ? (
         <div className="rounded border border-warn/40 bg-warn/10 px-3.5 py-2.5 text-xs" style={{ color: "var(--text-1)" }}>
           <div className="font-semibold text-warn">
-            Takvime Bağlanmamış Gecikmiş Alacak Uyarısı ({forecast.overdueUnscheduledCount} fatura ·{" "}
-            {formatMoney(forecast.overdueUnscheduledAmount, displayCurrency)})
+            Tutarı Belirsiz Planlı Kalem Uyarısı — G02 `BLANK != ZERO` ({forecast.unknownAmountCount} kalem)
           </div>
           <p className="mt-0.5" style={{ color: "var(--text-2)" }}>
-            Vadesi geçmiş ve aktif ödeme sözü (`promise_to_pay`) bulunmayan bu alacaklar, 1. haftada sahte nakit
-            bolluğu yaratmamak için 13 haftalık nakit girişine <strong>dahil edilmemiştir</strong>. Tahsilat
-            tarihi netleştiğinde ödeme sözü girerek haftalık projeksiyona dahil edebilirsiniz.
+            Tutarı henüz kesinleşmemiş (`amount IS NULL`) planlı kalemler sıfır (`0,00`) kabul edilmez ve doğrulanmış net
+            harekete karıştırılmaz:{" "}
+            <span className="font-mono">
+              {forecast.unknownAmountItems
+                .slice(0, 5)
+                .map((u) => `H${u.weekIndex} ${u.dueDate}: ${u.label}`)
+                .join(" · ")}
+              {forecast.unknownAmountItems.length > 5 ? ` (+${forecast.unknownAmountItems.length - 5} diğer)` : ""}
+            </span>
           </p>
         </div>
       ) : null}
 
-      {/* 13W Liquidity Bridge Waterfall Chart */}
-      {liquidityBridgeModel ? (
-        <Panel
-          title="13 Haftalık Nakit Köprüsü Şelalesi (Waterfall)"
-          subtitle="Açılış kasasından 13. hafta sonu kapanış nakdine kategori bazlı kümülatif geçiş"
-        >
-          <WaterfallChart model={liquidityBridgeModel} exportKey="nakit_koprusu_13h" />
-        </Panel>
+      {/* 09_SIPARISLER Commercial Commitments Memo (Never Double-Counted with 08_FATURALAR) */}
+      {(forecast.unbilledOrderCommitmentCount ?? 0) > 0 || (forecast.invoicedOrdersExcludedCount ?? 0) > 0 ? (
+        <div className="rounded border px-3.5 py-2 text-xs" style={CARD_STYLE}>
+          <span className="font-semibold">Ticari Sipariş Taahhütleri (`09_SIPARISLER` · Çift Sayım Kalkanı):</span>{" "}
+          <span style={{ color: "var(--text-2)" }}>
+            Henüz faturalanmamış açık sipariş: <strong>{forecast.unbilledOrderCommitmentCount ?? 0}</strong> adet (
+            {formatMoney(forecast.unbilledOrderCommitmentAmount ?? 0, displayCurrency)}) · Faturalandığı için (`08_FATURALAR`)
+            dışlanan sipariş: <strong>{forecast.invoicedOrdersExcludedCount ?? 0}</strong> adet. Sipariş taahhütleri fatura
+            kesilene kadar haftalık kasa bakiyesine çift sayılmaz.
+          </span>
+        </div>
       ) : null}
+
+      {/* 13W Liquidity Bridge Waterfall Chart (FIN-03 Null-Safe) */}
+      <Panel
+        title="13 Haftalık Nakit Köprüsü Şelalesi (Waterfall)"
+        subtitle="Açılış kasasından 13. hafta sonu kapanış nakdine kategori bazlı kümülatif geçiş"
+      >
+        {liquidityBridgeModel ? (
+          <WaterfallChart model={liquidityBridgeModel} exportKey="nakit_koprusu_13h" />
+        ) : (
+          <EmptyState>
+            FIN-03 Açılış Bakiyesi Kilidi: {forecast.unknownOpeningCount} aktif kasa/banka hesabında açılış bakiyesi{" "}
+            <code>NULL</code> olduğu için sahte <code>0,00</code> bakiye çizgisi üretilmemiştir. Doğrulanmış 13 haftalık
+            net hareket: +{formatMoney(forecast.totalInflow, displayCurrency)} giriş / -
+            {formatMoney(forecast.totalOutflow, displayCurrency)} çıkış ={" "}
+            {formatMoney(forecast.totalNetFlow, displayCurrency)}.
+          </EmptyState>
+        )}
+      </Panel>
 
       {/* Controls Bar: Refresh + Freeze Snapshot + Manual Override */}
       <Panel
@@ -821,6 +907,7 @@ export default async function Rolling13WeekForecastPage({
                     <option value="TRY">TRY</option>
                     <option value="USD">USD</option>
                     <option value="EUR">EUR</option>
+                    <option value="GBP">GBP</option>
                   </select>
                 </div>
                 <SubmitButton
@@ -911,6 +998,7 @@ export default async function Rolling13WeekForecastPage({
                   <option value="TRY">TRY</option>
                   <option value="USD">USD</option>
                   <option value="EUR">EUR</option>
+                  <option value="GBP">GBP</option>
                 </select>
                 <SubmitButton
                   pendingLabel="Kaydediliyor…"
@@ -939,7 +1027,7 @@ export default async function Rolling13WeekForecastPage({
                           {OBLIGATION_LABELS[r.obligationKind] ?? r.obligationKind} · {r.dueDate}
                         </span>
                         <span className="font-mono text-neg">
-                          -{formatMoney(r.accruedAmount - r.paidAmount, r.currency)}
+                          -{formatMoney(money(decimal(r.accruedAmount).minus(decimal(r.paidAmount)).toString()), r.currency)}
                         </span>
                       </li>
                     ))}
@@ -981,7 +1069,7 @@ export default async function Rolling13WeekForecastPage({
                           {r.cardName ?? "Kart"} · Son Öd: {r.dueDate}
                         </span>
                         <span className="font-mono text-neg">
-                          -{formatMoney(r.statementAmount - r.paidAmount, r.currency)}
+                          -{formatMoney(money(decimal(r.statementAmount).minus(decimal(r.paidAmount)).toString()), r.currency)}
                         </span>
                       </li>
                     ))}
@@ -1019,24 +1107,30 @@ export default async function Rolling13WeekForecastPage({
             </thead>
             <tbody className="divide-y text-xs" style={{ borderColor: "var(--line)" }}>
               {forecast.weeks.map((w) => {
-                const arIn = money(
+                const arNet = money(
                   decimal(w.inflowByCategory.contracted_ar)
                     .plus(decimal(w.inflowByCategory.behavioral_ar))
+                    .minus(decimal(w.outflowByCategory.contracted_ar))
+                    .minus(decimal(w.outflowByCategory.behavioral_ar))
                     .toString(),
                 );
-                const apOut = money(
-                  decimal(w.outflowByCategory.open_ap)
-                    .plus(decimal(w.outflowByCategory.scheduled_payment))
+                const apScheduledNet = money(
+                  decimal(w.inflowByCategory.open_ap)
+                    .plus(decimal(w.inflowByCategory.scheduled_payment))
+                    .minus(decimal(w.outflowByCategory.open_ap))
+                    .minus(decimal(w.outflowByCategory.scheduled_payment))
                     .toString(),
                 );
                 const checkLoanNet = money(
                   decimal(w.inflowByCategory.check_maturity)
+                    .plus(decimal(w.inflowByCategory.loan_installment))
                     .minus(decimal(w.outflowByCategory.check_maturity))
                     .minus(decimal(w.outflowByCategory.loan_installment))
                     .toString(),
                 );
                 const taxManualNet = money(
-                  decimal(w.inflowByCategory.manual_override)
+                  decimal(w.inflowByCategory.statutory_tax_sgk)
+                    .plus(decimal(w.inflowByCategory.manual_override))
                     .minus(decimal(w.outflowByCategory.statutory_tax_sgk))
                     .minus(decimal(w.outflowByCategory.manual_override))
                     .toString(),
@@ -1055,15 +1149,22 @@ export default async function Rolling13WeekForecastPage({
                       <span className="ml-1.5 text-[11px]" style={{ color: "var(--text-3)" }}>
                         ({w.lines.length} kayıt)
                       </span>
+                      {w.unknownItemCount > 0 ? (
+                        <span className="ml-1.5 inline-block">
+                          <Badge tone="amber">+{w.unknownItemCount} belirsiz (G02)</Badge>
+                        </span>
+                      ) : null}
                     </td>
                     <td className="px-2 py-2 text-right font-mono" style={{ color: "var(--text-1)" }}>
                       {fmt(w.openingBalance)}
                     </td>
                     <td className="px-2 py-2 text-right font-mono text-pos">
-                      +{formatMoney(arIn, displayCurrency)}
+                      {arNet > 0 ? "+" : ""}
+                      {formatMoney(arNet, displayCurrency)}
                     </td>
-                    <td className="px-2 py-2 text-right font-mono text-neg">
-                      -{formatMoney(apOut, displayCurrency)}
+                    <td className={`px-2 py-2 text-right font-mono ${apScheduledNet > 0 ? "text-pos" : "text-neg"}`}>
+                      {apScheduledNet > 0 ? "+" : ""}
+                      {formatMoney(apScheduledNet, displayCurrency)}
                     </td>
                     <td className="px-2 py-2 text-right font-mono" style={{ color: "var(--text-2)" }}>
                       {formatMoney(checkLoanNet, displayCurrency)}

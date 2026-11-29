@@ -1,0 +1,299 @@
+{
+  "schema_version": "mas-f4.1-rolling-13-week-evidence-v1",
+  "metadata": {
+    "phase": "F4",
+    "feature": "F4.1",
+    "title": "13 Haftalık Doğrudan Nakit Tahmini, G04 Haftalık Devir Zinciri, FIN-03 ve G02 (BLANK != ZERO) Görünürlüğü, G06 & DEC-F04-02 Konsolide Kur Kalkanı, Çift Sayım Engelleri ve Zamanlama vs Kalıcı Varyans Şelalesi",
+    "executed_at": "2026-11-29T06:14:00+03:00",
+    "base_sha": "5bf0d02034452af7d701140e0dff5c6e55132ccb",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_name": "mas_radar_f41_verify",
+    "post_drop_pg_database_count": 0,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md",
+      "tests/fixtures/pr-golden/generator.ts",
+      "tests/fixtures/pr-golden/oracle.ts",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/cashflow/rolling-13w-engine.ts",
+      "src/app/(dashboard)/cashflow/13-week/actions.ts",
+      "src/app/(dashboard)/cashflow/13-week/page.tsx",
+      "tests/finance/f41-rolling-13w-and-g04.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F4.1-rolling-13-week.json",
+      "docs/release-evidence/pr-2026-11-28/F4.1-rolling-13-week.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_weekly_chain_identity_fin03_and_g02_blank_vs_zero": {
+      "contracts_verified": [
+        "G04",
+        "FIN-03",
+        "G02"
+      ],
+      "files": [
+        "src/lib/cashflow/rolling-13w-engine.ts",
+        "src/app/(dashboard)/cashflow/13-week/page.tsx",
+        "tests/finance/f41-rolling-13w-and-g04.test.ts"
+      ],
+      "mechanism": {
+        "weekly_chain_g04": "Computes every week's inflow, outflow, netFlow, openingBalance, closingBalance, and floorHeadroom in exact Big.js decimals via @/lib/money so week[w].openingBalance + week[w].netFlow === week[w].closingBalance for w=0..12, week[w+1].openingBalance === week[w].closingBalance for w=0..11, and endingCash === week[12].closingBalance.",
+        "fin03_null_opening_lock": "When unknownOpeningCount > 0, openingCash, week[w].openingBalance, week[w].closingBalance, endingCash, floorHeadroom, and breachesFloor stay strictly null; /cashflow/13-week renders an explicit FIN-03 EmptyState in the Waterfall panel instead of coercing null to a fake 0,00 balance bar.",
+        "g02_unknown_amount_separation": "Active payment_instances with amount IS NULL are tracked in week.unknownItems / forecast.unknownAmountItems (unknownAmountCount) without coercing to 0, while explicit 0.00 items remain measured 0; surfaced in both /cashflow/13-week summary banner, per-week matrix badge (+N belirsiz G02), and chart unknownCount.",
+        "table_chart_8_category_parity": "Both liquidityBridgeModel (chart) and the 13-week matrix table partition all 8 Forecast13wCategoryBucket keys via Big.js (inflow - outflow), eliminating the previously omitted inflowByCategory.scheduled_payment gap and raw JS float subtractions."
+      },
+      "verified_pg16_proof": {
+        "fin03_when_opening_null": {
+          "unknownOpeningCount": 1,
+          "openingCash": null,
+          "all13WeeksOpeningBalance": null,
+          "all13WeeksClosingBalance": null,
+          "endingCash": null,
+          "floorHeadroom": null,
+          "breachesFloor": null,
+          "week1MeasuredInflowTry": 30000,
+          "week1MeasuredOutflowTry": 12000,
+          "week1MeasuredNetFlowTry": 18000,
+          "fakeZeroWaterfallChartRendered": false
+        },
+        "g04_after_500_99_opening_100000_try": {
+          "openingCashTry": 100000,
+          "minCashFloorTry": 110000,
+          "week1InflowTry": 30000,
+          "week1OutflowTry": 12000,
+          "week1NetFlowTry": 18000,
+          "week1ClosingTry": 118000,
+          "week2OpeningTry": 118000,
+          "week13ClosingTry": 118000,
+          "endingCashTry": 118000,
+          "week1FloorHeadroomTry": 8000,
+          "all13WeeksChainExactToKurus": true
+        },
+        "g02_blank_not_equal_zero": {
+          "nullPaymentInstanceTrackedInUnknownCount": 1,
+          "nullPaymentCoercedToZeroLine": false,
+          "explicitZeroPaymentLineAmountTry": 0,
+          "week2NetFlowTry": 0
+        }
+      }
+    },
+    "2_deduplication_tevkifat_orders_and_vuk18_statutory_calendar": {
+      "contracts_verified": [
+        "Faz-44-Dedupe",
+        "09_SIPARISLER-Shield",
+        "Zero-Today-Cliff",
+        "VUK-Md-18"
+      ],
+      "verified_pg16_proof": {
+        "ar_invoice_settled_by_check_45k_counted_once": 45000,
+        "ap_invoice_endorsed_check_28k_counted_once": 28000,
+        "ap_invoice_linked_payment_instance_19k_counted_once": 19000,
+        "orders_09_siparisler_memo": {
+          "unbilledOrderCommitmentCount": 1,
+          "unbilledOrderCommitmentAmountTry": 88000,
+          "invoicedOrdersExcludedCount": 1,
+          "doubleCountedInCashInflowsTry": 0
+        },
+        "tevkifat_withholding_invoice_120k_gross_12k_kdv2": {
+          "apSupplierScheduledPayableAmountTry": 108000,
+          "statutoryKdv2OutflowTry": 12000,
+          "combinedCashOutflowEqualsGrossTry": 120000,
+          "doubleCountedWithholdingTry": 0
+        },
+        "vat_190_carryforward_offset": {
+          "rawPeriodNetPayableVatTry": 25000,
+          "carryforward190DebitTry": 15000,
+          "scheduledKdv1AfterOffsetTry": 10000
+        },
+        "vuk_md_18_weekend_and_holiday_shifts": {
+          "march2026_kdv1_weekend_shift": "2026-03-28 (Sat) -> 2026-03-30 (Mon, W4 -> W5)",
+          "april23_holiday_damga_shift": "2026-04-26 (Sun) -> 2026-04-27 (Mon)",
+          "may1_labour_day_sgk_shift": "2026-04-30 (Thu, unchanged) while 2026-05-31 (Sun) -> 2026-06-01 (Mon)"
+        },
+        "overdue_unscheduled_and_doubtful_receivables": {
+          "overdueUnscheduledCount": 1,
+          "overdueUnscheduledAmountTry": 64000,
+          "dumpedIntoWeek1Try": 0,
+          "doubtfulExcludedCount": 1,
+          "doubtfulExcludedAmountTry": 33000
+        },
+        "eight_category_partition_sum_equals_net_flow": true
+      }
+    },
+    "3_g06_and_dec_f04_02_multicurrency_consolidation": {
+      "contracts_verified": [
+        "G06",
+        "DEC-F04-02",
+        "DEC-F04-11"
+      ],
+      "files": [
+        "src/lib/cashflow/rolling-13w-engine.ts",
+        "src/app/(dashboard)/cashflow/13-week/actions.ts",
+        "src/app/(dashboard)/cashflow/13-week/page.tsx"
+      ],
+      "verified_pg16_proof": {
+        "when_fx_rates_missing": {
+          "tryCash": 200,
+          "usdCash": 100,
+          "gbpOutflow": 50,
+          "consolidatedOpeningCashTry": 200,
+          "forbiddenOneToOneSum300Prevented": true,
+          "scopeComplete": false,
+          "missingFxCurrencies": [
+            "GBP",
+            "USD"
+          ],
+          "uiWarningRendered": true
+        },
+        "when_tcmb_rates_present_on_or_before_as_of_date": {
+          "asOfDate": "2026-11-28",
+          "usdRateUsed": 30,
+          "gbpRateUsed": 38,
+          "futureRate2026_12_15_99_ignored": true,
+          "consolidatedOpeningCashTry": 3200,
+          "consolidatedOutflowTry": 1900,
+          "consolidatedEndingCashTry": 1300,
+          "scopeComplete": true
+        },
+        "native_gbp_preserved": {
+          "currency": "GBP",
+          "totalOutflowGbp": 50
+        }
+      }
+    },
+    "4_frozen_snapshot_variance_waterfall_rbac_and_csg04": {
+      "contracts_verified": [
+        "G05",
+        "CSG-04",
+        "RBAC-5-Tier",
+        "Audit-Trail"
+      ],
+      "verified_pg16_proof": {
+        "rbac_negative_cases": {
+          "viewer_freeze_snapshot": "REJECTED_INSUFFICIENT_PRIVILEGE",
+          "viewer_record_payroll_tax": "REJECTED_INSUFFICIENT_PRIVILEGE",
+          "finance_approver_freeze_snapshot": "REJECTED_INSUFFICIENT_PRIVILEGE",
+          "viewer_read_13w_forecast": "ALLOWED_100000_TRY"
+        },
+        "snapshot_freeze_replay_idempotency": {
+          "snapshotWeekStart": "2026-11-23",
+          "distinctSnapshotRowsInDb": 1,
+          "auditLogEntriesRecorded": 2,
+          "frozenInflowTry": 30000,
+          "frozenOutflowTry": 95000,
+          "frozenNetTry": -65000
+        },
+        "variance_waterfall_exact_identity": {
+          "forecastNetTry": -65000,
+          "timingSlipAmountTry": 24000,
+          "permanentInflowVarianceAmountTry": 8000,
+          "permanentOutflowVarianceAmountTry": 5500,
+          "permanentVarianceTotalTry": 13500,
+          "actualBankInflowTry": 32000,
+          "actualBankOutflowTry": 59500,
+          "actualBankNetMovementTry": -27500,
+          "twoLegOwnTransfer250kExcludedFromGrossTurnover": true,
+          "ignored999Excluded": true,
+          "g05SingleBankTx24kSplit20kSettledPlus4kPartial6kTimingSlip": true,
+          "identityBalanced": true,
+          "identityDiff": 0,
+          "sqlViewForecast13wVarianceVParity": true
+        },
+        "csg04_legal_entity_isolation": {
+          "hqLiveCashTry": 72500,
+          "subEntityCode": "MAS-SUB-F41",
+          "subLiveCashTry": 50000,
+          "subInflowTry": 24500,
+          "subOutflowTry": 3200,
+          "subEndingCashTry": 71300,
+          "consolidatedEntityLiveCashTry": 122500,
+          "posAndCardCrossEntityLeakageRows": 0
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0,
+      "duration_ms": 26140
+    },
+    {
+      "command": "NODE_PATH=.\\node_modules\\.pnpm\\node_modules node .\\node_modules\\eslint\\bin\\eslint.js src/lib/cashflow/rolling-13w-engine.ts 'src/app/(dashboard)/cashflow/13-week/actions.ts' 'src/app/(dashboard)/cashflow/13-week/page.tsx' tests/finance/f41-rolling-13w-and-g04.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0,
+      "duration_ms": 17118
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f41_verify> DATABASE_URL=<swapped:mas_radar_f41_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125,
+      "duration_ms": 49260
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f41_verify> DATABASE_URL=<swapped:mas_radar_f41_verify> node .\\node_modules\\vitest\\vitest.mjs run --maxWorkers=1 --fileParallelism=false tests/financial/rolling-13w-and-variance-waterfall.test.ts tests/unit/wave4b-views-and-locks.test.ts",
+      "exit": 0,
+      "test_files": 2,
+      "tests_passed": 12,
+      "tests_skipped": 0,
+      "duration_ms": 16455
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f41_verify> DATABASE_URL=<swapped:mas_radar_f41_verify> node .\\node_modules\\vitest\\vitest.mjs run --maxWorkers=1 --fileParallelism=false tests/finance/f41-rolling-13w-and-g04.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 6,
+      "tests_skipped": 0,
+      "duration_ms": 77577
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9,
+      "duration_ms": 8772
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13,
+      "duration_ms": 7415
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8,
+      "duration_ms": 2759
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0,
+      "duration_ms": 6421
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F4.1 değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F4.2",
+        "summary": "Aylık hibrit nakit görünümü (src/lib/cashflow/live-hybrid.ts, engine.ts, period-lock.ts — F4.2 write_paths) ile 13 haftalık görünüm arasında ortak gün/dönem çapraz uzlaştırmasının ve kapalı dönem davranışının F4.2 kartında doğrulanması."
+      },
+      {
+        "target_card": "F8.1",
+        "summary": "Şema 0125'te dondurulmuş olduğundan forecast_snapshots_13w (UNIQUE(snapshot_week_start, currency)) ve payroll_tax_accruals tabloları henüz doğrudan legal_entity_id kolonu taşımamaktadır (POS ve kurumsal kart tabloları cash_accounts INNER JOIN ile CSG-04 RLS altına alınmıştır); çoklu tüzel kişilikte ayrı dondurulmuş snapshot ve bordro tahakkuku gereksinimi F8.1/F8.2 entegrasyon diliminde değerlendirilmelidir. Ayrıca F4.1 kapsamı dışındaki tests/integrations/closed-loop-daily-pipeline.test.ts (posting-engine pg_advisory_xact_lock mock'u) ve tests/financial/golden-end-to-end-cfo-suite.test.ts (Adım 4 acceptMatch maker-checker eşiği) F8.1 tam regresyon koşusunda hizalanmalıdır."
+      }
+    ]
+  }
+}

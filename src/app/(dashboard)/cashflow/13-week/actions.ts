@@ -17,6 +17,7 @@ import {
   recordPosSettlementBatch,
 } from "@/lib/cashflow/rolling-13w-engine";
 import { getPool } from "@/lib/db";
+import { moneyOrNull } from "@/lib/money";
 import { formObject } from "@/lib/validation";
 
 const BASE = "/cashflow/13-week";
@@ -30,15 +31,15 @@ function istanbulDateISO(): string {
   }).format(new Date());
 }
 
-function normalizeCurrencyView(raw: unknown): "TRY" | "USD" | "EUR" | "CONSOLIDATED" {
+function normalizeCurrencyView(raw: unknown): "TRY" | "USD" | "EUR" | "GBP" | "CONSOLIDATED" {
   const s = typeof raw === "string" ? raw.trim().toUpperCase() : "TRY";
-  if (s === "USD" || s === "EUR" || s === "CONSOLIDATED") return s;
+  if (s === "USD" || s === "EUR" || s === "GBP" || s === "CONSOLIDATED") return s;
   return "TRY";
 }
 
-function normalizeEntityCurrency(raw: unknown): "TRY" | "USD" | "EUR" {
+function normalizeEntityCurrency(raw: unknown): "TRY" | "USD" | "EUR" | "GBP" {
   const s = typeof raw === "string" ? raw.trim().toUpperCase() : "TRY";
-  if (s === "USD" || s === "EUR") return s;
+  if (s === "USD" || s === "EUR" || s === "GBP") return s;
   return "TRY";
 }
 
@@ -114,7 +115,7 @@ export async function addManual13WeekOverrideAction(formData: FormData): Promise
     .toISOString()
     .slice(0, 10);
   const direction = f.direction === "inflow" ? "inflow" : "outflow";
-  const amount = Number(f.amount ?? 0);
+  const amount = typeof f.amount === "string" ? moneyOrNull(f.amount) ?? 0 : 0;
   const notes = typeof f.notes === "string" ? f.notes.trim() : "";
 
   try {

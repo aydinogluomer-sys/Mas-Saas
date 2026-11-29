@@ -75,6 +75,19 @@ export interface OverdueUnscheduledReceivableItem {
   currency: string;
 }
 
+export interface UnknownForecast13wItem {
+  weekIndex: number;
+  weekStart: string;
+  dueDate: string;
+  direction: "inflow" | "outflow";
+  sourceEntityTable: "payment_instances";
+  sourceEntityId: string;
+  partyId: string | null;
+  partyName: string | null;
+  label: string;
+  currency: string;
+}
+
 export interface Forecast13wWeekBucket {
   weekIndex: number;
   weekStart: string;
@@ -87,6 +100,8 @@ export interface Forecast13wWeekBucket {
   minCashFloor: number | null;
   floorHeadroom: number | null;
   breachesFloor: boolean | null;
+  unknownItemCount: number;
+  unknownItems: UnknownForecast13wItem[];
   inflowByCategory: Record<Forecast13wCategoryBucket, number>;
   outflowByCategory: Record<Forecast13wCategoryBucket, number>;
   lines: Forecast13wSeededLine[];
@@ -112,6 +127,11 @@ export interface AutoSeeded13WeekForecast {
   overdueUnscheduledItems: OverdueUnscheduledReceivableItem[];
   doubtfulExcludedCount: number;
   doubtfulExcludedAmount: number;
+  unknownAmountCount: number;
+  unknownAmountItems: UnknownForecast13wItem[];
+  unbilledOrderCommitmentCount?: number;
+  unbilledOrderCommitmentAmount?: number;
+  invoicedOrdersExcludedCount?: number;
   vatCarryforward190Opening?: number;
   vatCarryforward190Applied?: number;
   posBatchInflowTotal?: number;
@@ -232,6 +252,15 @@ function weekIndexForDate(dateISO: string, snapshotWeekStart: string): number | 
   return Math.floor(diffDays / 7) + 1;
 }
 
+function istanbulDateISO(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Istanbul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 /**
  * Builds the 13-week direct rolling cash forecast from live operational obligations & receivables.
  */
@@ -243,7 +272,7 @@ export async function buildAutoSeeded13WeekForecast(
     dbtMode?: "median" | "p75";
   } = {},
 ): Promise<AutoSeeded13WeekForecast> {
-  const asOfDate = options.asOfDate ?? new Date().toISOString().slice(0, 10);
+  const asOfDate = options.asOfDate ?? istanbulDateISO();
   const currency = (options.currency ?? "TRY").trim().toUpperCase();
   const dbtMode = options.dbtMode ?? "median";
 
@@ -284,21 +313,24 @@ export async function buildAutoSeeded13WeekForecast(
       has_pta: string | null;
       has_pos: string | null;
       has_card: string | null;
+      has_orders: string | null;
     }>(
       `select
          to_regclass('public.management_accounts')::text as has_mgmt,
          to_regclass('public.payroll_tax_accruals')::text as has_pta,
          to_regclass('public.pos_settlement_batches')::text as has_pos,
-         to_regclass('public.corporate_card_statements')::text as has_card`,
+         to_regclass('public.corporate_card_statements')::text as has_card,
+         to_regclass('public.orders')::text as has_orders`,
     )
     .catch(() => ({
-      rows: [{ has_mgmt: null, has_pta: null, has_pos: null, has_card: null }],
+      rows: [{ has_mgmt: null, has_pta: null, has_pos: null, has_card: null, has_orders: null }],
     }));
   const regRow = regRes.rows[0] ?? {
     has_mgmt: null,
     has_pta: null,
     has_pos: null,
     has_card: null,
+    has_orders: null,
   };
 
   const [
@@ -316,6 +348,7 @@ export async function buildAutoSeeded13WeekForecast(
     payrollTaxRes,
     posBatchRes,
     corpCardRes,
+    ordersRes,
   ] = await gather(client, [
     // 1. Opening treasury cash position (FIN-03 null-safe)
     () =>
@@ -413,7 +446,10 @@ export async function buildAutoSeeded13WeekForecast(
              rcs.invoice_no,
              to_char(rcs.issue_date, 'YYYY-MM-DD') as issue_date,
              to_char(rcs.due_date, 'YYYY-MM-DD') as due_date,
-             rcs.open_amount,
+             greatest(
+               0,
+               coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))
+             )::numeric(14,2) as open_amount,
              rcs.days_overdue,
              rcs.bad_debt_flagged,
              rcs.party_avg_days_to_settle,
@@ -434,7 +470,8 @@ export async function buildAutoSeeded13WeekForecast(
            ) ap_party on ap_party.party_id = rcs.party_id
            left join party_dbt pdbt on pdbt.party_id = rcs.party_id
            where rcs.currency = $2
-             and rcs.open_amount > 0
+             and v.archived_at is null
+             and coalesce(v.payable_amount, v.gross_amount) > greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))
              and not (
                v.settled_by_check_id is not null
                and exists (
@@ -552,13 +589,14 @@ export async function buildAutoSeeded13WeekForecast(
           if (code === "42P01" || code === "42703") return { rows: [] };
           throw err;
         }),
-    // 5. Scheduled payment_instances (outflow & inflow, excluding transfers)
+    // 5. Scheduled payment_instances (outflow & inflow, excluding transfers; G02 NULL amounts tracked separately)
     () =>
       client.query<{
         id: string;
         due_date: string;
         direction: string | null;
-        remaining_amount: string;
+        is_amount_unknown: boolean;
+        remaining_amount: string | null;
         label: string;
         party_id: string | null;
         party_name: string | null;
@@ -567,10 +605,14 @@ export async function buildAutoSeeded13WeekForecast(
            pi.id::text,
            to_char(pi.due_date, 'YYYY-MM-DD') as due_date,
            coalesce(pi.direction, 'outflow') as direction,
-           greatest(
-             0,
-             case when pi.status = 'partial' then pi.amount - coalesce(pi.paid_amount, 0) else pi.amount end
-           )::numeric(14,2) as remaining_amount,
+           (pi.amount is null) as is_amount_unknown,
+           case
+             when pi.amount is null then null::numeric(14,2)
+             else greatest(
+               0,
+               case when pi.status = 'partial' then pi.amount - coalesce(pi.paid_amount, 0) else pi.amount end
+             )::numeric(14,2)
+           end as remaining_amount,
            coalesce(p.name, '(Planlı Ödeme)') as label,
            p.provider_party_id::text as party_id,
            pa.name as party_name
@@ -582,11 +624,10 @@ export async function buildAutoSeeded13WeekForecast(
            and coalesce(pi.direction, 'outflow') <> 'transfer'
            and pi.currency = $1
            and pi.due_date between $2::date and $3::date
-           and pi.amount is not null
          order by pi.due_date, pi.id`,
         [currency, snapshotWeekStart, horizonEnd],
       ),
-    // 6. Open Purchase Invoices (open_ap) with Faz 44 deduplication shield
+    // 6. Open Purchase Invoices (open_ap) with payable_amount tevkifat & Faz 44 deduplication shield
     () =>
       client
         .query<{
@@ -601,16 +642,20 @@ export async function buildAutoSeeded13WeekForecast(
              v.id::text,
              v.invoice_no,
              to_char(v.due_date, 'YYYY-MM-DD') as due_date,
-             (v.gross_amount - coalesce(v.allocated_amount, 0))::numeric(14,2) as open_amount,
+             greatest(
+               0,
+               coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))
+             )::numeric(14,2) as open_amount,
              v.party_id::text,
              pa.name as party_name
            from public.invoices v
            left join public.parties pa on pa.id = v.party_id
            where v.direction = 'purchase'
              and v.status in ('open', 'partial')
+             and v.archived_at is null
              and v.currency = $1
              and v.due_date between $2::date and $3::date
-             and v.gross_amount > coalesce(v.allocated_amount, 0)
+             and coalesce(v.payable_amount, v.gross_amount) > greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))
              and not (
                v.settled_by_check_id is not null
                and exists (
@@ -818,6 +863,7 @@ export async function buildAutoSeeded13WeekForecast(
                  )::numeric(14,2) as withheld_vat
                from public.invoices
                where currency = 'TRY'
+                 and archived_at is null
                group by to_char(issue_date, 'YYYY-MM')`,
             )
             .catch((err: unknown) => {
@@ -933,7 +979,7 @@ export async function buildAutoSeeded13WeekForecast(
               notes: string | null;
             }>,
           }),
-    // 13. Unsettled POS Valor Batches (0117 pos_settlement_batches)
+    // 13. Unsettled POS Valor Batches (0117 pos_settlement_batches — INNER JOIN cash_accounts for CSG-04 entity RLS)
     () =>
       regRow.has_pos
         ? client.query<{
@@ -952,7 +998,7 @@ export async function buildAutoSeeded13WeekForecast(
                psb.net_settlement_amount::numeric(14,2) as net_settlement_amount,
                ca.name as account_name
              from public.pos_settlement_batches psb
-             left join public.cash_accounts ca on ca.id = psb.cash_account_id
+             join public.cash_accounts ca on ca.id = psb.cash_account_id
              where psb.is_settled = false
                and psb.net_settlement_amount > 0
                and psb.currency = $1
@@ -970,7 +1016,7 @@ export async function buildAutoSeeded13WeekForecast(
               account_name: string | null;
             }>,
           }),
-    // 14. Unsettled Corporate Card Statements (0117 corporate_card_statements)
+    // 14. Unsettled Corporate Card Statements (0117 corporate_card_statements — INNER JOIN cash_accounts for CSG-04 entity RLS)
     () =>
       regRow.has_card
         ? client.query<{
@@ -989,7 +1035,7 @@ export async function buildAutoSeeded13WeekForecast(
                greatest(0, ccs.statement_amount - coalesce(ccs.paid_amount, 0))::numeric(14,2) as remaining_amount,
                ca.name as card_name
              from public.corporate_card_statements ccs
-             left join public.cash_accounts ca on ca.id = ccs.card_account_id
+             join public.cash_accounts ca on ca.id = ccs.card_account_id
              where ccs.is_settled = false
                and ccs.statement_amount > coalesce(ccs.paid_amount, 0)
                and ccs.currency = $1
@@ -1007,6 +1053,60 @@ export async function buildAutoSeeded13WeekForecast(
               card_name: string | null;
             }>,
           }),
+    // 15. Commercial Order Commitments (09_SIPARISLER — informational memo ONLY; NEVER double-counted with 08_FATURALAR)
+    () =>
+      regRow.has_orders
+        ? client
+            .query<{
+              unbilled_count: number | string;
+              unbilled_amount: string;
+              invoiced_excluded_count: number | string;
+            }>(
+              `select
+                 count(*) filter (
+                   where coalesce(o.fulfillment_stage, 'open') in ('open', 'confirmed')
+                     and not exists (
+                       select 1
+                       from public.invoices inv
+                       where inv.order_id = o.id
+                         and inv.status <> 'cancelled'
+                         and inv.archived_at is null
+                     )
+                     and (o.expected_delivery_date is null or o.expected_delivery_date between $2::date and $3::date)
+                 )::int as unbilled_count,
+                 coalesce(sum(o.order_amount) filter (
+                   where coalesce(o.fulfillment_stage, 'open') in ('open', 'confirmed')
+                     and o.order_amount is not null
+                     and not exists (
+                       select 1
+                       from public.invoices inv
+                       where inv.order_id = o.id
+                         and inv.status <> 'cancelled'
+                         and inv.archived_at is null
+                     )
+                     and (o.expected_delivery_date is null or o.expected_delivery_date between $2::date and $3::date)
+                 ), 0)::numeric(14,2) as unbilled_amount,
+                 count(*) filter (
+                   where coalesce(o.fulfillment_stage, 'open') in ('invoiced', 'closed', 'completed')
+                      or exists (
+                        select 1
+                        from public.invoices inv
+                        where inv.order_id = o.id
+                          and inv.status <> 'cancelled'
+                          and inv.archived_at is null
+                      )
+                 )::int as invoiced_excluded_count
+               from public.orders o
+               where o.is_active = true
+                 and coalesce(o.currency, 'TRY') = $1`,
+              [currency, snapshotWeekStart, horizonEnd],
+            )
+            .catch(() => ({
+              rows: [{ unbilled_count: 0, unbilled_amount: "0.00", invoiced_excluded_count: 0 }],
+            }))
+        : Promise.resolve({
+            rows: [{ unbilled_count: 0, unbilled_amount: "0.00", invoiced_excluded_count: 0 }],
+          }),
   ]);
 
   const posRow = posRes.rows[0];
@@ -1021,9 +1121,12 @@ export async function buildAutoSeeded13WeekForecast(
   const minCashFloor = floorRes.rowCount ? moneyOrNull(floorRes.rows[0]?.threshold_amount) : null;
 
   const seededLinesByWeek = new Map<number, Forecast13wSeededLine[]>();
+  const unknownItemsByWeek = new Map<number, UnknownForecast13wItem[]>();
   for (let w = 1; w <= 13; w += 1) {
     seededLinesByWeek.set(w, []);
+    unknownItemsByWeek.set(w, []);
   }
+  const unknownAmountItems: UnknownForecast13wItem[] = [];
 
   const pushLine = (line: Omit<Forecast13wSeededLine, "weekIndex" | "weekStart">) => {
     const wIdx = weekIndexForDate(line.dueDate, snapshotWeekStart);
@@ -1127,18 +1230,41 @@ export async function buildAutoSeeded13WeekForecast(
   }
 
   for (const pi of piRes.rows) {
+    const dir: "inflow" | "outflow" = pi.direction === "inflow" ? "inflow" : "outflow";
+    const fullLabel = pi.party_name ? `${pi.label} (${pi.party_name})` : pi.label;
+    if (pi.is_amount_unknown || pi.remaining_amount === null) {
+      const wIdx = weekIndexForDate(pi.due_date, snapshotWeekStart);
+      if (wIdx !== null) {
+        const wStart = addDaysISO(snapshotWeekStart, (wIdx - 1) * 7);
+        const unknownEntry: UnknownForecast13wItem = {
+          weekIndex: wIdx,
+          weekStart: wStart,
+          dueDate: pi.due_date,
+          direction: dir,
+          sourceEntityTable: "payment_instances",
+          sourceEntityId: pi.id,
+          partyId: pi.party_id,
+          partyName: pi.party_name,
+          label: fullLabel,
+          currency,
+        };
+        unknownItemsByWeek.get(wIdx)!.push(unknownEntry);
+        unknownAmountItems.push(unknownEntry);
+      }
+      continue;
+    }
     const amt = moneyOrNull(pi.remaining_amount) ?? 0;
     if (amt <= 0) continue;
     pushLine({
       dueDate: pi.due_date,
-      direction: pi.direction === "inflow" ? "inflow" : "outflow",
+      direction: dir,
       categoryBucket: "scheduled_payment",
       sourceClassification: "scheduled",
       sourceEntityTable: "payment_instances",
       sourceEntityId: pi.id,
       partyId: pi.party_id,
       partyName: pi.party_name,
-      label: pi.party_name ? `${pi.label} (${pi.party_name})` : pi.label,
+      label: fullLabel,
       amount: amt,
     });
   }
@@ -1388,6 +1514,8 @@ export async function buildAutoSeeded13WeekForecast(
       }
     }
 
+    const weekUnknownItems = unknownItemsByWeek.get(w) ?? [];
+
     weeks.push({
       weekIndex: w,
       weekStart,
@@ -1400,6 +1528,8 @@ export async function buildAutoSeeded13WeekForecast(
       minCashFloor,
       floorHeadroom: floorHeadroomDec === null ? null : money(floorHeadroomDec.toString()),
       breachesFloor,
+      unknownItemCount: weekUnknownItems.length,
+      unknownItems: weekUnknownItems,
       inflowByCategory: inflowByCat,
       outflowByCategory: outflowByCat,
       lines,
@@ -1409,6 +1539,10 @@ export async function buildAutoSeeded13WeekForecast(
   }
 
   const totalNetDec = totalInflowDec.minus(totalOutflowDec);
+  const ordRow = ordersRes.rows[0];
+  const unbilledOrderCommitmentCount = intOrNull(ordRow?.unbilled_count) ?? 0;
+  const unbilledOrderCommitmentAmount = moneyOrNull(ordRow?.unbilled_amount) ?? 0;
+  const invoicedOrdersExcludedCount = intOrNull(ordRow?.invoiced_excluded_count) ?? 0;
 
   return {
     asOfDate,
@@ -1430,6 +1564,11 @@ export async function buildAutoSeeded13WeekForecast(
     overdueUnscheduledItems,
     doubtfulExcludedCount,
     doubtfulExcludedAmount: money(doubtfulExcludedAmountDec.toString()),
+    unknownAmountCount: unknownAmountItems.length,
+    unknownAmountItems,
+    unbilledOrderCommitmentCount,
+    unbilledOrderCommitmentAmount,
+    invoicedOrdersExcludedCount,
     vatCarryforward190Opening: vatCarry190Opening,
     vatCarryforward190Applied: money(vatCarry190AppliedDec.toString()),
     posBatchInflowTotal: money(posBatchInflowDec.toString()),
@@ -1508,6 +1647,9 @@ export async function freezeWeekly13wSnapshot(
         options.actor ?? null,
       ],
     );
+    if (snapRes.rowCount !== 1 || !snapRes.rows[0]?.id) {
+      throw new DomainError("CONFLICT", "13 haftalık tahmin anlık görüntüsü dondurulamadı.");
+    }
     const snapshotId = snapRes.rows[0].id;
 
     await client.query(
@@ -1518,7 +1660,7 @@ export async function freezeWeekly13wSnapshot(
     let lineCount = 0;
     for (const w of forecast.weeks) {
       for (const line of w.lines) {
-        await client.query(
+        const lineRes = await client.query(
           `insert into public.forecast_snapshot_13w_lines (
              snapshot_id,
              week_index,
@@ -1547,11 +1689,14 @@ export async function freezeWeekly13wSnapshot(
             line.amount,
           ],
         );
+        if (lineRes.rowCount !== 1) {
+          throw new DomainError("CONFLICT", "13 haftalık tahmin anlık görüntü satırı kaydedilemedi.");
+        }
         lineCount += 1;
       }
     }
 
-    await audit(client, {
+    const auditId = await audit(client, {
       actor: options.actor ?? "system",
       action: "freeze_forecast_13w_snapshot",
       entityTable: "forecast_snapshots_13w",
@@ -1562,12 +1707,16 @@ export async function freezeWeekly13wSnapshot(
         currency: forecast.currency,
         openingCash: forecast.openingCash,
         unknownOpeningCount: forecast.unknownOpeningCount,
+        unknownAmountCount: forecast.unknownAmountCount,
         lineCount,
         totalInflow: forecast.totalInflow,
         totalOutflow: forecast.totalOutflow,
         totalNetFlow: forecast.totalNetFlow,
       },
     });
+    if (!auditId) {
+      throw new DomainError("CONFLICT", "13 haftalık anlık görüntü denetim kaydı oluşturulamadı.");
+    }
 
     return {
       snapshotId,
@@ -1707,26 +1856,74 @@ export async function compute13wVarianceWaterfall(
     [weekStart, weekEnd, snap.currency],
   );
 
-  // Also fetch same-week invoice_allocations for invoices in frozen lines (in case settled_allocation_id was not populated on bt)
-  const sameWeekAllocRes = await client.query<{
-    invoice_id: string;
-    allocated_amount: string;
-  }>(
-    `select
-       ia.invoice_id::text,
-       coalesce(sum(ia.allocated_amount), 0)::numeric(14,2) as allocated_amount
-     from public.invoice_allocations ia
-     where ia.reversed_at is null
-       and ia.allocated_on between $1::date and $2::date
-     group by ia.invoice_id`,
-    [weekStart, weekEnd],
-  );
-  const sameWeekAllocByInvoice = new Map<string, number>(
-    sameWeekAllocRes.rows.map((r) => [r.invoice_id, moneyOrNull(r.allocated_amount) ?? 0]),
-  );
+  // Fetch active bank-transaction -> invoice_allocations links for bank transactions in this week
+  // (supports both single-invoice settlements and G05 multi-invoice bank allocations!)
+  const bankTxIds = bankRes.rows.map((b) => b.id);
+  const btAllocRes =
+    bankTxIds.length > 0
+      ? await client
+          .query<{
+            bank_tx_id: string;
+            invoice_id: string;
+            allocated_amount: string;
+            open_remainder: string;
+            invoice_status: string;
+            bad_debt_at: string | null;
+          }>(
+            `select
+               ia.source_id::text as bank_tx_id,
+               ia.invoice_id::text as invoice_id,
+               coalesce(sum(ia.allocated_amount), 0)::numeric(14,2) as allocated_amount,
+               greatest(
+                 0,
+                 coalesce(i.payable_amount, i.gross_amount)
+                 - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0))
+               )::numeric(14,2) as open_remainder,
+               i.status as invoice_status,
+               i.bad_debt_at::text as bad_debt_at
+             from public.invoice_allocations ia
+             join public.invoices i on i.id = ia.invoice_id
+             where ia.reversed_at is null
+               and ia.source_table = 'bank_transactions'
+               and ia.source_id = any($1::uuid[])
+             group by ia.source_id, ia.invoice_id, i.payable_amount, i.gross_amount, i.allocated_amount, i.paid_amount, i.status, i.bad_debt_at`,
+            [bankTxIds],
+          )
+          .catch(() => ({ rows: [] }))
+      : { rows: [] };
+
+  type BtInvoiceAllocSlice = {
+    invoiceId: string;
+    allocatedAbs: ReturnType<typeof decimal>;
+    openRemainderAbs: ReturnType<typeof decimal>;
+    invoiceStatus: string;
+    badDebtAt: string | null;
+  };
+  const allocSlicesByBankTxId = new Map<string, BtInvoiceAllocSlice[]>();
+  for (const r of btAllocRes.rows) {
+    const absAmt = decimal(r.allocated_amount ?? 0);
+    if (absAmt.lte(0)) continue;
+    const arr = allocSlicesByBankTxId.get(r.bank_tx_id) ?? [];
+    arr.push({
+      invoiceId: r.invoice_id,
+      allocatedAbs: absAmt,
+      openRemainderAbs: decimal(r.open_remainder ?? 0),
+      invoiceStatus: r.invoice_status,
+      badDebtAt: r.bad_debt_at,
+    });
+    allocSlicesByBankTxId.set(r.bank_tx_id, arr);
+  }
 
   const usedBankTxIds = new Set<string>();
-  const matchedBankByLineId = new Map<string, { bankTxId: string; actualSigned: ReturnType<typeof decimal> }>();
+  const unallocatedRemainderByBankTxId = new Map<string, ReturnType<typeof decimal>>();
+  const matchedBankByLineId = new Map<
+    string,
+    {
+      bankTxId: string;
+      actualSigned: ReturnType<typeof decimal>;
+      partialOpenDeferral?: boolean;
+    }
+  >();
 
   const targetTypeToTable = (t: string | null): string | null => {
     if (t === "invoice") return "invoices";
@@ -1736,8 +1933,57 @@ export async function compute13wVarianceWaterfall(
     return null;
   };
 
-  // Pass 1: Direct FK / settlement links (matched_payment_instance_id, settled_allocation_id, payment_run_items)
+  // Pass 0: Multi-invoice bank allocations (G05: 1 bank_transaction allocated across >= 2 frozen invoice lines)
+  const frozenInvoiceLineByEntityId = new Map<
+    string,
+    (typeof linesRes.rows)[number]
+  >();
   for (const line of linesRes.rows) {
+    if (
+      line.source_entity_table === "invoices" &&
+      line.source_entity_id &&
+      !frozenInvoiceLineByEntityId.has(line.source_entity_id)
+    ) {
+      frozenInvoiceLineByEntityId.set(line.source_entity_id, line);
+    }
+  }
+  for (const bt of bankRes.rows) {
+    const slices = allocSlicesByBankTxId.get(bt.id) ?? [];
+    if (slices.length < 2) continue;
+    const btSigned = decimal(bt.amount ?? 0);
+    const matchingFrozenSlices = slices.filter((sl) => {
+      const fl = frozenInvoiceLineByEntityId.get(sl.invoiceId);
+      if (!fl || matchedBankByLineId.has(fl.id)) return false;
+      return (fl.direction === "inflow" && btSigned.gt(0)) || (fl.direction === "outflow" && btSigned.lt(0));
+    });
+    if (matchingFrozenSlices.length < 2) continue;
+
+    usedBankTxIds.add(bt.id);
+    let consumedSigned = decimal(0);
+    for (const sl of matchingFrozenSlices) {
+      const fl = frozenInvoiceLineByEntityId.get(sl.invoiceId)!;
+      const sliceSigned = btSigned.gte(0) ? sl.allocatedAbs : sl.allocatedAbs.times(-1);
+      consumedSigned = consumedSigned.plus(sliceSigned);
+      const isStillOpenOrPartial =
+        sl.openRemainderAbs.gt(0) &&
+        (sl.invoiceStatus === "open" || sl.invoiceStatus === "partial") &&
+        sl.badDebtAt === null;
+      matchedBankByLineId.set(fl.id, {
+        bankTxId: bt.id,
+        actualSigned: sliceSigned,
+        partialOpenDeferral: isStillOpenOrPartial,
+      });
+    }
+    const remainderSigned = btSigned.minus(consumedSigned);
+    if (!remainderSigned.eq(0)) {
+      unallocatedRemainderByBankTxId.set(bt.id, remainderSigned);
+    }
+  }
+
+  // Pass 1: Direct FK / settlement links (matched_entity_id, settled_allocation_id, invoice_allocations, payment_run_items)
+  // Supports accumulating multiple same-week bank wires settling the same frozen obligation/receivable.
+  for (const line of linesRes.rows) {
+    if (matchedBankByLineId.has(line.id)) continue;
     if (!line.source_entity_table || !line.source_entity_id) continue;
     for (const bt of bankRes.rows) {
       if (usedBankTxIds.has(bt.id)) continue;
@@ -1750,27 +1996,29 @@ export async function compute13wVarianceWaterfall(
         bt.matched_entity_table === line.source_entity_table &&
         bt.matched_entity_id === line.source_entity_id;
       const directInv =
-        line.source_entity_table === "invoices" && bt.allocation_invoice_id === line.source_entity_id;
+        line.source_entity_table === "invoices" &&
+        (bt.allocation_invoice_id === line.source_entity_id ||
+          (allocSlicesByBankTxId.get(bt.id) ?? []).some((s) => s.invoiceId === line.source_entity_id));
       const directRunItem =
         targetTypeToTable(bt.run_item_target_type) === line.source_entity_table &&
         bt.run_item_target_id === line.source_entity_id;
 
       if (directEntity || directInv || directRunItem) {
         usedBankTxIds.add(bt.id);
-        matchedBankByLineId.set(line.id, { bankTxId: bt.id, actualSigned: btAmt });
-        break;
+        const existing = matchedBankByLineId.get(line.id);
+        if (existing) {
+          existing.actualSigned = existing.actualSigned.plus(btAmt);
+        } else {
+          matchedBankByLineId.set(line.id, { bankTxId: bt.id, actualSigned: btAmt });
+        }
       }
     }
   }
 
-  // Pass 2: Same-week invoice allocation or explicit entity ID/reference mention in bank_transactions.description
+  // Pass 2: Explicit entity ID/reference mention in bank_transactions.description
   for (const line of linesRes.rows) {
     if (matchedBankByLineId.has(line.id)) continue;
     if (!line.source_entity_table || !line.source_entity_id) continue;
-
-    const hasSameWeekAlloc =
-      line.source_entity_table === "invoices" &&
-      (sameWeekAllocByInvoice.get(line.source_entity_id) ?? 0) > 0;
 
     for (const bt of bankRes.rows) {
       if (usedBankTxIds.has(bt.id)) continue;
@@ -1781,7 +2029,7 @@ export async function compute13wVarianceWaterfall(
 
       const desc = `${bt.description ?? ""} ${bt.counterparty_name ?? ""}`.toLowerCase();
       const mentionsId = desc.includes(line.source_entity_id.toLowerCase());
-      if (mentionsId || hasSameWeekAlloc) {
+      if (mentionsId) {
         usedBankTxIds.add(bt.id);
         matchedBankByLineId.set(line.id, { bankTxId: bt.id, actualSigned: btAmt });
         break;
@@ -1980,13 +2228,16 @@ export async function compute13wVarianceWaterfall(
 
     if (matched) {
       const diffSigned = matched.actualSigned.minus(forecastSigned);
-      const permIn = line.direction === "inflow" ? diffSigned : decimal(0);
-      const permOut = line.direction === "outflow" ? diffSigned : decimal(0);
+      const isDeferredRemainder = Boolean(matched.partialOpenDeferral) && !diffSigned.eq(0);
+      const slipPart = isDeferredRemainder ? diffSigned : decimal(0);
+      const permIn = !isDeferredRemainder && line.direction === "inflow" ? diffSigned : decimal(0);
+      const permOut = !isDeferredRemainder && line.direction === "outflow" ? diffSigned : decimal(0);
+      timingSlipDec = timingSlipDec.plus(slipPart);
       permInflowDec = permInflowDec.plus(permIn);
       permOutflowDec = permOutflowDec.plus(permOut);
 
       details.push({
-        kind: "matched_settled",
+        kind: isDeferredRemainder ? "timing_slip" : "matched_settled",
         direction: line.direction,
         label: line.label,
         sourceEntityTable: line.source_entity_table,
@@ -1994,12 +2245,14 @@ export async function compute13wVarianceWaterfall(
         bankTransactionId: matched.bankTxId,
         forecastSignedAmount: money(forecastSigned.toString()),
         actualSignedAmount: money(matched.actualSigned.toString()),
-        timingSlipSignedAmount: 0,
+        timingSlipSignedAmount: money(slipPart.toString()),
         permanentInflowVarianceSigned: money(permIn.toString()),
         permanentOutflowVarianceSigned: money(permOut.toString()),
         explanation: diffSigned.eq(0)
           ? "Tahmin edilen tutarda zamanında gerçekleşti"
-          : `Zamanında gerçekleşti ancak tutar farkı oluştu (${money(diffSigned.toString())} ${snap.currency})`,
+          : isDeferredRemainder
+            ? `Kısmi banka tahsisi gerçekleşti; açık kalan bakiye sonraki haftaya sarktı (${money(diffSigned.toString())} ${snap.currency})`
+            : `Zamanında gerçekleşti ancak tutar farkı oluştu (${money(diffSigned.toString())} ${snap.currency})`,
       });
     } else {
       const verdict = await isEntityTimingSlip(line.source_entity_table, line.source_entity_id);
@@ -2055,7 +2308,31 @@ export async function compute13wVarianceWaterfall(
       actualOutflowDec = actualOutflowDec.plus(btSigned.abs());
     }
 
-    if (usedBankTxIds.has(bt.id)) continue;
+    if (usedBankTxIds.has(bt.id)) {
+      const unallocRem = unallocatedRemainderByBankTxId.get(bt.id);
+      if (unallocRem && !unallocRem.eq(0)) {
+        const remDir: "inflow" | "outflow" = unallocRem.gte(0) ? "inflow" : "outflow";
+        const remPermIn = remDir === "inflow" ? unallocRem : decimal(0);
+        const remPermOut = remDir === "outflow" ? unallocRem : decimal(0);
+        permInflowDec = permInflowDec.plus(remPermIn);
+        permOutflowDec = permOutflowDec.plus(remPermOut);
+        details.push({
+          kind: "unplanned_bank_movement",
+          direction: remDir,
+          label: `${bt.description || bt.counterparty_name || "Çoklu Fatura Tahsisi"} (Tahsis Dışı Kalan)`,
+          sourceEntityTable: null,
+          sourceEntityId: null,
+          bankTransactionId: bt.id,
+          forecastSignedAmount: 0,
+          actualSignedAmount: money(unallocRem.toString()),
+          timingSlipSignedAmount: 0,
+          permanentInflowVarianceSigned: money(remPermIn.toString()),
+          permanentOutflowVarianceSigned: money(remPermOut.toString()),
+          explanation: "Çoklu fatura banka hareketinin dondurulmuş haftaya tahsis edilmeyen kalan kısmı (kalıcı sapma)",
+        });
+      }
+      continue;
+    }
 
     const dir: "inflow" | "outflow" = btSigned.gte(0) ? "inflow" : "outflow";
     const permIn = dir === "inflow" ? btSigned : decimal(0);
@@ -2187,17 +2464,20 @@ export interface UnconvertibleFxExposure {
   totalInflow: number;
   totalOutflow: number;
   unknownOpeningCount: number;
+  unknownAmountCount?: number;
 }
 
 export interface Consolidated13WeekForecastResult {
   forecast: AutoSeeded13WeekForecast;
   fxRatesUsed: Record<string, { rate: number; rateDate: string }>;
   unconvertibleFx: UnconvertibleFxExposure[];
+  scopeComplete: boolean;
+  missingFxCurrencies: string[];
 }
 
 /**
  * Builds a Consolidated TRY-Equivalent 13-week rolling forecast across active currencies
- * using the latest `fx_rate_snapshots` (`quote_currency = 'TRY'`).
+ * using the latest `fx_rate_snapshots` (`quote_currency = 'TRY'`, `rate_date <= asOfDate`).
  * Foreign currencies without a valid TCMB/snapshot FX rate are NEVER coerced to 1:1;
  * they are excluded from the TRY rollup and surfaced explicitly in `unconvertibleFx`.
  */
@@ -2211,6 +2491,8 @@ export async function buildConsolidated13WeekForecast(
   if (isPgPool(client)) {
     return withPinnedRead(client, (pinned) => buildConsolidated13WeekForecast(pinned, options));
   }
+
+  const effectiveAsOfDate = options.asOfDate ?? istanbulDateISO();
 
   const [currenciesRes, fxRes] = await gather(client, [
     () =>
@@ -2231,14 +2513,17 @@ export async function buildConsolidated13WeekForecast(
            from public.fx_rate_snapshots
            where quote_currency = 'TRY'
              and rate > 0
+             and ($1::date is null or rate_date <= $1::date)
            order by base_currency, rate_date desc, fetched_at desc`,
+          [effectiveAsOfDate],
         )
         .catch(() => ({
           rows: [] as Array<{ base_currency: string; rate: string; rate_date: string }>,
         })),
   ]);
 
-  const currencySet = new Set<string>(["TRY", "USD", "EUR"]);
+  // DEC-F04-11: supported currencies are TRY, USD, EUR, and GBP
+  const currencySet = new Set<string>(["TRY", "USD", "EUR", "GBP"]);
   for (const r of currenciesRes.rows) {
     if (r.currency) currencySet.add(r.currency.toUpperCase());
   }
@@ -2271,12 +2556,18 @@ export async function buildConsolidated13WeekForecast(
   const minCashFloor = baseTry.minCashFloor;
 
   const mergedLinesByWeek = new Map<number, Forecast13wSeededLine[]>();
+  const mergedUnknownByWeek = new Map<number, UnknownForecast13wItem[]>();
   for (const w of baseTry.weeks) {
     mergedLinesByWeek.set(
       w.weekIndex,
       w.lines.map((l) => ({ ...l })),
     );
+    mergedUnknownByWeek.set(
+      w.weekIndex,
+      w.unknownItems.map((u) => ({ ...u })),
+    );
   }
+  const mergedUnknownItems: UnknownForecast13wItem[] = baseTry.unknownAmountItems.map((u) => ({ ...u }));
 
   const overdueItems: OverdueUnscheduledReceivableItem[] = [...baseTry.overdueUnscheduledItems];
   let overdueAmountDec = decimal(baseTry.overdueUnscheduledAmount);
@@ -2285,6 +2576,9 @@ export async function buildConsolidated13WeekForecast(
   let posInflowDec = decimal(baseTry.posBatchInflowTotal ?? 0);
   let cardOutflowDec = decimal(baseTry.corporateCardOutflowTotal ?? 0);
   let ptaOutflowDec = decimal(baseTry.payrollTaxAccrualOutflowTotal ?? 0);
+  let unbilledOrderCount = baseTry.unbilledOrderCommitmentCount ?? 0;
+  let unbilledOrderAmountDec = decimal(baseTry.unbilledOrderCommitmentAmount ?? 0);
+  let invoicedOrdersExcluded = baseTry.invoicedOrdersExcludedCount ?? 0;
 
   for (const cur of currencies) {
     if (cur === "TRY") continue;
@@ -2297,9 +2591,11 @@ export async function buildConsolidated13WeekForecast(
     const hasExposure =
       (fc.openingCash !== null && fc.openingCash !== 0) ||
       fc.unknownOpeningCount > 0 ||
+      fc.unknownAmountCount > 0 ||
       fc.totalInflow > 0 ||
       fc.totalOutflow > 0 ||
-      fc.overdueUnscheduledAmount > 0;
+      fc.overdueUnscheduledAmount > 0 ||
+      fc.doubtfulExcludedAmount > 0;
 
     if (!hasExposure) continue;
 
@@ -2311,6 +2607,7 @@ export async function buildConsolidated13WeekForecast(
         totalInflow: fc.totalInflow,
         totalOutflow: fc.totalOutflow,
         unknownOpeningCount: fc.unknownOpeningCount,
+        unknownAmountCount: fc.unknownAmountCount,
       });
       continue;
     }
@@ -2341,6 +2638,11 @@ export async function buildConsolidated13WeekForecast(
     posInflowDec = posInflowDec.plus(decimal(fc.posBatchInflowTotal ?? 0).times(rateDec));
     cardOutflowDec = cardOutflowDec.plus(decimal(fc.corporateCardOutflowTotal ?? 0).times(rateDec));
     ptaOutflowDec = ptaOutflowDec.plus(decimal(fc.payrollTaxAccrualOutflowTotal ?? 0).times(rateDec));
+    unbilledOrderCount += fc.unbilledOrderCommitmentCount ?? 0;
+    unbilledOrderAmountDec = unbilledOrderAmountDec.plus(
+      decimal(fc.unbilledOrderCommitmentAmount ?? 0).times(rateDec),
+    );
+    invoicedOrdersExcluded += fc.invoicedOrdersExcludedCount ?? 0;
 
     for (const w of fc.weeks) {
       const targetLines = mergedLinesByWeek.get(w.weekIndex) ?? [];
@@ -2354,6 +2656,19 @@ export async function buildConsolidated13WeekForecast(
         });
       }
       mergedLinesByWeek.set(w.weekIndex, targetLines);
+
+      if (w.unknownItems.length > 0) {
+        const targetUnknown = mergedUnknownByWeek.get(w.weekIndex) ?? [];
+        for (const u of w.unknownItems) {
+          const tagged: UnknownForecast13wItem = {
+            ...u,
+            label: `${u.label} [${cur}]`,
+          };
+          targetUnknown.push(tagged);
+          mergedUnknownItems.push(tagged);
+        }
+        mergedUnknownByWeek.set(w.weekIndex, targetUnknown);
+      }
     }
   }
 
@@ -2371,6 +2686,7 @@ export async function buildConsolidated13WeekForecast(
     const weekStart = addDaysISO(baseTry.snapshotWeekStart, (w - 1) * 7);
     const weekEnd = addDaysISO(weekStart, 6);
     const lines = mergedLinesByWeek.get(w) ?? [];
+    const weekUnknownItems = mergedUnknownByWeek.get(w) ?? [];
 
     const inflowByCat = emptyCategoryMap();
     const outflowByCat = emptyCategoryMap();
@@ -2428,6 +2744,8 @@ export async function buildConsolidated13WeekForecast(
       minCashFloor,
       floorHeadroom: floorHeadroomDec === null ? null : money(floorHeadroomDec.toString()),
       breachesFloor,
+      unknownItemCount: weekUnknownItems.length,
+      unknownItems: weekUnknownItems,
       inflowByCategory: inflowByCat,
       outflowByCategory: outflowByCat,
       lines,
@@ -2437,6 +2755,8 @@ export async function buildConsolidated13WeekForecast(
   }
 
   const totalNetDec = totalInflowDec.minus(totalOutflowDec);
+  const missingFxCurrencies = unconvertibleFx.map((u) => u.currency);
+  const scopeComplete = unconvertibleFx.length === 0 && unknownOpeningCount === 0;
 
   return {
     forecast: {
@@ -2459,6 +2779,11 @@ export async function buildConsolidated13WeekForecast(
       overdueUnscheduledItems: overdueItems,
       doubtfulExcludedCount: doubtfulCount,
       doubtfulExcludedAmount: money(doubtfulAmountDec.toString()),
+      unknownAmountCount: mergedUnknownItems.length,
+      unknownAmountItems: mergedUnknownItems,
+      unbilledOrderCommitmentCount: unbilledOrderCount,
+      unbilledOrderCommitmentAmount: money(unbilledOrderAmountDec.toString()),
+      invoicedOrdersExcludedCount: invoicedOrdersExcluded,
       vatCarryforward190Opening: baseTry.vatCarryforward190Opening ?? 0,
       vatCarryforward190Applied: baseTry.vatCarryforward190Applied ?? 0,
       posBatchInflowTotal: money(posInflowDec.toString()),
@@ -2469,6 +2794,8 @@ export async function buildConsolidated13WeekForecast(
     },
     fxRatesUsed,
     unconvertibleFx,
+    scopeComplete,
+    missingFxCurrencies,
   };
 }
 
@@ -2875,7 +3202,7 @@ export async function load13wOperationalInputs(pool: Pool) {
                  psb.currency,
                  ca.name as account_name
                from public.pos_settlement_batches psb
-               left join public.cash_accounts ca on ca.id = psb.cash_account_id
+               join public.cash_accounts ca on ca.id = psb.cash_account_id
                where psb.is_settled = false
                order by psb.expected_value_date asc
                limit 20`,
@@ -2915,7 +3242,7 @@ export async function load13wOperationalInputs(pool: Pool) {
                  ccs.currency,
                  ca.name as card_name
                from public.corporate_card_statements ccs
-               left join public.cash_accounts ca on ca.id = ccs.card_account_id
+               join public.cash_accounts ca on ca.id = ccs.card_account_id
                where ccs.is_settled = false
                order by ccs.due_date asc
                limit 20`,
