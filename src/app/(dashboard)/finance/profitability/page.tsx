@@ -4,12 +4,15 @@ import {
   loadCostCenterProfitability,
   loadDepartmentProfitability,
   loadMachineProfitability,
+  loadOverheadPoolAndInventorySnapshot,
   loadPartyProfitability,
+  loadProductProfitability,
   loadProjectProfitability,
   loadWorkingCapital,
   loadWorkingCapitalTrend,
 } from "@/lib/costing/engine";
 import {
+  allocateCostCenterOverhead,
   BASIS_LABEL,
   COST_KIND_LABEL,
   CYCLE_VERDICT_LABEL,
@@ -22,7 +25,6 @@ import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/she
 import { getRequestUser } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
-import { moneyOrNull } from "@/lib/money";
 import { updateAllocationRuleAction } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -50,8 +52,16 @@ const OBSERVED_ROLE_TR: Record<string, string> = {
   none: "hareketsiz",
 };
 
-function marginCell(margin: number | null, rate: number | null) {
-  if (margin == null) return <span className="text-warn">hesaplanamıyor</span>;
+function marginCell(margin: number | null, rate: number | null, missingFxCurrencies?: string[]) {
+  if (margin == null) {
+    return (
+      <span className="text-warn">
+        {missingFxCurrencies && missingFxCurrencies.length > 0
+          ? `kur eksik (${missingFxCurrencies.join("/")})`
+          : "hesaplanamıyor"}
+      </span>
+    );
+  }
   return (
     <>
       <span className={margin < 0 ? "font-medium text-neg" : "text-tone-1"}>{fmtTL(margin)}</span>
@@ -60,36 +70,6 @@ function marginCell(margin: number | null, rate: number | null) {
       ) : null}
     </>
   );
-}
-
-async function loadInventoryAndOverheadSnapshot(pool: ReturnType<typeof getPool>) {
-  const [invRes, ovhRes] = await Promise.all([
-    pool
-      .query<{ item_count: number; inventory_value_try: string | null }>(
-        `select count(*)::int as item_count,
-                sum(case when on_hand_qty > 0 then on_hand_qty * standard_unit_cost else 0 end)::text as inventory_value_try
-           from public.inventory_items
-          where is_active = true`,
-      )
-      .catch(() => ({ rows: [{ item_count: 0, inventory_value_try: null }] })),
-    pool
-      .query<{ indirect_pool_try: string | null }>(
-        `select coalesce(sum(coalesce(jl.debit_try, 0) - coalesce(jl.credit_try, 0)), 0)::text as indirect_pool_try
-           from public.management_journal_lines jl
-           join public.management_journal_entries je on je.id = jl.entry_id
-           join public.management_accounts la on la.id = jl.account_id
-          where je.status = 'posted'
-            and jl.cost_center_id is null
-            and (la.code like '730%' or la.code like '760%' or la.code like '770%')`,
-      )
-      .catch(() => ({ rows: [{ indirect_pool_try: "0" }] })),
-  ]);
-
-  return {
-    inventoryItemCount: Number(invRes.rows[0]?.item_count ?? 0),
-    inventoryValueTry: moneyOrNull(invRes.rows[0]?.inventory_value_try ?? null) ?? 0,
-    indirectOverheadPoolTry: Math.max(0, moneyOrNull(ovhRes.rows[0]?.indirect_pool_try ?? null) ?? 0),
-  };
 }
 
 export default async function ProfitabilityPage({
@@ -103,47 +83,34 @@ export default async function ProfitabilityPage({
   const canUpdateRules = can(session?.role ?? "viewer", "cost_allocation_rules", "update");
   const sp = searchParams ? await searchParams : {};
   const pool = getPool();
-  const [centers, projects, parties, departments, machines, wc, trend, rules, extra] =
+  const [centers, projects, products, parties, departments, machines, wc, trend, rules, extra] =
     await Promise.all([
       loadCostCenterProfitability(pool),
       loadProjectProfitability(pool),
+      loadProductProfitability(pool),
       loadPartyProfitability(pool, 30),
       loadDepartmentProfitability(pool),
       loadMachineProfitability(pool),
       loadWorkingCapital(pool),
       loadWorkingCapitalTrend(pool),
       loadAllocationRules(pool),
-      loadInventoryAndOverheadSnapshot(pool),
+      loadOverheadPoolAndInventorySnapshot(pool),
     ]);
 
   const losing = centers.filter((c) => c.margin != null && c.margin < 0);
   const unmeasured = centers.filter((c) => c.margin == null);
 
-  // Active allocation rule basis for distributing shared 730/760/770 overhead pool across centers
-  const primaryRule = rules.find((r) => r.isActive) ?? null;
-  const totalRevenue = centers.reduce((s, c) => s + Math.max(0, c.revenue ?? 0), 0);
-  const totalDirectCost = centers.reduce((s, c) => s + Math.max(0, c.directCost ?? 0), 0);
-  const centerCount = Math.max(1, centers.length);
-
-  const centersWithOverhead = centers.map((c) => {
-    let share = 0;
-    if (extra.indirectOverheadPoolTry > 0 && primaryRule) {
-      if (primaryRule.allocationBasis === "revenue_share" && totalRevenue > 0) {
-        share = (Math.max(0, c.revenue ?? 0) / totalRevenue) * extra.indirectOverheadPoolTry;
-      } else if (primaryRule.allocationBasis === "direct_cost" && totalDirectCost > 0) {
-        share = (Math.max(0, c.directCost ?? 0) / totalDirectCost) * extra.indirectOverheadPoolTry;
-      } else if (primaryRule.allocationBasis === "fixed_percent" && primaryRule.fixedPercent != null) {
-        share = primaryRule.fixedPercent * extra.indirectOverheadPoolTry;
-      } else {
-        share = extra.indirectOverheadPoolTry / centerCount;
-      }
-    }
-    const allocatedOverhead = Math.round(share * 100) / 100;
-    const fullMargin = c.margin == null ? null : Math.round((c.margin - allocatedOverhead) * 100) / 100;
-    const fullMarginRate =
-      fullMargin != null && c.revenue != null && c.revenue > 0 ? fullMargin / c.revenue : null;
-    return { ...c, allocatedOverhead, fullMargin, fullMarginRate };
+  // Prefer active shared `common` rule for distributing unallocated 730/760/770 overhead pool across centers
+  const primaryRule =
+    rules.find((r) => r.isActive && r.costKind === "common") ??
+    rules.find((r) => r.isActive) ??
+    null;
+  const overheadAllocation = allocateCostCenterOverhead(extra.indirectOverheadPoolTry, centers, {
+    basis: primaryRule?.allocationBasis ?? "equal_split",
+    fixedPercent: primaryRule?.fixedPercent ?? null,
+    centerRules: rules,
   });
+  const centersWithOverhead = overheadAllocation.rows;
 
   return (
     <>
@@ -327,19 +294,23 @@ export default async function ProfitabilityPage({
                       <span className="block font-mono text-xs text-tone-3">{c.code}</span>
                     </td>
                     <td className="text-right font-mono tabular-nums">
-                      {c.revenue == null ? "—" : fmtTL(c.revenue)}
+                      {c.revenue == null
+                        ? c.missingFxRate
+                          ? `kur eksik (${c.missingFxCurrencies.join("/")})`
+                          : "—"
+                        : fmtTL(c.revenue)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
                       {c.directCost == null ? "—" : fmtTL(c.directCost)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
-                      {marginCell(c.margin, c.marginRate)}
+                      {marginCell(c.margin, c.marginRate, c.missingFxCurrencies)}
                     </td>
                     <td className="text-right font-mono tabular-nums text-tone-2">
                       {fmtTL(c.allocatedOverhead)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
-                      {marginCell(c.fullMargin, c.fullMarginRate)}
+                      {marginCell(c.fullMargin, c.fullMarginRate, c.missingFxCurrencies)}
                     </td>
                     <td>
                       <Badge tone={c.confidence === "estimated" ? "green" : "amber"}>
@@ -349,10 +320,76 @@ export default async function ProfitabilityPage({
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t border-line font-mono text-xs text-tone-2">
+                  <td className="py-2 font-semibold text-tone-1" colSpan={4}>
+                    Toplam Dağıtılan 730/760/770 Genel Gider Mutabakatı (Kaynak Havuz: {fmtTL(overheadAllocation.poolTry)})
+                  </td>
+                  <td className="text-right font-semibold tabular-nums text-tone-1">
+                    {fmtTL(overheadAllocation.allocatedTotalTry)}
+                  </td>
+                  <td className="text-right text-[11px] text-tone-3" colSpan={2}>
+                    {overheadAllocation.allocatedTotalTry === overheadAllocation.poolTry
+                      ? "Kaynakla birebir eşit (0,00 ₺ fark)"
+                      : "Merkez tanımı bekleniyor"}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </TableShell>
         )}
       </Panel>
+
+      {products.length > 0 ? (
+        <Panel
+          title="ÜRÜN KÂRLILIĞI (10_URUNLER KATALOG & FATURA KALEMLERİ)"
+          subtitle="Standart birim kârlılık ve ürün etiketli fatura satırlarından konsolide TL katkı payı (eksik maliyet 0 sayılmaz)"
+        >
+          <TableShell>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs uppercase text-tone-3">
+                  <th className="py-1.5">Ürün</th>
+                  <th className="text-right">Standart Maliyet</th>
+                  <th className="text-right">Satış Fiyatı</th>
+                  <th className="text-right">Birim Marj</th>
+                  <th className="text-right">Faturalanan Satış</th>
+                  <th>Güven</th>
+                </tr>
+              </thead>
+              <tbody>
+                {products.map((pr) => (
+                  <tr key={pr.productId} className="border-t border-line-faint hover:bg-elev/50">
+                    <td className="py-2 text-tone-1">
+                      {pr.name}
+                      <span className="block font-mono text-xs text-tone-3">
+                        {pr.code} · {pr.currency}
+                      </span>
+                    </td>
+                    <td className="text-right font-mono tabular-nums">
+                      {pr.unitCostTry == null ? "—" : fmtTL(pr.unitCostTry)}
+                    </td>
+                    <td className="text-right font-mono tabular-nums">
+                      {pr.unitPriceTry == null ? "—" : fmtTL(pr.unitPriceTry)}
+                    </td>
+                    <td className="text-right font-mono tabular-nums">
+                      {marginCell(pr.unitMarginTry, pr.unitMarginRate, pr.missingFxCurrencies)}
+                    </td>
+                    <td className="text-right font-mono tabular-nums">
+                      {pr.invoicedRevenueTry == null ? "—" : fmtTL(pr.invoicedRevenueTry)}
+                    </td>
+                    <td>
+                      <Badge tone={pr.confidence === "estimated" ? "green" : "amber"}>
+                        {CONFIDENCE_LABEL_TR[pr.confidence] ?? pr.confidence}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableShell>
+        </Panel>
+      ) : null}
 
       <Panel
         title="CARİ KÂRLILIĞI"
@@ -382,14 +419,22 @@ export default async function ProfitabilityPage({
                       </Badge>
                     </td>
                     <td className="text-right font-mono tabular-nums">
-                      {p.revenue == null ? "—" : fmtTL(p.revenue)}
+                      {p.revenue == null
+                        ? p.missingFxRate
+                          ? `kur eksik (${p.missingFxCurrencies.join("/")})`
+                          : "—"
+                        : fmtTL(p.revenue)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
                       {p.cost == null ? "—" : fmtTL(p.cost)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
                       {p.netContribution == null ? (
-                        <span className="text-warn">hesaplanamıyor</span>
+                        <span className="text-warn">
+                          {p.missingFxRate
+                            ? `kur eksik (${p.missingFxCurrencies.join("/")})`
+                            : "hesaplanamıyor"}
+                        </span>
                       ) : (
                         <span className={p.netContribution < 0 ? "font-medium text-neg" : "text-tone-1"}>
                           {fmtTL(p.netContribution)}
@@ -405,7 +450,7 @@ export default async function ProfitabilityPage({
       </Panel>
 
       {projects.length > 0 ? (
-        <Panel title="PROJE KÂRLILIĞI">
+        <Panel title="PROJE KÂRLILIĞI" subtitle="TCMB kur çevrimli proje bazlı satış ve doğrudan maliyet mutabakatı">
           <TableShell>
             <table className="w-full text-sm">
               <thead>
@@ -421,16 +466,23 @@ export default async function ProfitabilityPage({
                   <tr key={p.projectId} className="border-t border-line-faint hover:bg-elev/50">
                     <td className="py-2 text-tone-1">
                       {p.name}
-                      <span className="block font-mono text-xs text-tone-3">{p.code}</span>
+                      <span className="block font-mono text-xs text-tone-3">
+                        {p.code}
+                        {p.currencies.length > 0 ? ` · ${p.currencies.join("+")}` : ""}
+                      </span>
                     </td>
                     <td className="text-right font-mono tabular-nums">
-                      {p.revenue == null ? "—" : fmtTL(p.revenue)}
+                      {p.revenue == null
+                        ? p.missingFxRate
+                          ? `kur eksik (${p.missingFxCurrencies.join("/")})`
+                          : "—"
+                        : fmtTL(p.revenue)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
                       {p.directCost == null ? "—" : fmtTL(p.directCost)}
                     </td>
                     <td className="text-right font-mono tabular-nums">
-                      {marginCell(p.margin, p.marginRate)}
+                      {marginCell(p.margin, p.marginRate, p.missingFxCurrencies)}
                     </td>
                   </tr>
                 ))}

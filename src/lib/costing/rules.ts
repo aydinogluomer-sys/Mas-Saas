@@ -14,7 +14,16 @@
 // This module does NOT import @/lib/ai — the one-directional rule Faz 28 established and the gate
 // re-proves with a negative control.
 
-import { decimal, divOrNull, moneyOrNull, rateOrNull, type NumericInput } from "@/lib/money";
+import {
+  decimal,
+  divOrNull,
+  money,
+  moneyOrNull,
+  rateOrNull,
+  sub,
+  sumDecimal,
+  type NumericInput,
+} from "@/lib/money";
 
 /* ── profitability ────────────────────────────────────────────────────────────────────── */
 
@@ -111,37 +120,314 @@ export function allocate(totalCost: NumericInput, targets: AllocationTarget[]): 
   const total = moneyOrNull(totalCost);
   if (total === null || targets.length === 0) return [];
 
-  const drivers = targets.map((t) => ({ ...t, driverValue: moneyOrNull(t.driver) ?? 0 }));
+  const drivers = targets.map((t) => {
+    const parsed = rateOrNull(t.driver) ?? 0;
+    const safeDriver = parsed > 0 ? parsed : 0;
+    return { ...t, driverValue: safeDriver, driverDec: decimal(safeDriver) };
+  });
   let driverSum = decimal(0);
-  for (const d of drivers) driverSum = driverSum.plus(decimal(d.driverValue));
+  for (const d of drivers) driverSum = driverSum.plus(d.driverDec);
   if (driverSum.lte(decimal(0))) return [];
 
   // Deterministic order: largest driver first, id as the total-order tiebreak so equal drivers
   // never depend on input order (the Faz 29 lesson about comparators).
   const ordered = [...drivers].sort(
-    (a, b) => (b.driverValue - a.driverValue) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    (a, b) =>
+      b.driverDec.cmp(a.driverDec) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
 
-  const shares: AllocationShare[] = ordered.map((d) => {
-    const share = rateOrNull(divOrNull(d.driverValue, Number(driverSum.toString()))) ?? 0;
-    const amount = Number(decimal(total).times(decimal(share)).toFixed(2));
-    return { id: d.id, label: d.label, driver: d.driverValue, share, amount };
+  if (total === 0) {
+    return ordered.map((d) => ({
+      id: d.id,
+      label: d.label,
+      driver: d.driverValue,
+      share: rateOrNull(divOrNull(d.driverDec, driverSum)) ?? 0,
+      amount: 0,
+    }));
+  }
+
+  const sign = total < 0 ? -1 : 1;
+  const totalAbsKurusDec = decimal(total).abs().times(100).round(0);
+  const totalAbsKurus = totalAbsKurusDec.toNumber();
+
+  // Hamilton largest-remainder method in exact kuruş:
+  // 1) floor each exact kuruş share;
+  // 2) distribute the integer kuruş remainder (0 .. N-1) one kuruş at a time to the largest
+  //    fractional remainders (ties broken by driver desc, then id asc).
+  // Guarantees SUM(amount) === total to the exact kuruş AND non-negative shares for positive pools.
+  const provisional = ordered.map((d) => {
+    const exactRatio = divOrNull(d.driverDec, driverSum)!;
+    const share = rateOrNull(exactRatio) ?? 0;
+    const exactKurus = totalAbsKurusDec.times(d.driverDec).div(driverSum);
+    const floorKurusDec = exactKurus.round(0, 0);
+    const remainderKurus = exactKurus.minus(floorKurusDec);
+    return {
+      id: d.id,
+      label: d.label,
+      driver: d.driverValue,
+      driverDec: d.driverDec,
+      share,
+      kurus: floorKurusDec.toNumber(),
+      remainderKurus,
+    };
   });
 
-  // Give the rounding remainder to the largest share, which is `shares[0]` by construction.
-  let allocated = decimal(0);
-  for (const s of shares) allocated = allocated.plus(decimal(s.amount));
-  const remainder = Number(decimal(total).minus(allocated).toFixed(2));
-  if (remainder !== 0 && shares.length > 0) {
-    shares[0].amount = Number(decimal(shares[0].amount).plus(decimal(remainder)).toFixed(2));
+  let distributedKurus = 0;
+  for (const p of provisional) distributedKurus += p.kurus;
+  const leftoverKurus = totalAbsKurus - distributedKurus;
+
+  if (leftoverKurus > 0) {
+    const byRemainder = [...provisional].sort(
+      (a, b) =>
+        b.remainderKurus.cmp(a.remainderKurus) ||
+        b.driverDec.cmp(a.driverDec) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    for (let i = 0; i < leftoverKurus; i++) {
+      byRemainder[i % byRemainder.length]!.kurus += 1;
+    }
   }
-  return shares;
+
+  return provisional.map((p) => ({
+    id: p.id,
+    label: p.label,
+    driver: p.driver,
+    share: p.share,
+    amount: Number(decimal(p.kurus * sign).div(100).toFixed(2)),
+  }));
 }
 
 /** Sum of an allocation — exposed so a caller can assert the invariant cheaply. */
 export function allocationTotal(shares: AllocationShare[]): number {
-  let total = decimal(0);
-  for (const s of shares) total = total.plus(decimal(s.amount));
-  return Number(total.toFixed(2));
+  return money(sumDecimal(shares.map((s) => s.amount)));
+}
+
+/* ── cost-centre indirect overhead pool distribution (F5.2) ───────────────────────────── */
+
+export type CostCenterAllocationBasis = AllocationBasis | "headcount";
+
+export interface CostCenterOverheadInput {
+  costCenterId: string;
+  code: string;
+  name: string;
+  revenue: NumericInput;
+  directCost: NumericInput;
+  margin: NumericInput;
+  marginRate?: NumericInput;
+  machineMinutes?: NumericInput;
+  headcount?: NumericInput;
+  fixedPercent?: NumericInput;
+}
+
+export interface CostCenterRuleOverride {
+  costCenterId: string | null;
+  allocationBasis: string;
+  fixedPercent: number | null;
+  isActive: boolean;
+}
+
+export interface AllocateCostCenterOverheadOptions {
+  basis?: string | null;
+  fixedPercent?: NumericInput;
+  centerRules?: ReadonlyArray<CostCenterRuleOverride>;
+}
+
+export type CostCenterWithOverhead<T extends CostCenterOverheadInput> = T & {
+  driver: number;
+  share: number;
+  allocatedOverhead: number;
+  fullCost: number | null;
+  fullMargin: number | null;
+  fullMarginRate: number | null;
+};
+
+export interface CostCenterOverheadResult<T extends CostCenterOverheadInput> {
+  rows: Array<CostCenterWithOverhead<T>>;
+  poolTry: number;
+  allocatedTotalTry: number;
+  effectiveBasis: CostCenterAllocationBasis;
+  usedEqualFallback: boolean;
+}
+
+/**
+ * Distributes the shared indirect TDHP 730/760/770 overhead pool across cost centres using
+ * `@/lib/money` decimal arithmetic and `allocate()` deterministic kuruş reconciliation:
+ * - Conservation invariant: whenever `centers.length > 0` and `pool > 0`,
+ *   `SUM(allocatedOverhead) === money(indirectOverheadPoolTry)` to the exact kuruş (`0.01 TRY`).
+ * - `fixed_percent` invariant: supports per-centre `fixed_percent` rules as weights AND normalizes
+ *   a single company-wide `fixed_percent` rule across centres instead of multiplying every centre
+ *   by the percentage (which previously violated pool conservation when `N * pct != 1.0`).
+ * - `BLANK != ZERO` invariant: when `c.margin == null` (missing revenue, missing direct cost, or
+ *   unrated foreign currency), `fullMargin` and `fullMarginRate` stay `null` (never `0 - overhead`).
+ */
+export function allocateCostCenterOverhead<T extends CostCenterOverheadInput>(
+  indirectOverheadPoolTry: NumericInput,
+  centers: ReadonlyArray<T>,
+  options?: AllocateCostCenterOverheadOptions,
+): CostCenterOverheadResult<T> {
+  const rawPool = moneyOrNull(indirectOverheadPoolTry) ?? 0;
+  const poolTry = rawPool > 0 ? rawPool : 0;
+
+  const rawBasis = String(options?.basis ?? "equal_split").trim();
+  const normalizedBasis: CostCenterAllocationBasis =
+    rawBasis === "revenue_share" ||
+    rawBasis === "direct_cost" ||
+    rawBasis === "machine_minutes" ||
+    rawBasis === "equal_split" ||
+    rawBasis === "fixed_percent" ||
+    rawBasis === "headcount"
+      ? rawBasis
+      : "equal_split";
+
+  if (centers.length === 0) {
+    return {
+      rows: [],
+      poolTry,
+      allocatedTotalTry: 0,
+      effectiveBasis: normalizedBasis,
+      usedEqualFallback: false,
+    };
+  }
+
+  if (poolTry <= 0) {
+    const zeroRows = centers.map((c) => {
+      const revVal = moneyOrNull(c.revenue);
+      const directCostVal = moneyOrNull(c.directCost);
+      const marginVal = moneyOrNull(c.margin);
+      const fullMargin = marginVal === null ? null : marginVal;
+      const fullMarginRate =
+        fullMargin !== null && revVal !== null && revVal > 0
+          ? rateOrNull(divOrNull(fullMargin, revVal))
+          : null;
+      return {
+        ...c,
+        driver: 0,
+        share: 0,
+        allocatedOverhead: 0,
+        fullCost: directCostVal,
+        fullMargin,
+        fullMarginRate,
+      };
+    });
+    return {
+      rows: zeroRows,
+      poolTry: 0,
+      allocatedTotalTry: 0,
+      effectiveBasis: normalizedBasis,
+      usedEqualFallback: false,
+    };
+  }
+
+  const centerFixedPctById = new Map<string, number>();
+  for (const r of options?.centerRules ?? []) {
+    if (r.isActive && r.costCenterId && r.allocationBasis === "fixed_percent" && r.fixedPercent != null) {
+      const pct = rateOrNull(r.fixedPercent);
+      if (pct !== null && pct >= 0) {
+        centerFixedPctById.set(r.costCenterId, pct);
+      }
+    }
+  }
+
+  let targets: AllocationTarget[];
+  if (normalizedBasis === "revenue_share") {
+    targets = centers.map((c) => {
+      const rev = moneyOrNull(c.revenue) ?? 0;
+      return { id: c.costCenterId, label: c.name, driver: rev > 0 ? rev : 0 };
+    });
+  } else if (normalizedBasis === "direct_cost") {
+    targets = centers.map((c) => {
+      const cst = moneyOrNull(c.directCost) ?? 0;
+      return { id: c.costCenterId, label: c.name, driver: cst > 0 ? cst : 0 };
+    });
+  } else if (normalizedBasis === "machine_minutes") {
+    targets = centers.map((c) => {
+      const mins = rateOrNull(c.machineMinutes) ?? 0;
+      return { id: c.costCenterId, label: c.name, driver: mins > 0 ? mins : 0 };
+    });
+  } else if (normalizedBasis === "headcount") {
+    targets = centers.map((c) => {
+      const hc = rateOrNull(c.headcount) ?? 0;
+      return { id: c.costCenterId, label: c.name, driver: hc > 0 ? hc : 0 };
+    });
+  } else if (normalizedBasis === "fixed_percent") {
+    const explicitEntries = centers.map((c) => {
+      const directProp = rateOrNull(c.fixedPercent);
+      const fromRule = centerFixedPctById.get(c.costCenterId) ?? null;
+      const resolved = directProp !== null ? directProp : fromRule;
+      return resolved !== null && resolved >= 0 ? resolved : null;
+    });
+    const explicitCount = explicitEntries.filter((v) => v !== null).length;
+
+    if (explicitCount > 0) {
+      const explicitSum = sumDecimal(explicitEntries.filter((v): v is number => v !== null));
+      const unsetCount = centers.length - explicitCount;
+      const residualPerUnset =
+        unsetCount > 0 && explicitSum.lt(1)
+          ? rateOrNull(divOrNull(decimal(1).minus(explicitSum), unsetCount)) ?? 0
+          : 0;
+      targets = centers.map((c, idx) => ({
+        id: c.costCenterId,
+        label: c.name,
+        driver: explicitEntries[idx] !== null ? explicitEntries[idx]! : residualPerUnset,
+      }));
+    } else {
+      const globalPct = rateOrNull(options?.fixedPercent);
+      const uniformWeight = globalPct !== null && globalPct > 0 ? globalPct : 1;
+      targets = centers.map((c) => ({
+        id: c.costCenterId,
+        label: c.name,
+        driver: uniformWeight,
+      }));
+    }
+  } else {
+    targets = centers.map((c) => ({ id: c.costCenterId, label: c.name, driver: 1 }));
+  }
+
+  let shares = allocate(poolTry, targets);
+  let usedEqualFallback = false;
+  if (shares.length === 0) {
+    usedEqualFallback = true;
+    shares = allocate(
+      poolTry,
+      centers.map((c) => ({ id: c.costCenterId, label: c.name, driver: 1 })),
+    );
+  }
+
+  const shareById = new Map<string, AllocationShare>(shares.map((s) => [s.id, s]));
+  const rows: Array<CostCenterWithOverhead<T>> = centers.map((c) => {
+    const alloc = shareById.get(c.costCenterId);
+    const allocatedOverhead = alloc?.amount ?? 0;
+    const revVal = moneyOrNull(c.revenue);
+    const directCostVal = moneyOrNull(c.directCost);
+    const marginVal = moneyOrNull(c.margin);
+
+    const fullCost =
+      directCostVal === null ? null : money(decimal(directCostVal).plus(allocatedOverhead));
+    const fullMargin =
+      marginVal === null ? null : money(sub(marginVal, allocatedOverhead));
+    const fullMarginRate =
+      fullMargin !== null && revVal !== null && revVal > 0
+        ? rateOrNull(divOrNull(fullMargin, revVal))
+        : null;
+
+    return {
+      ...c,
+      driver: alloc?.driver ?? 0,
+      share: alloc?.share ?? 0,
+      allocatedOverhead,
+      fullCost,
+      fullMargin,
+      fullMarginRate,
+    };
+  });
+
+  return {
+    rows,
+    poolTry,
+    allocatedTotalTry: allocationTotal(shares),
+    effectiveBasis: usedEqualFallback ? "equal_split" : normalizedBasis,
+    usedEqualFallback,
+  };
 }
 
 /* ── working capital ──────────────────────────────────────────────────────────────────── */

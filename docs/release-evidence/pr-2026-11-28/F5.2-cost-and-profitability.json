@@ -1,0 +1,198 @@
+{
+  "schema_version": "mas-f5.2-cost-and-profitability-evidence-v1",
+  "metadata": {
+    "phase": "F5",
+    "feature": "F5.2",
+    "title": "Maliyet ve Kârlılık — Fiili 7xx Yönetim Defteri Köprüsü, Maliyet Sınıfı & Dağıtım Sürücüsü Kuruş Korunumu, TL/dk Başabaş (G08 + G10 Storno), Ürün/Proje/Cari/Merkez/Parça Kârlılığı, TCMB Döviz Kalkanı, BLANK != ZERO ve Grafik/Tablo/Dışa Aktarım Birebirliği",
+    "executed_at": "2026-11-29T06:12:00+03:00",
+    "base_sha": "e6f75c8643d2588f6d3284c14ab6d0c19f24dab4",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "disposable_db_name": "mas_radar_f52_verify",
+    "post_drop_pg_database_count": 0,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md",
+      "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.md",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.md",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/production/actual-cost-bridge.ts",
+      "src/lib/production/rules.ts",
+      "src/lib/costing/rules.ts",
+      "src/lib/costing/rules.test.ts",
+      "src/lib/costing/engine.ts",
+      "src/app/(dashboard)/finance/profitability/actions.ts",
+      "src/app/(dashboard)/finance/profitability/page.tsx",
+      "src/app/(dashboard)/production/profitability/page.tsx",
+      "src/app/(dashboard)/production/costs/page.tsx",
+      "src/components/production/profitability-table.tsx",
+      "tests/production/f52-cost-and-profitability.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.json",
+      "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.md"
+    ],
+    "untouched_protected_paths": [
+      "src/lib/production/engine.ts",
+      "src/lib/production/capex-roi.ts",
+      "src/lib/analytics/models.ts",
+      "src/app/api/analytics/export/route.ts",
+      "tests/interaction/manifest.ts"
+    ]
+  },
+  "status": "PASS",
+  "defects_closed": [
+    {
+      "id": "F52-DEF-01",
+      "location": "src/app/(dashboard)/finance/profitability/page.tsx & src/lib/costing/rules.ts",
+      "summary": "JS float aritmetiği (`Math.round(share * 100) / 100`) ve kuruş kaybı (`100,00 TRY / 3 = 99,99 != 100,00 TRY`) kapatıldı; `allocate()` Hamilton en büyük kalan kuruş yöntemiyle ve yeni `allocateCostCenterOverhead()` (`revenue_share`, `direct_cost`, `machine_minutes`, `equal_split`, `headcount`, `fixed_percent`) `@/lib/money` katmanına alındı.",
+      "invariant_proved": "SUM(allocatedOverhead) === indirectOverheadPoolTry (0,00 TRY fark; alt-kuruş 0,04 / 8 dahil negatif pay üretmez; margin === null merkezlerde fullMargin === null korunur)."
+    },
+    {
+      "id": "F52-DEF-02",
+      "location": "src/app/(dashboard)/finance/profitability/actions.ts",
+      "summary": "`Number(rawPct) / 100` JS float bölmesi `@/lib/money` `rateOrNull(divOrNull(rawPct, 100))` ile değiştirildi."
+    },
+    {
+      "id": "F52-DEF-03",
+      "location": "src/app/(dashboard)/production/profitability/page.tsx & src/lib/production/actual-cost-bridge.ts",
+      "summary": "`data.reduce((acc, d) => acc + (d.margin ?? 0), 0)` JS float toplamı ve tüm satırlar `margin === null` iken sahte `0,00 ₺` gösterimi (`BLANK != ZERO` ihlali) kapatıldı; `buildPartProfitabilityDataset` içinde `sumDecimal` ile `measuredMarginCount === 0` iken `totalMarginTry = null` (`—`) döndürülür.",
+      "invariant_proved": "measuredMarginCount === 0 => totalMarginTry === null ('—'); gerçek 0 başabaşta totalMarginTry === 0 ('0,00 ₺')."
+    },
+    {
+      "id": "F52-DEF-04",
+      "location": "src/components/production/profitability-table.tsx",
+      "summary": "`accessorFn: (row) => row.unit_sale_price ?? -1` nedeniyle fiyatsız (`null`) parçalarda CSV ve `/api/analytics/export` XLSX dışa aktarımına `-1` yazılması kusuru kapatıldı; `accessorFn` `null` döner, sıralama özel `sortingFn` ile yapılır; grafik, tablo ve dışa aktarım aynı `Tahmini (Kitabi)` vs `Fiili (7xx Defter)` ve `Senaryo` ayrımını taşır."
+    },
+    {
+      "id": "F52-DEF-05",
+      "location": "src/lib/production/actual-cost-bridge.ts & src/lib/costing/engine.ts",
+      "summary": "`postPeriodClosing` (`7xx -> 7x1 -> 6xx`, `source_type = 'period_closing'`) sonrasında kapalı ayların fiili `7xx` giderlerinin ve ortak `730/760/770` gider havuzunun `0,00`'a silinmesi kusuru ile `/finance/profitability` havuz sorgusundaki `G10` storno (`je.status in ('posted', 'reversed')` eksikliği) kapatıldı; ayrıca BOM `710` tanımlı parçalarda `710` direkt ilk madde giderinin hem `TL/dk` oranında hem BOM satırında çift sayılması önlendi."
+    },
+    {
+      "id": "F52-DEF-06",
+      "location": "src/lib/costing/engine.ts & src/app/(dashboard)/finance/profitability/page.tsx",
+      "summary": "`profitability_by_cost_center`, `profitability_by_project`, `profitability_by_party` ve `inventory_items` sorgularında yabancı para (`USD`/`EUR`) tutarların `1:1` TRY gibi gösterilmesi ve çoklu dövizli varlıklarda çift satır üretilmesi kapatıldı; `loadLatestSpotRatesToTry` + `convertAmountToTry` (`DEC-F04-04`) ile kur yokken `null` + `missingFxRate: true` + `needs_review`, kur varken tam TRY konsolidasyonu ve yeni `loadProductProfitability` (`10_URUNLER`) eklendi."
+    },
+    {
+      "id": "F52-DEF-07",
+      "location": "src/lib/production/rules.ts",
+      "summary": "`effectiveMinutes`, `utilizationRate`, `breakEvenTLPerMin`, `capacityGap`, `theoreticalRevenue`, `compareScenarios`, `partProfitability`, `priceMargin` ve `revenueGap` içindeki ham IEEE-754 float aritmetiği 4 ondalık hassasiyet (`13,3333`) korunarak `@/lib/money` katmanına taşındı."
+    }
+  ],
+  "oracle_reconciliation": {
+    "g08_book_and_scenario": {
+      "available_minutes_normal": 600,
+      "required_minutes": 450,
+      "utilization_ratio": 0.75,
+      "normal_monthly_cost_try": 9000,
+      "normal_break_even_tl_per_min": 15,
+      "overtime_available_minutes": 840,
+      "overtime_monthly_cost_try": 11200,
+      "overtime_break_even_tl_per_min": 13.3333,
+      "scenario_verdict": "mesaili_iyilestiriyor"
+    },
+    "tdhp_7xx_bridge_and_g10_storno": {
+      "direct_material_710_try": 24000,
+      "shop_floor_720_730_try": 36000,
+      "production_710_730_try": 60000,
+      "opex_760_770_excl_da_try": 18000,
+      "depreciation_770_99_da_try": 9000,
+      "full_operating_7xx_incl_da_try": 87000,
+      "financing_780_separate_try": 5400,
+      "g10_reversed_entry_net_try": 0,
+      "draft_and_provisional_fx_excluded": true,
+      "period_closing_preserved": true,
+      "effective_minutes": 600,
+      "abc_shop_floor_tl_per_min": 75,
+      "actual_cash_break_even_tl_per_min": 130,
+      "actual_full_break_even_tl_per_min": 145,
+      "financing_780_tl_per_min": 9,
+      "bom_part_hidden_erosion": {
+        "part_code": "F52-BOM-100",
+        "book_margin_try": 7500,
+        "actual_full_cost_try_without_710_double_count": 11500,
+        "actual_full_margin_try": -1500,
+        "margin_delta_try": -9000
+      }
+    },
+    "overhead_conservation": {
+      "pool_100_try_equal_3_centers": [33.34, 33.33, 33.33],
+      "pool_100_try_sum": 100,
+      "pool_1000_01_try_all_6_bases_sum": 1000.01,
+      "pool_0_04_try_8_targets_sum": 0.04,
+      "drift_kurus": 0
+    },
+    "fx_shield_and_profitability_consolidation": {
+      "usd_tcmb_spot_rate": 30,
+      "unrated_usd_center_revenue_try": null,
+      "rated_usd_center_revenue_try": 60000,
+      "rated_usd_center_margin_try": 50000,
+      "rated_usd_product_unit_margin_try": 1200,
+      "rated_usd_part_margin_try": 4500,
+      "blank_price_product_unit_margin_try": null
+    },
+    "rbac_and_entity_isolation": {
+      "server_action_zero_db_queries_on_forbidden": true,
+      "pg16_rls_42501_enforced_tables": [
+        "cost_models",
+        "production_parts",
+        "products",
+        "customer_rate_cards",
+        "cost_allocation_rules"
+      ],
+      "entity_isolation_verified": {
+        "hq_pool_try": 30000,
+        "sub_pool_try": 12000,
+        "consolidated_pool_try": 42000,
+        "cross_entity_insert_sqlstate": "42501"
+      }
+    }
+  },
+  "gates": {
+    "tsc_no_emit": { "exit_code": 0, "errors": 0 },
+    "eslint": { "exit_code": 0, "files_checked": 11, "errors": 0, "warnings": 0 },
+    "db_migrate_disposable": { "exit_code": 0, "database": "mas_radar_f52_verify", "migrations_applied": 125 },
+    "vitest": {
+      "exit_code": 0,
+      "files_passed": 5,
+      "tests_passed": 81,
+      "tests_failed": 0,
+      "tests_skipped": 0,
+      "suites": [
+        "tests/production/f52-cost-and-profitability.test.ts (8/8)",
+        "tests/importers/f26-capacity-and-cost-mapping.test.ts (5/5)",
+        "src/lib/production/actual-cost-bridge.test.ts (10/10)",
+        "src/lib/costing/rules.test.ts (30/30)",
+        "src/lib/production/rules.test.ts (28/28)"
+      ]
+    },
+    "phase30_verify": { "exit_code": 0, "checks": "40/40" },
+    "phase17_verify": { "exit_code": 0, "checks": "9/9" },
+    "phase18_verify": { "exit_code": 0, "checks": "13/13" },
+    "boundary_verify": { "exit_code": 0, "checks": "8/8" },
+    "verify_secret_exposure": { "exit_code": 0, "secret_findings": 0 },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Unmerged local worktree on financial-schema host; no public preview URL deployed and local tunneling is prohibited by Master Plan §2.6."
+    }
+  },
+  "residuals": [
+    {
+      "target_card": "F6.1",
+      "path": "src/lib/analytics/models.ts#profitabilityModel",
+      "note": "`profitabilityModel` (F5.2 `write_paths` dışında) varsayılan `sourceLabel: 'Parça kârlılık çalışmaları'` ve `description` metnini sabit döndürür; `/production/profitability` sayfası bu alanları seçili baz (`Tahmini (Kitabi Model)` vs `Fiili (7xx Yönetim Defteri)`) ve senaryo (`normal`/`overtime`/`custom`) ile üst-yazmaktadır. `F6.1` grafik/dışa aktarım kartında opsiyonel parametre olarak doğrudan `profitabilityModel` içine de taşınabilir."
+    },
+    {
+      "target_card": "F8.1",
+      "path": "supabase/migrations/0116_group_entities_and_period_authority.sql",
+      "note": "`0116` ile `legal_entity_id` eklenen `invoices` ve `management_journal_entries` tablolarında (`0122` ile eklenen tabloların aksine) kolon varsayılanı `DEFAULT public.current_legal_entity_id()` tanımlı değildir; alt tüzel kişilik (`is_default = false`) oturumlarında doğrudan `INSERT` yapılırken `legal_entity_id` açıkça geçirilmelidir."
+    }
+  ]
+}

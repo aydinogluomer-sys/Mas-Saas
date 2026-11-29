@@ -5,6 +5,7 @@ import { EmptyState, KpiCard, PageHeader, TableShell } from "@/components/ui/she
 import { getRequestUser } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
+import { profitability } from "@/lib/costing/rules";
 import { getPool } from "@/lib/db";
 import {
   fmtSignedPct,
@@ -142,7 +143,8 @@ export default async function CostsPage({
         }
         right={
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="amber">Varsayım (Model Sabiti)</Badge>
+            <Badge tone="blue">Fiili 7xx (Yönetim Defteri)</Badge>
+            <Badge tone="amber">Karşılaştırma: Tahmini / Kitabi Model</Badge>
             <Badge
               tone={
                 bridge.status !== "ready"
@@ -175,7 +177,7 @@ export default async function CostsPage({
               <code className="font-mono">+ 770.99 / da_addback</code> tam başabaşı oluşturur;{" "}
               <code className="font-mono">780</code> finansman giderleri ayrı raporlanır.
             </span>
-            <Badge tone="amber">Varsayım (Model Sabiti)</Badge>
+            <Badge tone="blue">Fiili vs Kitabi Senaryo Ayrımı</Badge>
           </div>
 
           {bridge.status === "insufficient_ledger_actuals" ? (
@@ -1241,36 +1243,70 @@ export default async function CostsPage({
                     <th className="py-2 pr-3">Ürün Kodu</th>
                     <th className="py-2 px-2">Ürün Adı</th>
                     <th className="py-2 px-2">Birim</th>
+                    <th className="py-2 px-2 text-right">Standart Maliyet</th>
+                    <th className="py-2 px-2 text-right">Satış Fiyatı</th>
+                    <th className="py-2 px-2 text-right">Birim Marj</th>
                     <th className="py-2 px-2">Durum</th>
                     <th className="py-2 px-2">Notlar</th>
                     <th className="py-2 pl-2 text-right">Güncelleme</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {catalogProducts.map((prod) => (
-                    <tr
-                      key={prod.id}
-                      className="border-b"
-                      style={{ borderColor: "var(--line-faint)", color: "var(--text-1)" }}
-                    >
-                      <td className="py-1.5 pr-3 font-mono font-semibold">{prod.code}</td>
-                      <td className="py-1.5 px-2">{prod.name}</td>
-                      <td className="py-1.5 px-2 font-mono" style={{ color: "var(--text-2)" }}>
-                        {prod.unit ?? "—"}
-                      </td>
-                      <td className="py-1.5 px-2">
-                        <Badge tone={prod.isActive ? "green" : "neutral"}>
-                          {prod.isActive ? "Aktif" : "Pasif"}
-                        </Badge>
-                      </td>
-                      <td className="py-1.5 px-2" style={{ color: "var(--text-2)" }}>
-                        {prod.notes ?? "—"}
-                      </td>
-                      <td className="py-1.5 pl-2 text-right font-mono" style={{ color: "var(--text-3)" }}>
-                        {prod.updatedAt ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
+                  {catalogProducts.map((prod) => {
+                    const ccy = (prod.currency || "TRY").toUpperCase();
+                    const unitProf = profitability(prod.unitPrice, prod.unitCost);
+                    const fmtUnitVal = (val: number | null) =>
+                      val == null
+                        ? "—"
+                        : ccy === "TRY"
+                          ? fmtTL(val)
+                          : `${val.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${ccy}`;
+                    return (
+                      <tr
+                        key={prod.id}
+                        className="border-b"
+                        style={{ borderColor: "var(--line-faint)", color: "var(--text-1)" }}
+                      >
+                        <td className="py-1.5 pr-3 font-mono font-semibold">{prod.code}</td>
+                        <td className="py-1.5 px-2">{prod.name}</td>
+                        <td className="py-1.5 px-2 font-mono" style={{ color: "var(--text-2)" }}>
+                          {prod.unit ?? "—"}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono tabular-nums">
+                          {fmtUnitVal(prod.unitCost)}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono tabular-nums">
+                          {fmtUnitVal(prod.unitPrice)}
+                        </td>
+                        <td
+                          className="py-1.5 px-2 text-right font-mono tabular-nums"
+                          style={{
+                            color:
+                              unitProf.margin == null
+                                ? "var(--warn)"
+                                : unitProf.margin < 0
+                                  ? "var(--neg)"
+                                  : "var(--pos)",
+                          }}
+                        >
+                          {unitProf.margin == null
+                            ? "—"
+                            : `${fmtUnitVal(unitProf.margin)}${unitProf.marginRate != null ? ` (%${(unitProf.marginRate * 100).toFixed(1)})` : ""}`}
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <Badge tone={prod.isActive ? "green" : "neutral"}>
+                            {prod.isActive ? "Aktif" : "Pasif"}
+                          </Badge>
+                        </td>
+                        <td className="py-1.5 px-2" style={{ color: "var(--text-2)" }}>
+                          {prod.notes ?? "—"}
+                        </td>
+                        <td className="py-1.5 pl-2 text-right font-mono" style={{ color: "var(--text-3)" }}>
+                          {prod.updatedAt ?? "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </TableShell>
@@ -1279,7 +1315,7 @@ export default async function CostsPage({
       </Panel>
 
       {details.length === 0 ? (
-        <Panel title="MALİYET MODELLERİ">
+        <Panel title="MALİYET MODELLERİ (TAHMİNİ / KİTABİ SENARYOLAR)">
           <p className="py-2 text-sm" style={{ color: "var(--text-3)" }}>
             Henüz tanımlı maliyet modeli yok.
           </p>
@@ -1289,7 +1325,13 @@ export default async function CostsPage({
           <Panel
             key={m.id}
             title={`${m.name} · ${m.scenario}`}
-            right={<b>{fmtTlPerMin(m.breakEven)}</b>}
+            subtitle="Tahmini / kitabi maliyet modeli (15_MALIYET ve manuel kalemler)"
+            right={
+              <div className="flex items-center gap-2">
+                <Badge tone="amber">Tahmini · {m.scenario}</Badge>
+                <b>{fmtTlPerMin(m.breakEven)}</b>
+              </div>
+            }
           >
             <div className="mb-3 grid grid-cols-2 gap-2 text-sm">
               <span>

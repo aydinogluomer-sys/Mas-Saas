@@ -166,6 +166,25 @@ export interface PartMarginErosionItem {
   hiddenMarginErosion: boolean;
 }
 
+export interface PartActualModelMetrics {
+  partId: string | null;
+  partCode: string | null;
+  partName: string;
+  modelId: string;
+  scenario: string;
+  missingOperationTime: boolean;
+  revenueTry: number | null;
+  bookCostTry: number | null;
+  bookMarginTry: number | null;
+  bookMarginRate: number | null;
+  actualCashCostTry: number | null;
+  actualCashMarginTry: number | null;
+  actualFullCostTry: number | null;
+  actualFullMarginTry: number | null;
+  actualFullMarginRate: number | null;
+  confidence: "estimated" | "actual_7xx" | "needs_review";
+}
+
 export interface ActualCostBridgeResult {
   status: ActualCostBridgeStatus;
   lookbackMonths: number;
@@ -192,6 +211,7 @@ export interface ActualCostBridgeResult {
   rateDriftTlPerMin: number | null;
   rateDriftPct: number | null;
   models: ModelActualCostBridge[];
+  partActualsByModel?: PartActualModelMetrics[];
   hiddenErosionRateCount: number;
   evaluatedPartCount: number;
   unmeasurablePartCount: number;
@@ -385,6 +405,8 @@ export function computeActualCostBridge(
   let avgAbcShopInclDaDec: Decimal | null = null;
   let avgOpexExclDaDec: Decimal | null = null;
   let avgOperatingExclDaDec: Decimal | null = null;
+  let avgConvCashExclDmDec: Decimal | null = null;
+  let avgConvFullExclDmDec: Decimal | null = null;
   let avgDaDec: Decimal | null = null;
   let avgFullInclDaDec: Decimal | null = null;
   let avgFinancingDec: Decimal | null = null;
@@ -399,6 +421,8 @@ export function computeActualCostBridge(
     const operatingSum = add(prodSum, opexSum);
     const fullSum = add(operatingSum, daSum);
     const abcShopInclDaSum = add(shopSum, daSum);
+    const convCashExclDmSum = add(shopSum, opexSum);
+    const convFullExclDmSum = add(convCashExclDmSum, daSum);
 
     avgProdDec = divOrNull(prodSum, monthCount);
     avgDm710Dec = divOrNull(dm710Sum, monthCount);
@@ -406,6 +430,8 @@ export function computeActualCostBridge(
     avgAbcShopInclDaDec = divOrNull(abcShopInclDaSum, monthCount);
     avgOpexExclDaDec = divOrNull(opexSum, monthCount);
     avgOperatingExclDaDec = divOrNull(operatingSum, monthCount);
+    avgConvCashExclDmDec = divOrNull(convCashExclDmSum, monthCount);
+    avgConvFullExclDmDec = divOrNull(convFullExclDmSum, monthCount);
     avgDaDec = divOrNull(daSum, monthCount);
     avgFullInclDaDec = divOrNull(fullSum, monthCount);
     avgFinancingDec = divOrNull(finSum, monthCount);
@@ -588,16 +614,32 @@ export function computeActualCostBridge(
   const refBookRate = primaryModel?.bookBreakEvenTlPerMin ?? null;
   const refCashRate = primaryModel?.actualCashBreakEvenTlPerMin ?? null;
   const refFullRate = primaryModel?.actualFullBreakEvenTlPerMin ?? null;
+  const refEffMin = primaryModel?.effectiveMinutes ?? null;
+  const refCashExclDmRate =
+    status === "ready" && refEffMin !== null
+      ? exactPositiveBreakEvenTlPerMin(avgConvCashExclDmDec, refEffMin) ?? refCashRate
+      : refCashRate;
+  const refFullExclDmRate =
+    status === "ready" && refEffMin !== null
+      ? exactPositiveBreakEvenTlPerMin(avgConvFullExclDmDec, refEffMin) ?? refFullRate
+      : refFullRate;
 
   for (const part of partsList) {
+    const hasBom710 =
+      part.unitMaterialCostTry != null &&
+      Number.isFinite(part.unitMaterialCostTry) &&
+      part.unitMaterialCostTry > 0;
+    const partCashRate = hasBom710 ? refCashExclDmRate : refCashRate;
+    const partFullRate = hasBom710 ? refFullExclDmRate : refFullRate;
+
     // Mevcut rules.ts `partProfitability` ile operasyon süresi (other_operation_minutes dahil) ve null kurallarını uygula
     const bookProf = partProfitability(part, refBookRate, refBookRate, refBookRate);
-    const fullProf = partProfitability(part, refFullRate, refFullRate, refFullRate);
+    const fullProf = partProfitability(part, partFullRate, partFullRate, partFullRate);
 
     if (
       status !== "ready" ||
       refBookRate === null ||
-      refFullRate === null ||
+      partFullRate === null ||
       bookProf.missingOperationTime ||
       part.quantity === null ||
       !Number.isFinite(part.quantity) ||
@@ -644,7 +686,7 @@ export function computeActualCostBridge(
     const revenueDec = decimal(part.revenue);
     const bookCostDec = add(mul(totalMinDec, refBookRate), matTotalDec);
     const bookMarginDec = sub(revenueDec, bookCostDec);
-    const fullCostDec = add(mul(totalMinDec, refFullRate), matTotalDec);
+    const fullCostDec = add(mul(totalMinDec, partFullRate), matTotalDec);
     const fullMarginDec = sub(revenueDec, fullCostDec);
 
     const bookCostTry = money(bookCostDec);
@@ -653,10 +695,10 @@ export function computeActualCostBridge(
     const actualFullMarginTry = money(fullMarginDec);
 
     const actualCashCostTry =
-      refCashRate !== null ? money(add(mul(totalMinDec, refCashRate), matTotalDec)) : null;
+      partCashRate !== null ? money(add(mul(totalMinDec, partCashRate), matTotalDec)) : null;
     const actualCashMarginTry =
-      refCashRate !== null
-        ? money(sub(revenueDec, add(mul(totalMinDec, refCashRate), matTotalDec)))
+      partCashRate !== null
+        ? money(sub(revenueDec, add(mul(totalMinDec, partCashRate), matTotalDec)))
         : null;
 
     if (bookMarginTry > 0) bookProfitablePartCount++;
@@ -694,6 +736,73 @@ export function computeActualCostBridge(
       : null;
   const hiddenErosionParts = allErosionItems.slice(0, maxErosionParts);
 
+  const partActualsByModel: PartActualModelMetrics[] = [];
+  for (const m of models) {
+    const modelCashExclDmRate =
+      m.modelStatus === "ready" && m.effectiveMinutes !== null
+        ? exactPositiveBreakEvenTlPerMin(avgConvCashExclDmDec, m.effectiveMinutes) ??
+          m.actualCashBreakEvenTlPerMin
+        : m.actualCashBreakEvenTlPerMin;
+    const modelFullExclDmRate =
+      m.modelStatus === "ready" && m.effectiveMinutes !== null
+        ? exactPositiveBreakEvenTlPerMin(avgConvFullExclDmDec, m.effectiveMinutes) ??
+          m.actualFullBreakEvenTlPerMin
+        : m.actualFullBreakEvenTlPerMin;
+
+    for (const part of partsList) {
+      const hasBom710 =
+        part.unitMaterialCostTry != null &&
+        Number.isFinite(part.unitMaterialCostTry) &&
+        part.unitMaterialCostTry > 0;
+      const effCashRate = hasBom710 ? modelCashExclDmRate : m.actualCashBreakEvenTlPerMin;
+      const effFullRate = hasBom710 ? modelFullExclDmRate : m.actualFullBreakEvenTlPerMin;
+
+      const bookProf = partProfitability(
+        part,
+        m.bookBreakEvenTlPerMin,
+        m.bookBreakEvenTlPerMin,
+        m.bookBreakEvenTlPerMin,
+      );
+      const cashProf =
+        m.modelStatus === "ready" && effCashRate !== null
+          ? partProfitability(part, effCashRate, effCashRate, effCashRate)
+          : null;
+      const fullProf =
+        m.modelStatus === "ready" && effFullRate !== null
+          ? partProfitability(part, effFullRate, effFullRate, effFullRate)
+          : null;
+
+      const actualFullCostTry = fullProf?.estimatedTotalCost ?? null;
+      const actualFullMarginTry = fullProf?.estimatedMargin ?? null;
+      const actualFullMarginRate = fullProf?.marginRate ?? null;
+      const confidence: "estimated" | "actual_7xx" | "needs_review" =
+        actualFullCostTry !== null &&
+        actualFullMarginTry !== null &&
+        !bookProf.missingOperationTime
+          ? "actual_7xx"
+          : "needs_review";
+
+      partActualsByModel.push({
+        partId: part.id ?? null,
+        partCode: part.code,
+        partName: part.name,
+        modelId: m.modelId,
+        scenario: m.scenario,
+        missingOperationTime: bookProf.missingOperationTime,
+        revenueTry: bookProf.estimatedRevenue,
+        bookCostTry: bookProf.estimatedTotalCost,
+        bookMarginTry: bookProf.estimatedMargin,
+        bookMarginRate: bookProf.marginRate,
+        actualCashCostTry: cashProf?.estimatedTotalCost ?? null,
+        actualCashMarginTry: cashProf?.estimatedMargin ?? null,
+        actualFullCostTry,
+        actualFullMarginTry,
+        actualFullMarginRate,
+        confidence,
+      });
+    }
+  }
+
   return {
     status,
     lookbackMonths,
@@ -725,6 +834,7 @@ export function computeActualCostBridge(
     rateDriftTlPerMin: status === "ready" ? (primaryModel?.rateDriftTlPerMin ?? null) : null,
     rateDriftPct: status === "ready" ? (primaryModel?.rateDriftPct ?? null) : null,
     models,
+    partActualsByModel,
     hiddenErosionRateCount,
     evaluatedPartCount,
     unmeasurablePartCount,
@@ -780,7 +890,7 @@ async function loadMonthlyLedger7xxRows(
            else 0
          end), 0)::numeric(16,2)::text as financing_780_try,
          count(distinct e.id) filter (
-           where e.status = 'posted' and e.source_type <> 'reversal'
+           where e.status = 'posted' and e.source_type not in ('reversal', 'period_closing')
          )::int as posted_entry_count
        from public.management_journal_entries e
        join public.management_journal_lines l
@@ -788,13 +898,14 @@ async function loadMonthlyLedger7xxRows(
        join public.management_accounts a
          on a.id = l.account_id
       where e.status in ('posted', 'reversed')
+        and e.source_type <> 'period_closing'
         and a.is_active = true
         and a.tdhp_root_code like '7%'
         and a.ebitda_bucket in ('cogs', 'opex', 'da_addback', 'financing')
         and ($1::date is null or e.period_month <= date_trunc('month', $1::date)::date)
       group by e.period_month
       having count(distinct e.id) filter (
-        where e.status = 'posted' and e.source_type <> 'reversal'
+        where e.status = 'posted' and e.source_type not in ('reversal', 'period_closing')
       ) > 0
       order by e.period_month desc
       limit $2`,
@@ -1022,4 +1133,239 @@ export function fmtSignedPct(value: number | null | undefined): string {
   }
   const prefix = exact !== "0.00" ? "+" : "";
   return `${prefix}%${formatGroupingTr(exact)}`;
+}
+
+/* ── F5.2 · Grafik, Tablo ve Dışa Aktarım Ortak Fiili/Tahmini/Senaryo Veri Modeli ─────── */
+
+export type PartProfitabilityBasis = "estimated" | "actual";
+
+export interface StoredPartProfitabilityRowInput {
+  part_id?: string | null;
+  part_code: string | null;
+  part_name: string;
+  quantity?: number | null;
+  currency?: string;
+  unit_sale_price?: number | null;
+  cost_model_id?: string | null;
+  scenario_type?: string | null;
+  cost: number | null;
+  revenue: number | null;
+  margin: number | null;
+  margin_rate: number | null;
+  confidence: string | null;
+  missing_operation_time: boolean;
+}
+
+export interface UnifiedPartProfitabilityRow {
+  part_id: string | null;
+  part_code: string | null;
+  part_name: string;
+  quantity: number | null;
+  currency: string;
+  unit_sale_price: number | null;
+  cost_basis: PartProfitabilityBasis;
+  scenario_type: string | null;
+  revenue: number | null;
+  cost: number | null;
+  margin: number | null;
+  margin_rate: number | null;
+  estimated_cost: number | null;
+  estimated_margin: number | null;
+  estimated_margin_rate: number | null;
+  actual_full_cost: number | null;
+  actual_full_margin: number | null;
+  actual_full_margin_rate: number | null;
+  confidence: string | null;
+  missing_operation_time: boolean;
+}
+
+export interface PartProfitabilityDataset {
+  basis: PartProfitabilityBasis;
+  basisLabel: string;
+  scenario: string | null;
+  activeModelId: string | null;
+  activeModelName: string | null;
+  rows: UnifiedPartProfitabilityRow[];
+  measuredMarginCount: number;
+  unmeasuredMarginCount: number;
+  lossPartCount: number;
+  exportPartCount: number;
+  /** `null` when `rows.length === 0` OR every row has `margin === null` (`BLANK != ZERO`). */
+  totalMarginTry: number | null;
+  chartSourceLabel: string;
+  chartDescription: string;
+  exportSheetRows: Array<Array<string | number | null>>;
+}
+
+function fmtNativeUnitScalar(price: number | null | undefined, ccy: string | undefined): string | null {
+  if (price == null) return null;
+  const c = (ccy || "TRY").toUpperCase();
+  const exact = formatMoneyOrNull(price, 2);
+  if (exact === null) return null;
+  return `${formatGroupingTr(exact)} ${c}`;
+}
+
+export function buildPartProfitabilityExportRows(
+  rows: ReadonlyArray<UnifiedPartProfitabilityRow>,
+): Array<Array<string | number | null>> {
+  const header: Array<string | number | null> = [
+    "Parça",
+    "Baz & Senaryo",
+    "Döviz / Birim Fiyat",
+    "Gelir (TL)",
+    "Maliyet (TL)",
+    "Net Marj",
+    "Marj %",
+    "Fiili 7xx Marj (TL)",
+    "Güven",
+  ];
+  const body = rows.map((r) => {
+    const basisText = r.cost_basis === "actual" ? "Fiili (7xx Defter)" : "Tahmini (Kitabi)";
+    const scen = r.scenario_type && r.scenario_type.trim() !== "" ? r.scenario_type.trim() : "normal";
+    return [
+      `${r.part_code ?? "—"} · ${r.part_name}`,
+      `${basisText} · ${scen}`,
+      fmtNativeUnitScalar(r.unit_sale_price, r.currency),
+      r.revenue,
+      r.cost,
+      r.margin,
+      r.margin_rate,
+      r.actual_full_margin,
+      r.confidence,
+    ];
+  });
+  return [header, ...body];
+}
+
+/**
+ * Unifies stored `part_profitability_runs` (`Tahmini / Kitabi` cost model) with `ActualCostBridgeResult`
+ * (`Fiili 7xx` management ledger) under a single basis (`estimated` vs `actual`) and scenario
+ * (`normal` / `overtime` / `custom`):
+ * - `BLANK != ZERO`: `totalMarginTry` is computed via `@/lib/money` `sumDecimal` over rows with
+ *   `margin !== null`; when `measuredMarginCount === 0`, `totalMarginTry` is `null` (never `0`).
+ * - Chart, table, and CSV/XLSX export consume identical `rows`, `basis`, and `scenario`.
+ */
+export function buildPartProfitabilityDataset(input: {
+  storedRows: ReadonlyArray<StoredPartProfitabilityRowInput>;
+  bridge: ActualCostBridgeResult;
+  costModels: ReadonlyArray<{ id: string; name: string; scenario: string }>;
+  activeModelId?: string | null;
+  basis?: string | null;
+}): PartProfitabilityDataset {
+  const basis: PartProfitabilityBasis = input.basis === "actual" ? "actual" : "estimated";
+  const selectedModel =
+    (input.activeModelId ? input.costModels.find((m) => m.id === input.activeModelId) : null) ??
+    input.costModels.find((m) => m.scenario === "normal") ??
+    input.costModels[0] ??
+    null;
+
+  const activeModelId = input.activeModelId && selectedModel ? selectedModel.id : null;
+  const activeScenario = selectedModel?.scenario ?? input.bridge.primaryScenario ?? "normal";
+  const targetBridgeModel =
+    (selectedModel ? input.bridge.models.find((m) => m.modelId === selectedModel.id) : null) ??
+    input.bridge.models.find((m) => m.scenario === activeScenario) ??
+    input.bridge.models[0] ??
+    null;
+
+  const actualByPartKey = new Map<string, PartActualModelMetrics>();
+  for (const pa of input.bridge.partActualsByModel ?? []) {
+    if (targetBridgeModel && pa.modelId !== targetBridgeModel.modelId) continue;
+    if (pa.partId) actualByPartKey.set(`id:${pa.partId}`, pa);
+    if (pa.partCode) actualByPartKey.set(`code:${pa.partCode.trim().toUpperCase()}`, pa);
+  }
+
+  const rows: UnifiedPartProfitabilityRow[] = input.storedRows.map((row) => {
+    const byId = row.part_id ? actualByPartKey.get(`id:${row.part_id}`) : undefined;
+    const byCode =
+      !byId && row.part_code
+        ? actualByPartKey.get(`code:${row.part_code.trim().toUpperCase()}`)
+        : undefined;
+    const actualMatch = byId ?? byCode ?? null;
+
+    const estCost = moneyOrNull(row.cost);
+    const estMargin = moneyOrNull(row.margin);
+    const estMarginRate = rateOrNull(row.margin_rate);
+    const rev = moneyOrNull(row.revenue);
+
+    const actCost = actualMatch ? moneyOrNull(actualMatch.actualFullCostTry) : null;
+    const actMargin = actualMatch ? moneyOrNull(actualMatch.actualFullMarginTry) : null;
+    const actMarginRate = actualMatch ? rateOrNull(actualMatch.actualFullMarginRate) : null;
+
+    const resolvedScenario = row.scenario_type ?? selectedModel?.scenario ?? activeScenario;
+    const activeCost = basis === "actual" ? actCost : estCost;
+    const activeMargin = basis === "actual" ? actMargin : estMargin;
+    const activeMarginRate = basis === "actual" ? actMarginRate : estMarginRate;
+    const activeConfidence =
+      basis === "actual"
+        ? row.missing_operation_time || activeCost === null || activeMargin === null
+          ? "needs_review"
+          : "actual_7xx"
+        : row.confidence;
+
+    return {
+      part_id: row.part_id ?? null,
+      part_code: row.part_code,
+      part_name: row.part_name,
+      quantity: row.quantity ?? null,
+      currency: row.currency ? normalizeCurrency(row.currency) : "TRY",
+      unit_sale_price: moneyOrNull(row.unit_sale_price ?? null),
+      cost_basis: basis,
+      scenario_type: resolvedScenario,
+      revenue: rev,
+      cost: activeCost,
+      margin: activeMargin,
+      margin_rate: activeMarginRate,
+      estimated_cost: estCost,
+      estimated_margin: estMargin,
+      estimated_margin_rate: estMarginRate,
+      actual_full_cost: actCost,
+      actual_full_margin: actMargin,
+      actual_full_margin_rate: actMarginRate,
+      confidence: activeConfidence,
+      missing_operation_time: row.missing_operation_time,
+    };
+  });
+
+  rows.sort((a, b) => {
+    if (a.margin === null && b.margin === null) return 0;
+    if (a.margin === null) return 1;
+    if (b.margin === null) return -1;
+    return a.margin - b.margin;
+  });
+
+  const measuredMargins = rows
+    .filter((r): r is UnifiedPartProfitabilityRow & { margin: number } => r.margin !== null)
+    .map((r) => r.margin);
+  const measuredMarginCount = measuredMargins.length;
+  const unmeasuredMarginCount = rows.length - measuredMarginCount;
+  const lossPartCount = measuredMargins.filter((m) => m < 0).length;
+  const exportPartCount = rows.filter((d) => d.currency && d.currency !== "TRY").length;
+  const totalMarginTry =
+    measuredMarginCount === 0 ? null : money(sumDecimal(measuredMargins));
+
+  const basisLabel =
+    basis === "actual" ? "Fiili (7xx Yönetim Defteri)" : "Tahmini (Kitabi Model)";
+  const scenarioDisplay = activeScenario ?? "normal";
+  const chartSourceLabel = `${basisLabel} · Senaryo: ${scenarioDisplay}`;
+  const chartDescription =
+    basis === "actual"
+      ? `Fiili 7xx yönetim defteri tam başabaşı (${scenarioDisplay} senaryo dakikası) bazında parça marj dağılımı; eksik oranlar çizilmez.`
+      : `Tahmini/kitabi maliyet modeli (${scenarioDisplay} senaryosu) bazında parça marj dağılımı; eksik oranlar çizilmez.`;
+
+  return {
+    basis,
+    basisLabel,
+    scenario: activeScenario,
+    activeModelId,
+    activeModelName: selectedModel?.name ?? null,
+    rows,
+    measuredMarginCount,
+    unmeasuredMarginCount,
+    lossPartCount,
+    exportPartCount,
+    totalMarginTry,
+    chartSourceLabel,
+    chartDescription,
+    exportSheetRows: buildPartProfitabilityExportRows(rows),
+  };
 }

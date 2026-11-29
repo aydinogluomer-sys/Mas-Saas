@@ -6,6 +6,7 @@ import { requireActionPermission } from "@/lib/auth";
 import { updateAllocationRule } from "@/lib/costing/engine";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
+import { divOrNull, rateOrNull } from "@/lib/money";
 
 const BASE = "/finance/profitability";
 
@@ -15,7 +16,7 @@ export async function updateAllocationRuleAction(formData: FormData): Promise<vo
   const allocationBasis = String(formData.get("allocationBasis") ?? "").trim();
   const rawPct = String(formData.get("fixedPercentPct") ?? "").trim();
   const fixedPercent =
-    rawPct === "" ? null : Number.isFinite(Number(rawPct)) ? Number(rawPct) / 100 : null;
+    rawPct === "" || !Number.isFinite(Number(rawPct)) ? null : rateOrNull(divOrNull(rawPct, 100));
   const isActive = String(formData.get("isActive") ?? "true") !== "false";
   const notes = String(formData.get("notes") ?? "").trim() || undefined;
 

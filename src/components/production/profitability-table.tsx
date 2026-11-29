@@ -4,17 +4,24 @@ import { type ColumnDef } from "@tanstack/react-table";
 import { fmtTL } from "@/components/ui/panel";
 import { DataTable } from "@/components/ui/primitives/data-table";
 
+export type ProfitabilityCostBasis = "estimated" | "actual";
+
 export interface ProfitabilityRow {
   part_code: string | null;
   part_name: string;
   quantity?: number | null;
   currency?: string;
   unit_sale_price?: number | null;
+  cost_basis?: ProfitabilityCostBasis;
   scenario_type?: string | null;
   revenue: number | null;
   cost: number | null;
   margin: number | null;
   margin_rate: number | null;
+  estimated_cost?: number | null;
+  estimated_margin?: number | null;
+  actual_full_cost?: number | null;
+  actual_full_margin?: number | null;
   confidence: string | null;
   missing_operation_time: boolean;
 }
@@ -42,6 +49,15 @@ function fmtNativeUnit(price: number | null | undefined, ccy: string | undefined
   return `${numStr} ${c}`;
 }
 
+export function formatProfitabilityBasisScenario(
+  costBasis: ProfitabilityCostBasis | undefined,
+  scenarioType: string | null | undefined,
+): string {
+  const basisLabel = costBasis === "actual" ? "Fiili (7xx Defter)" : "Tahmini (Kitabi)";
+  const scen = scenarioType && scenarioType.trim() !== "" ? scenarioType.trim() : "normal";
+  return `${basisLabel} · ${scen}`;
+}
+
 const columns: ColumnDef<ProfitabilityRow>[] = [
   {
     id: "part",
@@ -60,15 +76,42 @@ const columns: ColumnDef<ProfitabilityRow>[] = [
     ),
   },
   {
+    id: "basis_scenario",
+    header: "Baz & Senaryo",
+    meta: { label: "Baz & Senaryo" },
+    accessorFn: (row) => formatProfitabilityBasisScenario(row.cost_basis, row.scenario_type),
+    cell: ({ row, getValue }) => {
+      const isActual = row.original.cost_basis === "actual";
+      return (
+        <span
+          className="font-mono text-xs"
+          style={{ color: isActual ? "var(--info)" : "var(--text-2)" }}
+        >
+          {getValue<string>()}
+        </span>
+      );
+    },
+  },
+  {
     id: "currency_price",
     header: "Döviz / Birim Fiyat",
     meta: { label: "Döviz / Birim Fiyat", align: "right" },
-    accessorFn: (row) => row.unit_sale_price ?? -1,
+    // BLANK != ZERO: never return -1 or 0 for missing unit_sale_price so CSV/Excel exports keep empty cells!
+    accessorFn: (row) =>
+      row.unit_sale_price != null ? fmtNativeUnit(row.unit_sale_price, row.currency) : null,
+    sortingFn: (rowA, rowB) => {
+      const a = rowA.original.unit_sale_price ?? null;
+      const b = rowB.original.unit_sale_price ?? null;
+      if (a === null && b === null) return 0;
+      if (a === null) return 1;
+      if (b === null) return -1;
+      return a - b;
+    },
     cell: ({ row }) => {
       const ccy = (row.original.currency || "TRY").toUpperCase();
       return (
         <span className="tnum font-mono text-xs" style={{ color: ccy !== "TRY" ? "var(--info)" : "var(--text-2)" }}>
-          {row.original.unit_sale_price != null ? fmtNativeUnit(row.original.unit_sale_price, ccy) : ccy}
+          {row.original.unit_sale_price != null ? fmtNativeUnit(row.original.unit_sale_price, ccy) : `— (${ccy})`}
         </span>
       );
     },
@@ -111,6 +154,16 @@ const columns: ColumnDef<ProfitabilityRow>[] = [
     },
   },
   {
+    id: "actual_full_margin",
+    header: "Fiili 7xx Marj (TL)",
+    meta: { label: "Fiili 7xx Marj (TL)", align: "right" },
+    accessorFn: (row) => row.actual_full_margin ?? null,
+    cell: ({ getValue }) => {
+      const v = getValue<number | null>();
+      return tl(v, v == null ? undefined : v < 0 ? "neg" : "pos");
+    },
+  },
+  {
     accessorKey: "confidence",
     header: "Güven",
     meta: { label: "Güven" },
@@ -123,7 +176,7 @@ const columns: ColumnDef<ProfitabilityRow>[] = [
           className="font-mono text-xs"
           style={{ color: isWarn ? "var(--warn)" : "var(--pos)" }}
         >
-          {val === "needs_review" ? "inceleme gerekli" : val}
+          {val === "needs_review" ? "inceleme gerekli" : val === "actual_7xx" ? "fiili 7xx" : val}
         </span>
       );
     },
@@ -141,7 +194,7 @@ export function ProfitabilityTable({ rows }: { rows: ProfitabilityRow[] }) {
       pageSize={25}
       exportFileName="parca-karliligi"
       emptyLabel="Parça kaydı yok."
-      minWidth={900}
+      minWidth={960}
     />
   );
 }

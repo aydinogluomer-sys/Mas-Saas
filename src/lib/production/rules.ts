@@ -3,7 +3,23 @@
 // ANALYTICS ONLY: outputs are planning estimates, never accounting truth. null stays
 // null (never 0); stale rates and missing operation time are FLAGGED, never fixed.
 
-import { roundMoney, toDecimal, toDecimalOrNull, type Decimal } from "@/lib/money";
+import {
+  add,
+  divOrNull,
+  money,
+  mul,
+  rate,
+  rateOrNull,
+  roundMoney,
+  sub,
+  toDecimal,
+  toDecimalOrNull,
+  zero,
+  type Decimal,
+} from "@/lib/money";
+
+const round4 = (d: Decimal): number => Number(d.round(4).toFixed(4));
+const round4OrNull = (d: Decimal | null): number | null => (d === null ? null : round4(d));
 
 /** Effective monthly minutes = machines × per-machine monthly minutes × efficiency.
  *  Any null input ⇒ null (unknown capacity, never silently 0). */
@@ -13,31 +29,38 @@ export function effectiveMinutes(
   efficiency: number | null,
 ): number | null {
   if (machineCount == null || monthlyMinutesPerMachine == null || efficiency == null) return null;
-  return machineCount * monthlyMinutesPerMachine * efficiency;
+  if (!Number.isFinite(machineCount) || !Number.isFinite(monthlyMinutesPerMachine) || !Number.isFinite(efficiency)) {
+    return null;
+  }
+  return round4(mul(mul(machineCount, monthlyMinutesPerMachine), efficiency));
 }
 
 /** Utilization = demanded minutes ÷ effective capacity minutes. */
 export function utilizationRate(demandMinutes: number | null, effMinutes: number | null): number | null {
   if (demandMinutes == null || effMinutes == null || effMinutes === 0) return null;
-  return demandMinutes / effMinutes;
+  if (!Number.isFinite(demandMinutes) || !Number.isFinite(effMinutes)) return null;
+  return round4OrNull(divOrNull(demandMinutes, effMinutes));
 }
 
 /** Break-even TL/dk = allocated monthly fixed cost ÷ effective monthly minutes. */
 export function breakEvenTLPerMin(monthlyCost: number | null, effMinutes: number | null): number | null {
   if (monthlyCost == null || effMinutes == null || effMinutes === 0) return null;
-  return monthlyCost / effMinutes;
+  if (!Number.isFinite(monthlyCost) || !Number.isFinite(effMinutes)) return null;
+  return round4OrNull(divOrNull(monthlyCost, effMinutes));
 }
 
 /** Capacity gap = effective − demanded minutes (positive ⇒ idle, negative ⇒ over-committed). */
 export function capacityGap(effMinutes: number | null, demandMinutes: number | null): number | null {
   if (effMinutes == null || demandMinutes == null) return null;
-  return effMinutes - demandMinutes;
+  if (!Number.isFinite(effMinutes) || !Number.isFinite(demandMinutes)) return null;
+  return round4(sub(effMinutes, demandMinutes));
 }
 
 /** Theoretical monthly revenue = effective minutes × blended TL/dk (source-computed rate). */
 export function theoreticalRevenue(effMinutes: number | null, tlPerMin: number | null): number | null {
   if (effMinutes == null || tlPerMin == null) return null;
-  return effMinutes * tlPerMin;
+  if (!Number.isFinite(effMinutes) || !Number.isFinite(tlPerMin)) return null;
+  return money(mul(effMinutes, tlPerMin));
 }
 
 /* ── normal vs overtime/mesaili comparison ── */
@@ -63,11 +86,17 @@ export interface ScenarioComparison {
  * Any unknown side ⇒ 'belirsiz' (honest, never guessed).
  */
 export function compareScenarios(normal: ScenarioModel, overtime: ScenarioModel): ScenarioComparison {
-  const minutesDelta = normal.effMinutes != null && overtime.effMinutes != null ? overtime.effMinutes - normal.effMinutes : null;
-  const costDelta = normal.monthlyCost != null && overtime.monthlyCost != null ? overtime.monthlyCost - normal.monthlyCost : null;
+  const minutesDelta =
+    normal.effMinutes != null && overtime.effMinutes != null
+      ? round4(sub(overtime.effMinutes, normal.effMinutes))
+      : null;
+  const costDelta =
+    normal.monthlyCost != null && overtime.monthlyCost != null
+      ? money(sub(overtime.monthlyCost, normal.monthlyCost))
+      : null;
   const breakEvenDelta =
     normal.breakEvenTLPerMin != null && overtime.breakEvenTLPerMin != null
-      ? overtime.breakEvenTLPerMin - normal.breakEvenTLPerMin
+      ? round4(sub(overtime.breakEvenTLPerMin, normal.breakEvenTLPerMin))
       : null;
   let verdict: ScenarioComparison["verdict"] = "belirsiz";
   if (breakEvenDelta != null) verdict = breakEvenDelta < 0 ? "mesaili_iyilestiriyor" : breakEvenDelta > 0 ? "mesaili_kotulestiriyor" : "belirsiz";
@@ -114,30 +143,63 @@ export function partProfitability(
   frezeTLPerMin: number | null,
   otherTLPerMin?: number | null,
 ): PartProfitability {
-  const qty = part.quantity ?? null;
-  const hasExplicitOtherOp = part.otherOperationMinutesPerUnit != null;
-  const tornaTotal = part.tornaMinutesPerUnit != null && qty != null ? part.tornaMinutesPerUnit * qty : null;
-  const frezeTotal = part.frezeMinutesPerUnit != null && qty != null ? part.frezeMinutesPerUnit * qty : null;
-  const otherTotal =
-    hasExplicitOtherOp && qty != null ? (part.otherOperationMinutesPerUnit as number) * qty : null;
+  const qty = part.quantity != null && Number.isFinite(part.quantity) ? part.quantity : null;
+  const hasExplicitOtherOp =
+    part.otherOperationMinutesPerUnit != null && Number.isFinite(part.otherOperationMinutesPerUnit);
+  const tornaTotalDec =
+    part.tornaMinutesPerUnit != null && Number.isFinite(part.tornaMinutesPerUnit) && qty != null
+      ? mul(part.tornaMinutesPerUnit, qty)
+      : null;
+  const frezeTotalDec =
+    part.frezeMinutesPerUnit != null && Number.isFinite(part.frezeMinutesPerUnit) && qty != null
+      ? mul(part.frezeMinutesPerUnit, qty)
+      : null;
+  const otherTotalDec =
+    hasExplicitOtherOp && qty != null ? mul(part.otherOperationMinutesPerUnit as number, qty) : null;
+
+  const tornaTotal = tornaTotalDec != null ? rate(tornaTotalDec) : null;
+  const frezeTotal = frezeTotalDec != null ? rate(frezeTotalDec) : null;
+  const otherTotal = otherTotalDec != null ? rate(otherTotalDec) : null;
 
   const fallbackOpRate = otherTLPerMin ?? frezeTLPerMin ?? tornaTLPerMin ?? null;
-  const tornaCost = tornaTotal != null && tornaTLPerMin != null ? tornaTotal * tornaTLPerMin : null;
-  const frezeCost = frezeTotal != null && frezeTLPerMin != null ? frezeTotal * frezeTLPerMin : null;
-  const otherCost = otherTotal != null && fallbackOpRate != null ? otherTotal * fallbackOpRate : null;
-  const materialCost =
-    part.unitMaterialCostTry != null && part.unitMaterialCostTry > 0 && qty != null
-      ? part.unitMaterialCostTry * qty
+  const tornaCostDec =
+    tornaTotalDec != null && tornaTLPerMin != null && Number.isFinite(tornaTLPerMin)
+      ? mul(tornaTotalDec, tornaTLPerMin)
+      : null;
+  const frezeCostDec =
+    frezeTotalDec != null && frezeTLPerMin != null && Number.isFinite(frezeTLPerMin)
+      ? mul(frezeTotalDec, frezeTLPerMin)
+      : null;
+  const otherCostDec =
+    otherTotalDec != null && fallbackOpRate != null && Number.isFinite(fallbackOpRate)
+      ? mul(otherTotalDec, fallbackOpRate)
+      : null;
+  const materialCostDec =
+    part.unitMaterialCostTry != null &&
+    Number.isFinite(part.unitMaterialCostTry) &&
+    part.unitMaterialCostTry > 0 &&
+    qty != null
+      ? mul(part.unitMaterialCostTry, qty)
       : null;
 
-  const hasAnyShopCost = tornaCost != null || frezeCost != null || otherCost != null;
-  const totalCost = !hasAnyShopCost
-    ? null
-    : (tornaCost ?? 0) + (frezeCost ?? 0) + (otherCost ?? 0) + (materialCost ?? 0);
+  const tornaCost = tornaCostDec != null ? money(tornaCostDec) : null;
+  const frezeCost = frezeCostDec != null ? money(frezeCostDec) : null;
+  const otherCost = otherCostDec != null ? money(otherCostDec) : null;
+  const materialCost = materialCostDec != null ? money(materialCostDec) : null;
 
-  const revenue = part.revenue;
-  const margin = totalCost != null && revenue != null ? revenue - totalCost : null;
-  const marginRate = margin != null && revenue != null && revenue !== 0 ? margin / revenue : null;
+  const hasAnyShopCost = tornaCostDec != null || frezeCostDec != null || otherCostDec != null;
+  const totalCostDec = !hasAnyShopCost
+    ? null
+    : add(
+        add(add(tornaCostDec ?? zero(), frezeCostDec ?? zero()), otherCostDec ?? zero()),
+        materialCostDec ?? zero(),
+      );
+  const totalCost = totalCostDec != null ? money(totalCostDec) : null;
+
+  const revenue = part.revenue != null && Number.isFinite(part.revenue) ? money(part.revenue) : null;
+  const margin = totalCost != null && revenue != null ? money(sub(revenue, totalCost)) : null;
+  const marginRate =
+    margin != null && revenue != null && revenue !== 0 ? rateOrNull(divOrNull(margin, revenue)) : null;
   const missingOperationTime =
     part.tornaMinutesPerUnit == null && part.frezeMinutesPerUnit == null && !hasExplicitOtherOp;
   const needsReview = missingOperationTime || totalCost == null || revenue == null;
@@ -174,9 +236,18 @@ export interface PriceMargin {
  * fails to cover the break-even — the sharpest capacity/cost signal for the operator.
  */
 export function priceMargin(breakEven: number | null, price: number | null): PriceMargin {
-  if (breakEven == null || price == null) return { breakEven, price, margin: null, marginRate: null, loss: false };
-  const margin = price - breakEven;
-  return { breakEven, price, margin, marginRate: price !== 0 ? margin / price : null, loss: margin < 0 };
+  if (breakEven == null || price == null || !Number.isFinite(breakEven) || !Number.isFinite(price)) {
+    return { breakEven, price, margin: null, marginRate: null, loss: false };
+  }
+  const marginDec = sub(price, breakEven);
+  const margin = rate(marginDec);
+  return {
+    breakEven,
+    price,
+    margin,
+    marginRate: price !== 0 ? rateOrNull(divOrNull(marginDec, price)) : null,
+    loss: marginDec.lt(0),
+  };
 }
 
 /* ── machine ROI (always needs_review until a human confirms) ── */
@@ -588,9 +659,11 @@ export function revenueGap(theoretical: number | null, actual: number | null): {
   ratio: number | null;
   flagged: boolean;
 } {
-  if (theoretical == null || actual == null) return { gap: null, ratio: null, flagged: false };
-  const gap = theoretical - actual;
-  const ratio = theoretical !== 0 ? actual / theoretical : null;
+  if (theoretical == null || actual == null || !Number.isFinite(theoretical) || !Number.isFinite(actual)) {
+    return { gap: null, ratio: null, flagged: false };
+  }
+  const gap = money(sub(theoretical, actual));
+  const ratio = theoretical !== 0 ? rateOrNull(divOrNull(actual, theoretical)) : null;
   // flag when actual realises less than 60% of theoretical capacity revenue
   return { gap, ratio, flagged: ratio != null && ratio < 0.6 };
 }

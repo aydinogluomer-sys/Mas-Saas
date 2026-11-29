@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ALLOCATION_BASES, BASIS_LABEL, COST_KINDS, COST_KIND_LABEL, CYCLE_VERDICT_LABEL,
-  allocate, allocationTotal, cashCycle, cycleVerdict, dpo, dso, profitability,
+  allocate, allocateCostCenterOverhead, allocationTotal, cashCycle, cycleVerdict, dpo, dso, profitability,
 } from "./rules";
 import { partProfitability } from "@/lib/production/rules";
 
@@ -190,5 +190,61 @@ describe("registries", () => {
 
   it("labels every allocation basis", () => {
     for (const b of ALLOCATION_BASES) expect(BASIS_LABEL[b].length).toBeGreaterThan(0);
+  });
+});
+
+describe("F5.2 · allocateCostCenterOverhead — kuruş conservation & BLANK != ZERO", () => {
+  const threeCenters = [
+    { costCenterId: "cc-1", code: "CC-TORNA", name: "Torna Merkezi", revenue: 300, directCost: 150, margin: 150, machineMinutes: 300, headcount: 3 },
+    { costCenterId: "cc-2", code: "CC-FREZE", name: "Freze Merkezi", revenue: 200, directCost: 100, margin: 100, machineMinutes: 200, headcount: 2 },
+    { costCenterId: "cc-3", code: "CC-ARGE", name: "Ar-Ge Prototip", revenue: 100, directCost: null, margin: null, machineMinutes: 100, headcount: 1 },
+  ];
+
+  it("conserves non-divisible pools (100,00 TRY / 3, etc.) to exact kuruş across all bases", () => {
+    for (const basis of ["equal_split", "revenue_share", "direct_cost", "machine_minutes", "headcount", "fixed_percent"] as const) {
+      const res = allocateCostCenterOverhead(100, threeCenters, {
+        basis,
+        fixedPercent: basis === "fixed_percent" ? 0.4 : undefined,
+      });
+      expect(res.allocatedTotalTry).toBe(100);
+      const sum = Number(res.rows.reduce((acc, r) => acc + r.allocatedOverhead, 0).toFixed(2));
+      expect(sum).toBe(100);
+      for (const r of res.rows) {
+        expect(r.allocatedOverhead).toBeGreaterThanOrEqual(0);
+      }
+    }
+  });
+
+  it("never produces negative shares even on sub-cent half-up edge cases (0.04 TRY across 8 equal targets)", () => {
+    const eight = Array.from({ length: 8 }, (_, i) => ({
+      id: `c${i}`,
+      label: `C${i}`,
+      driver: 1,
+    }));
+    const shares = allocate(0.04, eight);
+    expect(allocationTotal(shares)).toBe(0.04);
+    for (const s of shares) {
+      expect(s.amount).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("supports per-centre fixed_percent rules and preserves BLANK != ZERO when margin is null", () => {
+    const res = allocateCostCenterOverhead(100, threeCenters, {
+      basis: "fixed_percent",
+      centerRules: [
+        { costCenterId: "cc-1", allocationBasis: "fixed_percent", fixedPercent: 0.5, isActive: true },
+        { costCenterId: "cc-2", allocationBasis: "fixed_percent", fixedPercent: 0.3, isActive: true },
+        { costCenterId: "cc-3", allocationBasis: "fixed_percent", fixedPercent: 0.2, isActive: true },
+      ],
+    });
+    expect(res.allocatedTotalTry).toBe(100);
+    expect(res.rows.find((r) => r.costCenterId === "cc-1")?.allocatedOverhead).toBe(50);
+    expect(res.rows.find((r) => r.costCenterId === "cc-1")?.fullMargin).toBe(100); // 150 - 50
+    expect(res.rows.find((r) => r.costCenterId === "cc-2")?.allocatedOverhead).toBe(30);
+    expect(res.rows.find((r) => r.costCenterId === "cc-2")?.fullMargin).toBe(70); // 100 - 30
+    // cc-3 has margin === null -> fullMargin MUST stay null, NEVER 0 - 20 = -20!
+    expect(res.rows.find((r) => r.costCenterId === "cc-3")?.allocatedOverhead).toBe(20);
+    expect(res.rows.find((r) => r.costCenterId === "cc-3")?.fullMargin).toBeNull();
+    expect(res.rows.find((r) => r.costCenterId === "cc-3")?.fullMarginRate).toBeNull();
   });
 });

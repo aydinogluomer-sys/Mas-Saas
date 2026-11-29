@@ -3,70 +3,99 @@ import { AnalyticsChart } from "@/components/charts/analytics-chart";
 import { Badge } from "@/components/ui/badge";
 import { fmtTL, Panel } from "@/components/ui/panel";
 import { KpiCard, PageHeader } from "@/components/ui/shell";
-import { ProfitabilityTable, type ProfitabilityRow } from "@/components/production/profitability-table";
+import { ProfitabilityTable } from "@/components/production/profitability-table";
 import { profitabilityModel } from "@/lib/analytics/models";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
+import {
+  buildPartProfitabilityDataset,
+  fmtTlPerMin,
+  loadActualCostBridge,
+} from "@/lib/production/actual-cost-bridge";
 import { loadCostModels, loadPartProfitability } from "@/lib/production/engine";
 import { loadLatestSpotRatesToTry } from "@/lib/production/fx-rates";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
 export const dynamic = "force-dynamic";
 
+function buildProfitabilityHref(modelId: string | null, basis: "estimated" | "actual"): string {
+  const qs = new URLSearchParams();
+  if (modelId) qs.set("modelId", modelId);
+  if (basis === "actual") qs.set("basis", "actual");
+  const str = qs.toString();
+  return str ? `/production/profitability?${str}` : "/production/profitability";
+}
+
 export default async function ProfitabilityPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ modelId?: string }>;
+  searchParams?: Promise<{ modelId?: string; basis?: string }>;
 }) {
   const denied = await requireRouteAccess("/production/profitability");
   if (denied) return denied;
   const sp = searchParams ? await searchParams : {};
   const pool = getPool();
 
-  const [costModels, spotRates] = await Promise.all([
+  const [costModels, spotRates, bridge] = await Promise.all([
     loadCostModels(pool),
     loadLatestSpotRatesToTry(pool),
+    loadActualCostBridge(pool),
   ]);
 
   const activeModelId =
     sp.modelId && costModels.some((m) => m.id === sp.modelId) ? sp.modelId : null;
-  const rows = await loadPartProfitability(pool, 300, activeModelId);
+  const requestedBasis: "estimated" | "actual" = sp.basis === "actual" ? "actual" : "estimated";
+  const storedRows = await loadPartProfitability(pool, 300, activeModelId);
 
-  const data: ProfitabilityRow[] = rows.map((row) => ({
-    part_code: row.part_code,
-    part_name: row.part_name,
-    quantity: row.quantity ?? null,
-    currency: row.currency ?? "TRY",
-    unit_sale_price: row.unit_sale_price ?? null,
-    scenario_type: row.scenario_type ?? null,
-    revenue: row.revenue,
-    cost: row.cost,
-    margin: row.margin,
-    margin_rate: row.margin_rate,
-    confidence: row.confidence,
-    missing_operation_time: row.missing_operation_time,
-  }));
+  const dataset = buildPartProfitabilityDataset({
+    storedRows,
+    bridge,
+    costModels,
+    activeModelId,
+    basis: requestedBasis,
+  });
 
-  const exportPartCount = data.filter((d) => d.currency && d.currency !== "TRY").length;
-  const lossPartCount = data.filter((d) => d.margin != null && d.margin < 0).length;
-  const totalMarginTry = data.reduce((acc, d) => acc + (d.margin ?? 0), 0);
+  const data = dataset.rows;
+  const {
+    exportPartCount,
+    lossPartCount,
+    measuredMarginCount,
+    unmeasuredMarginCount,
+    totalMarginTry,
+  } = dataset;
+
   const usdRate = spotRates.USD?.rate ?? null;
   const eurRate = spotRates.EUR?.rate ?? null;
+  const asOf = istanbulDateISO();
+  const baseChartModel = profitabilityModel(data, asOf);
+  const chartModel = {
+    ...baseChartModel,
+    description: dataset.chartDescription,
+    sourceLabel: dataset.chartSourceLabel,
+  };
 
   return (
     <>
       <PageHeader
         title="Parça Kârlılığı (İhracat Kur Çevrimli & Tekilleştirilmiş)"
-        subtitle="USD/EUR ihracat satışları ve ithal 710 BOM girdileri güncel TCMB kurlarıyla TL'ye çevrilir; mükerrer içe aktarım satırları parça bazında tekilleştirilir"
+        subtitle="USD/EUR ihracat satışları ve ithal 710 BOM girdileri güncel TCMB kurlarıyla TL'ye çevrilir; tahmini (kitabi model), fiili (7xx yönetim defteri) ve senaryo ayrımı grafik, tablo ve dışa aktarımda birebir korunur"
         meta={
           <span className="text-xs" style={{ color: "var(--warn)" }}>
-            Analitik tahmin · TCMB Spot Kur
+            {dataset.basisLabel} · Senaryo: {dataset.scenario ?? "normal"} · TCMB Spot Kur
           </span>
         }
       />
 
       <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <KpiCard label="Tekil Parça Sayısı" value={data.length.toLocaleString("tr-TR")} note="Parça kodu / ID bazında tekil" />
+        <KpiCard
+          label="Tekil Parça Sayısı"
+          value={data.length.toLocaleString("tr-TR")}
+          note={
+            unmeasuredMarginCount > 0
+              ? `${measuredMarginCount} ölçüldü · ${unmeasuredMarginCount} inceleme bekliyor`
+              : "Parça kodu / ID bazında tekil"
+          }
+        />
         <KpiCard
           label="Zararına Üretilen Parça"
           value={lossPartCount.toLocaleString("tr-TR")}
@@ -74,9 +103,14 @@ export default async function ProfitabilityPage({
           note={lossPartCount > 0 ? "Negatif birim marj" : "Zararda parça yok"}
         />
         <KpiCard
-          label="Toplam Tahmini Marj"
-          value={data.length === 0 ? "—" : fmtTL(totalMarginTry)}
-          tone={totalMarginTry < 0 ? "neg" : "pos"}
+          label={dataset.basis === "actual" ? "Toplam Fiili 7xx Marj" : "Toplam Tahmini Marj"}
+          value={totalMarginTry === null ? "—" : fmtTL(totalMarginTry)}
+          tone={totalMarginTry === null ? "neutral" : totalMarginTry < 0 ? "neg" : "pos"}
+          note={
+            totalMarginTry === null && data.length > 0
+              ? "Ölçülebilir marj verisi yok (boş değer 0 sayılmaz)"
+              : `${dataset.basisLabel} · ${dataset.scenario ?? "normal"}`
+          }
         />
         <KpiCard
           label="TCMB Referans Kur & İhracat"
@@ -90,56 +124,93 @@ export default async function ProfitabilityPage({
         />
       </div>
 
-      {costModels.length > 0 ? (
-        <div
-          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
-          style={{
-            borderColor: "var(--line)",
-            background: "var(--surface-1)",
-            color: "var(--text-2)",
-          }}
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono font-semibold" style={{ color: "var(--text-1)" }}>
-              Baz Maliyet Modeli:
-            </span>
-            <Link
-              href="/production/profitability"
-              className="rounded border px-2 py-0.5 font-mono"
-              style={{
-                borderColor: !activeModelId ? "var(--text-1)" : "var(--line)",
-                background: !activeModelId ? "var(--surface-2)" : "transparent",
-                color: "var(--text-1)",
-              }}
-            >
-              Otomatik (Normal Öncelikli)
-            </Link>
-            {costModels.map((cm) => {
-              const active = activeModelId === cm.id;
-              return (
-                <Link
-                  key={cm.id}
-                  href={`/production/profitability?modelId=${encodeURIComponent(cm.id)}`}
-                  className="rounded border px-2 py-0.5 font-mono"
-                  style={{
-                    borderColor: active ? "var(--text-1)" : "var(--line)",
-                    background: active ? "var(--surface-2)" : "transparent",
-                    color: "var(--text-1)",
-                  }}
-                >
-                  {cm.name} ({cm.scenario})
-                </Link>
-              );
-            })}
-          </div>
+      <div
+        className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+        style={{
+          borderColor: "var(--line)",
+          background: "var(--surface-1)",
+          color: "var(--text-2)",
+        }}
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono font-semibold" style={{ color: "var(--text-1)" }}>
+            Maliyet Kaynağı:
+          </span>
+          <Link
+            href={buildProfitabilityHref(activeModelId, "estimated")}
+            className="rounded border px-2 py-0.5 font-mono"
+            style={{
+              borderColor: dataset.basis === "estimated" ? "var(--text-1)" : "var(--line)",
+              background: dataset.basis === "estimated" ? "var(--surface-2)" : "transparent",
+              color: "var(--text-1)",
+            }}
+          >
+            Tahmini (Kitabi Model)
+          </Link>
+          <Link
+            href={buildProfitabilityHref(activeModelId, "actual")}
+            className="rounded border px-2 py-0.5 font-mono"
+            style={{
+              borderColor: dataset.basis === "actual" ? "var(--text-1)" : "var(--line)",
+              background: dataset.basis === "actual" ? "var(--surface-2)" : "transparent",
+              color: "var(--text-1)",
+            }}
+          >
+            Fiili (7xx Yönetim Defteri:{" "}
+            {bridge.actualFullBreakEvenTlPerMin !== null
+              ? fmtTlPerMin(bridge.actualFullBreakEvenTlPerMin)
+              : "veri bekleniyor"}
+            )
+          </Link>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {costModels.length > 0 ? (
+            <>
+              <span className="font-mono font-semibold" style={{ color: "var(--text-1)" }}>
+                Baz Maliyet Modeli:
+              </span>
+              <Link
+                href={buildProfitabilityHref(null, dataset.basis)}
+                className="rounded border px-2 py-0.5 font-mono"
+                style={{
+                  borderColor: !activeModelId ? "var(--text-1)" : "var(--line)",
+                  background: !activeModelId ? "var(--surface-2)" : "transparent",
+                  color: "var(--text-1)",
+                }}
+              >
+                Otomatik (Normal Öncelikli)
+              </Link>
+              {costModels.map((cm) => {
+                const active = activeModelId === cm.id;
+                return (
+                  <Link
+                    key={cm.id}
+                    href={buildProfitabilityHref(cm.id, dataset.basis)}
+                    className="rounded border px-2 py-0.5 font-mono"
+                    style={{
+                      borderColor: active ? "var(--text-1)" : "var(--line)",
+                      background: active ? "var(--surface-2)" : "transparent",
+                      color: "var(--text-1)",
+                    }}
+                  >
+                    {cm.name} ({cm.scenario})
+                  </Link>
+                );
+              })}
+            </>
+          ) : null}
+          <Badge tone={dataset.basis === "actual" ? "blue" : "amber"}>
+            {dataset.basis === "actual" ? "Fiili 7xx Defter" : "Tahmini Kitabi Model"}
+          </Badge>
           <Badge tone="blue">710 BOM + Diğer Op. Dk Dahil</Badge>
         </div>
-      ) : null}
+      </div>
 
-      <AnalyticsChart model={profitabilityModel(rows, istanbulDateISO())} kind="bar" defaultPeriod="all" />
+      <AnalyticsChart model={chartModel} kind="bar" defaultPeriod="all" />
       <Panel
-        title={`${data.length} tekilleştirilmiş parça`}
-        subtitle="En düşük marj oranından başlayarak sıralanır; dövizli satışlarda güncel TCMB kur çevrimi uygulanmıştır"
+        title={`${data.length} tekilleştirilmiş parça · ${dataset.basisLabel} (${dataset.scenario ?? "normal"})`}
+        subtitle="En düşük marjdan başlayarak sıralanır; grafik, tablo ve CSV/Excel dışa aktarımı aynı fiili/tahmini ve senaryo ayrımını taşır"
       >
         <ProfitabilityTable rows={data} />
       </Panel>
