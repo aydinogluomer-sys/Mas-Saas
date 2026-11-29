@@ -2,7 +2,8 @@ import Link from "@/components/ui/app-link";
 import { getPool } from "@/lib/db";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import { loadThresholds } from "@/lib/radar/engine";
-import { addMonths, monthInstances, overdueOpen, toRiskInput } from "@/lib/radar/queries";
+import { addMonths, overdueOpen, toRiskInput } from "@/lib/radar/queries";
+import { isValidPaymentUuid, loadCalendarMonthInstances } from "@/lib/payments/engine";
 import { dayFlags, daysInMonth } from "@/lib/radar/rules";
 import { moneyOrNull } from "@/lib/money";
 import { formatMoney } from "@/lib/money-format";
@@ -67,8 +68,8 @@ export default async function CalendarPage({
   const sp = await searchParams;
   const today = istanbulDateISO();
   const pool = getPool();
-  const instanceDate = sp.instance && /^[0-9a-f-]{36}$/i.test(sp.instance)
-    ? (await pool.query<{due_date:string}>("select to_char(due_date,'YYYY-MM-DD') due_date from public.payment_instances where id=$1", [sp.instance])).rows[0]?.due_date
+  const instanceDate = sp.instance && isValidPaymentUuid(sp.instance)
+    ? (await pool.query<{due_date:string}>("select to_char(due_date,'YYYY-MM-DD') due_date from public.payment_instances where id=$1::uuid", [sp.instance.trim()])).rows[0]?.due_date
     : null;
   const explicitDate = /^\d{4}-\d{2}-\d{2}$/.test(sp.date ?? "")
     ? sp.date
@@ -89,9 +90,9 @@ export default async function CalendarPage({
   const dim = daysInMonth(y, m);
   const monthEnd = `${ym}-${String(dim).padStart(2, "0")}`;
 
-  // Faz 3 + M-14: GET render salt-okunurdur; unified takvimde açık fatura/çek/kredi/sözler de gösterilir.
+  // Faz 3 + M-14 + F3.1: GET render salt-okunurdur; takvim gerçek vade tarihine (due_date) göre 3-yüzey paritesiyle yüklenir.
   const [rows, t, unifiedRes, cashAccountsRes] = await Promise.all([
-    monthInstances(pool, monthStart),
+    loadCalendarMonthInstances(pool, monthStart, monthEnd),
     loadThresholds(pool),
     pool
       .query<{

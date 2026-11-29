@@ -1,12 +1,15 @@
 import { notFound } from "next/navigation";
 import Link from "@/components/ui/app-link";
+import { ActionFeedback } from "@/components/ui/action-feedback";
 import { Badge } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
+import { requireSession } from "@/lib/auth";
+import { canPerform } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { documentsForEntity } from "@/lib/documents/engine";
-import { moneyOrNull } from "@/lib/money";
-import { resolveEffectiveRecurrence } from "@/lib/radar/engine";
+import { formatMoney } from "@/lib/money-format";
+import { getPaymentDetail, isValidPaymentUuid } from "@/lib/payments/engine";
 import { PaymentForm, type PaymentFormValues } from "@/components/radar/payment-form";
 import { updatePaymentAction } from "../../actions";
 
@@ -24,43 +27,114 @@ const DOC_TYPE_TR: Record<string, string> = {
   other: "diğer",
 };
 
+const RECURRENCE_LABEL_TR: Record<string, string> = {
+  monthly: "Her ay",
+  weekly: "Her hafta",
+  quarterly: "Üç ayda bir (Çeyreklik)",
+  yearly: "Yıllık",
+  irregular: "Düzensiz (günsüz)",
+  one_off: "Tek seferlik",
+};
+
 export default async function EditPaymentPage({
-  params, searchParams,
+  params,
+  searchParams,
 }: {
   params: Promise<{ paymentId: string }>;
   searchParams: Promise<{ error?: string }>;
 }) {
   const denied = await requireRouteAccess("/payments/[paymentId]/edit");
   if (denied) return denied;
+
   const { paymentId } = await params;
-  const sp = await searchParams;
+  // FND-08: Validate UUID format BEFORE opening any PostgreSQL query so malformed IDs
+  // trigger Next.js `notFound()` with zero DB calls instead of PG 22P02 500 error.
+  if (!isValidPaymentUuid(paymentId)) {
+    notFound();
+  }
+
+  const [session, sp] = await Promise.all([requireSession(), searchParams]);
   const pool = getPool();
-  const [r, attachedDocs] = await Promise.all([
-    pool.query(
-      `select p.id, p.name, p.recurrence_type, p.source_notes, p.due_day,
-              to_char(p.due_date,'YYYY-MM-DD') as due_date,
-              p.default_amount, coalesce(p.currency, 'TRY') as currency,
-              p.amount_confidence, p.direction, p.priority, p.flexibility_class, p.status,
-              p.category_id, p.provider_party_id, p.owner_party_id, p.cash_account_id,
-              p.cost_center_id, p.project_id, p.department_id, p.description,
-              to_jsonb(p)->>'iban' as iban,
-              coalesce(to_jsonb(p)->>'tdhp_expense_code', '770') as tdhp_expense_code,
-              to_jsonb(p)->>'auto_match_vkn' as auto_match_vkn
-       from public.payments p where p.id=$1`,
-      [paymentId],
-    ),
+  const [detail, attachedDocs] = await Promise.all([
+    getPaymentDetail(pool, paymentId),
     documentsForEntity(pool, "payments", paymentId),
   ]);
-  if (r.rowCount === 0) notFound();
-  const row = r.rows[0];
-  const v = {
-    ...row,
-    recurrence_type: resolveEffectiveRecurrence(row.recurrence_type, row.source_notes),
-    default_amount: moneyOrNull(row.default_amount),
-  } as PaymentFormValues;
+  if (!detail) {
+    notFound();
+  }
+
+  const v: PaymentFormValues = {
+    ...detail,
+  };
+  const canEdit = canPerform(session.role, "edit_payment");
+
   return (
     <div className="space-y-4">
-      <PaymentForm action={updatePaymentAction} values={v} error={sp.error} title={`DÜZENLE — ${v.name}`} />
+      {canEdit ? (
+        <PaymentForm
+          action={updatePaymentAction}
+          values={v}
+          error={sp.error}
+          title={`DÜZENLE — ${detail.name}`}
+        />
+      ) : (
+        <Panel
+          title={`ÖDEME KALEMİ DETAYI (SALT-OKUR) — ${detail.name}`}
+          subtitle="Rolünüz ödeme şablonlarını görüntüleyebilir; düzenleme veya arşivleme için finans operatörü veya üstü yetki gerekir."
+          right={
+            <Link href="/payments/items" className="button-ghost px-2.5 py-1 text-xs">
+              Ödeme kalemlerine dön
+            </Link>
+          }
+        >
+          <ActionFeedback error={sp.error} />
+          <dl
+            data-testid="payment-readonly-detail"
+            className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2"
+          >
+            <div>
+              <dt className="font-mono text-[10px] uppercase tracking-wider text-tone-3">
+                Ödeme adı
+              </dt>
+              <dd className="mt-0.5 text-sm font-medium text-tone-1">{detail.name}</dd>
+            </div>
+            <div>
+              <dt className="font-mono text-[10px] uppercase tracking-wider text-tone-3">
+                Tekrar / Vade
+              </dt>
+              <dd className="mt-0.5 font-mono text-sm text-tone-1">
+                {RECURRENCE_LABEL_TR[detail.recurrence_type] ?? detail.recurrence_type}
+                {detail.due_day != null ? ` · ${detail.due_day}. gün` : ""}
+                {detail.due_date ? ` · ${detail.due_date}` : ""}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-mono text-[10px] uppercase tracking-wider text-tone-3">
+                Varsayılan tutar
+              </dt>
+              <dd className="mt-0.5 font-mono text-sm text-tone-1">
+                {detail.default_amount == null ? (
+                  <Badge tone="amber">TUTAR EKSİK — 0 TL varsayılmaz</Badge>
+                ) : (
+                  formatMoney(detail.default_amount, detail.currency)
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-mono text-[10px] uppercase tracking-wider text-tone-3">
+                Durum &amp; Öncelik
+              </dt>
+              <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                <Badge tone={detail.status === "active" ? "green" : "neutral"}>
+                  {detail.status}
+                </Badge>
+                <Badge tone="blue">{detail.priority}</Badge>
+                <Badge tone="neutral">{detail.currency}</Badge>
+              </dd>
+            </div>
+          </dl>
+        </Panel>
+      )}
 
       <Panel
         title={`BAĞLI KANIT BELGELERİ — ${attachedDocs.length}`}

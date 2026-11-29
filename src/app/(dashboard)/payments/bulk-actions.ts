@@ -10,6 +10,8 @@ import {
 } from "@/lib/cashflow/period-lock";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
+import { decimal, moneyOrNull } from "@/lib/money";
+import { shiftPaymentInstancesDueDate } from "@/lib/payments/engine";
 import { createPaymentRun } from "@/lib/payments/payment-runs";
 import { markInstancePaid } from "@/lib/radar/engine";
 import { revalidateFinancialViews } from "@/lib/revalidate-financial-views";
@@ -186,9 +188,9 @@ export async function bulkTriagePaymentInstancesAction(input: {
 
       for (const row of instRes.rows) {
         if (row.direction !== "outflow") continue;
-        const amt = row.amount == null ? null : Number(row.amount);
-        const paid = row.paid_amount == null ? 0 : Number(row.paid_amount);
-        if (amt == null || amt <= 0 || amt - paid <= 0) {
+        const amt = moneyOrNull(row.amount);
+        const paid = moneyOrNull(row.paid_amount) ?? 0;
+        if (amt == null || decimal(amt).lte(0) || decimal(amt).minus(decimal(paid)).lte(0)) {
           skippedMissingAmount += 1;
           continue;
         }
@@ -310,86 +312,29 @@ export async function bulkTriagePaymentInstancesAction(input: {
       const session = await requireActionPermission("payment_instances", "update", "/payments");
       const days = action === "shift_7d" ? 7 : 14;
       const pool = getPool();
-      const client = await pool.connect();
+      const todayISO = istanbulDateISO();
+      const shiftRes = await shiftPaymentInstancesDueDate(
+        pool,
+        uniqueIds,
+        days,
+        todayISO,
+        session.id,
+      );
 
-      let shiftedCount = 0;
-      try {
-        await client.query("begin");
-        const beforeRes = await client.query<{
-          id: string;
-          due_date: string;
-          status: string;
-        }>(
-          `select id::text as id,
-                  to_char(due_date, 'YYYY-MM-DD') as due_date,
-                  status
-             from public.payment_instances
-            where id = any($1::uuid[])
-              and cancelled_at is null
-              and status in ('unpaid', 'planned', 'late')
-            for update`,
-          [uniqueIds],
-        );
-
-        if (beforeRes.rows.length === 0) {
-          await client.query("rollback");
-          return {
-            ok: false,
-            count: 0,
-            message:
-              "Seçilen kayıtlar arasında vadesi kaydırılabilecek açık ('unpaid', 'planned', 'late') kalem bulunamadı.",
-          };
-        }
-
-        const updateSql =
-          days === 7
-            ? `update public.payment_instances
-                  set due_date = (due_date + interval '7 days')::date
-                where id = any($1::uuid[])
-                  and cancelled_at is null
-                  and status in ('unpaid', 'planned', 'late')
-               returning id::text as id, to_char(due_date, 'YYYY-MM-DD') as due_date, status`
-            : `update public.payment_instances
-                  set due_date = (due_date + interval '14 days')::date
-                where id = any($1::uuid[])
-                  and cancelled_at is null
-                  and status in ('unpaid', 'planned', 'late')
-               returning id::text as id, to_char(due_date, 'YYYY-MM-DD') as due_date, status`;
-
-        const updRes = await client.query<{
-          id: string;
-          due_date: string;
-          status: string;
-        }>(updateSql, [uniqueIds]);
-
-        shiftedCount = updRes.rowCount ?? 0;
-
-        await audit(client, {
-          actor: session.id,
-          action: days === 7 ? "bulk_shift_due_7d" : "bulk_shift_due_14d",
-          entityTable: "payment_instances",
-          entityId: shiftedCount === 1 ? updRes.rows[0]?.id ?? null : null,
-          before: beforeRes.rows,
-          after: {
-            shiftDays: days,
-            count: shiftedCount,
-            rows: updRes.rows,
-          },
-        });
-
-        await client.query("commit");
-      } catch (err) {
-        await client.query("rollback").catch(() => undefined);
-        translatePeriodLockError(err);
-      } finally {
-        client.release();
+      if (shiftRes.shiftedCount === 0) {
+        return {
+          ok: false,
+          count: 0,
+          message:
+            "Seçilen kayıtlar arasında vadesi kaydırılabilecek açık ('unpaid', 'planned', 'late') kalem bulunamadı.",
+        };
       }
 
       revalidatePaymentSurfaces();
       return {
         ok: true,
-        count: shiftedCount,
-        message: `${shiftedCount} ödeme kaleminin vadesi +${days} gün ertelendi.`,
+        count: shiftRes.shiftedCount,
+        message: `${shiftRes.shiftedCount} ödeme kaleminin vadesi +${days} gün ertelendi.`,
       };
     }
 
@@ -539,6 +484,14 @@ export async function bulkSetFlexibilityClassAction(input: {
       );
 
       updatedCount = updRes.rowCount ?? 0;
+      if (updatedCount < 1) {
+        await client.query("rollback");
+        return {
+          ok: false,
+          count: 0,
+          message: "Güncellenecek aktif ödeme kalemi bulunamadı.",
+        };
+      }
 
       await audit(client, {
         actor: session.id,

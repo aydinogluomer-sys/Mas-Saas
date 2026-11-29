@@ -228,16 +228,22 @@ export function PaymentItemsTable({
             </button>
             <ActionMenu>
               <DropdownMenuItem asChild>
-                <Link href={`/payments/${row.original.id}/edit`}>Düzenle</Link>
+                <Link href={`/payments/${row.original.id}/edit`}>
+                  {canMutate ? "Düzenle" : "Detay"}
+                </Link>
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <ArchiveForm
-                asMenuItem
-                entity="payments"
-                id={row.original.id}
-                backTo="/payments/items?flash=archived"
-                reason="Ödeme kalemlerinden arşivlendi"
-              />
+              {canMutate && (
+                <>
+                  <DropdownMenuSeparator />
+                  <ArchiveForm
+                    asMenuItem
+                    entity="payments"
+                    id={row.original.id}
+                    backTo="/payments/items?flash=archived"
+                    reason="Ödeme kalemlerinden arşivlendi"
+                  />
+                </>
+              )}
             </ActionMenu>
           </div>
         ),

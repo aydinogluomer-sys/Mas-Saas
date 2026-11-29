@@ -1,0 +1,258 @@
+{
+  "schema_version": "mas-f3.1-payment-radar-evidence-v1",
+  "metadata": {
+    "phase": "F3",
+    "feature": "F3.1",
+    "title": "Ödeme Radarı, 3-Yüzey Paritesi (/payments, /payments/items, /payments/calendar), Ek B G02 (BLANK != ZERO) & G03 (Kısmi Ödeme / Ters Kayıt / İptal), FND-08 UUID Guard, DEC-F04-02 Döviz İzolasyonu, Vade Kayması, Dönem Kilidi ve Eşzamanlı Kısmi Ödeme Güvenliği",
+    "executed_at": "2026-11-29T04:32:00+03:00",
+    "base_sha": "6c483c4b01ed76b5fb9212466c6ddbbebb361375",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_cluster_5432_touched": false,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#ek-b-bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.json",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+      "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.json",
+      "tests/fixtures/pr-golden/generator.ts",
+      "tests/fixtures/pr-golden/oracle.ts",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/payments/engine.ts",
+      "src/app/(dashboard)/payments/**",
+      "src/components/payments/**",
+      "tests/finance/f31-payment-radar-and-g03.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.json",
+      "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.md"
+    ],
+    "untouched_reserved_paths": [
+      "src/lib/payments/bank-export.ts",
+      "src/lib/payments/payment-runs.ts"
+    ],
+    "modified_and_created_files": [
+      "src/lib/payments/engine.ts",
+      "src/app/(dashboard)/payments/[paymentId]/edit/page.tsx",
+      "src/app/(dashboard)/payments/new/page.tsx",
+      "src/app/(dashboard)/payments/calendar/page.tsx",
+      "src/app/(dashboard)/payments/archive/page.tsx",
+      "src/app/(dashboard)/payments/items/page.tsx",
+      "src/app/(dashboard)/payments/actions.ts",
+      "src/app/(dashboard)/payments/bulk-actions.ts",
+      "src/components/payments/payment-items-table.tsx",
+      "tests/finance/f31-payment-radar-and-g03.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.json",
+      "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_fnd08_payment_edit_uuid_and_readonly_rbac_guard": {
+      "gap_closed": "FND-08 — /payments/[paymentId]/edit sayfası ve getPaymentDetail() fonksiyonu PostgreSQL sorgusu açılmadan önce RFC-4122 UUID formatını doğrular; bozuk kimlikler 0 DB sorgusuyla Next.js notFound() (404) üretir (PG 22P02 -> 500 kapatıldı). Salt-okur rollerde (viewer, finance_approver) düzenleme/arşivleme form butonları yerine salt-okur detay paneli gösterilir.",
+      "files": [
+        "src/lib/payments/engine.ts",
+        "src/app/(dashboard)/payments/[paymentId]/edit/page.tsx",
+        "src/app/(dashboard)/payments/new/page.tsx",
+        "src/components/payments/payment-items-table.tsx"
+      ],
+      "matrix_verified": {
+        "malformed_uuid_inputs": [
+          "not-a-uuid",
+          "12345",
+          "00000000-0000-0000-0000-00000000000Z",
+          "------------------------------------",
+          "../archive",
+          ""
+        ],
+        "malformed_uuid_db_queries": 0,
+        "malformed_uuid_outcome": "notFound() (404)",
+        "nonexistent_valid_uuid_outcome": "notFound() (404)",
+        "wrong_legal_entity_uuid_outcome": "notFound() (404 via 0116/0122 RESTRICTIVE RLS)",
+        "viewer_and_approver_ui_outcome": "payment-readonly-detail rendered; payment-edit-form and payment-archive-form omitted"
+      }
+    },
+    "2_three_surface_parity_and_v2_01_odemeler_oracle": {
+      "gap_closed": "Golden V2 01_ODEMELER çalışma kitabı uçtan uca previewImport + confirmImport + ensureWindow ile içe aktarıldı; /payments (radar), /payments/items (şablonlar) ve /payments/calendar (gerçek due_date aralıklı loadCalendarMonthInstances) yüzeylerinin tamamı bağımsız BigInt kuruş oracle'ı ile 0,00 TRY sapmayla doğrulandı.",
+      "files": [
+        "src/lib/payments/engine.ts",
+        "src/app/(dashboard)/payments/calendar/page.tsx",
+        "src/app/(dashboard)/payments/items/page.tsx",
+        "tests/finance/f31-payment-radar-and-g03.test.ts"
+      ],
+      "november_2026_oracle_reconciliation": {
+        "templates_imported": 5,
+        "nov_2026_active_outflow_count": 4,
+        "known_scheduled_try": 80000.0,
+        "known_remaining_try": 80000.0,
+        "missing_amount_count": 1,
+        "explicit_zero_count": 1,
+        "eom_clamping_verified": {
+          "2026_02_due_day_31": "2026-02-28 (short_month_adjustment)",
+          "2026_03_due_day_31": "2026-03-31",
+          "2028_02_leap_due_day_31": "2028-02-29 (short_month_adjustment)"
+        },
+        "vuk_md_18_holiday_verified": {
+          "nominal_due_date": "2026-10-29 (Cumhuriyet Bayramı)",
+          "effective_business_day": "2026-10-30"
+        },
+        "drift_kurus": 0
+      }
+    },
+    "3_ek_b_g02_blank_not_zero_and_missing_completion": {
+      "gap_closed": "Ek B G02 (BLANK != ZERO): PR-ODM-G02-NULL (amount=null, amount_status='missing') ve PR-ODM-G02-ZERO (amount=0.00, amount_status='known') ayrı izlendi; eksik tutar tamamlama (setInstanceAmount / parseFlexibleMoneyInput) big.js ile kuruş hassasiyetinde çalıştı ve tekrar aynı tutar girişinde mükerrer audit üretmedi.",
+      "files": [
+        "src/lib/payments/engine.ts",
+        "src/app/(dashboard)/payments/actions.ts",
+        "src/app/(dashboard)/payments/missing/page.tsx",
+        "src/app/(dashboard)/payments/missing/actions.ts"
+      ],
+      "verified_metrics": {
+        "g02_null_before_fill_missing_count": 1,
+        "g02_zero_included_in_missing_desk": false,
+        "nov_2026_filled_amount_try": 8750.5,
+        "nov_2026_known_total_after_fill_try": 88750.5,
+        "idempotent_repeat_set_amount_extra_audits": 0
+      }
+    },
+    "4_ek_b_g03_partial_reversal_cancel_and_concurrency": {
+      "gap_closed": "Ek B G03 yaşam döngüsü (30.000 TRY anapara -> 12.000 TRY kısmi ödeme -> 18.000 TRY kalan -> mark_unpaid ters kayıt ile 30.000 TRY kalan ve storno net 0,00 TRY -> cancel_instance ile 0,00 TRY etkin yük), SELECT ... FOR UPDATE kilitli hızlı çift tıklama tekilleştirmesi (idempotentNoop=true) ve eşzamanlı kısmi dilim koruması doğrulandı.",
+      "files": [
+        "src/lib/payments/engine.ts",
+        "src/app/(dashboard)/payments/actions.ts",
+        "src/app/(dashboard)/payments/history/page.tsx"
+      ],
+      "g03_lifecycle_verified": {
+        "principal_try": 30000.0,
+        "partial_paid_try": 12000.0,
+        "remaining_after_partial_try": 18000.0,
+        "rapid_double_click_concurrent_calls": 2,
+        "rapid_double_click_applied_mutations": 1,
+        "rapid_double_click_idempotent_noops": 1,
+        "mark_partial_audit_rows": 1,
+        "settlement_journal_balanced_try": 12000.0,
+        "remaining_after_reversal_try": 30000.0,
+        "journal_net_effect_after_reversal_try": 0.0,
+        "effective_load_after_cancel_try": 0.0,
+        "history_events_recorded": [
+          "partial",
+          "reopened",
+          "cancelled"
+        ],
+        "concurrent_accumulate_tranches_verified": {
+          "tranche_1_try": 12000.0,
+          "tranche_2_try": 10000.0,
+          "serialized_paid_try": 22000.0,
+          "serialized_remaining_try": 8000.0,
+          "overpayment_20000_rejected": true,
+          "final_8000_tranche_transitions_to_paid": true
+        }
+      }
+    },
+    "5_date_shift_archive_restore_multicurrency_period_lock_and_rls": {
+      "gap_closed": "Ay sınırı aşan vade kaydırma (+7G / +14G: 2026-11-26 -> 2026-12-03, rescheduled_from_date korunumu, 0027 status_transition_guard uyumu ve takvimde Aralık ayına geçiş), şablon arşivleme kaskadı ve admin/finance_manager kontrollü geri yükleme, DEC-F04-02 YP (1.000 USD) 1:1 toplamama / TCMB kuruyla konsolidasyon, kapalı dönem (2026-09) fail-closed reddi (hedef aya kaydırma dahil 0 SQL mutasyonu), PG rol RLS (mas_radar_viewer / mas_radar_finance_approver) ve ikincil tüzel kişilik (legal_entity_id) izolasyonu kanıtlandı.",
+      "files": [
+        "src/lib/payments/engine.ts",
+        "src/app/(dashboard)/payments/bulk-actions.ts",
+        "src/app/(dashboard)/payments/archive/page.tsx",
+        "src/app/(dashboard)/payments/calendar/page.tsx"
+      ],
+      "security_and_invariants": {
+        "dec_f04_02_pure_try_excludes_usd": true,
+        "dec_f04_02_consolidated_without_rate_unconvertible_count": 1,
+        "dec_f04_02_consolidated_with_usd_30_try": 30000.0,
+        "cross_month_shift_calendar_parity": true,
+        "operator_archive_restore_denied": true,
+        "manager_archive_restore_succeeded": true,
+        "locked_period_mutations_persisted": 0,
+        "viewer_and_approver_rls_writes_blocked": true,
+        "cross_entity_rls_leak_count": 0
+      }
+    }
+  },
+  "verification_gates": {
+    "ephemeral_postgresql_16_cluster": {
+      "postgres_binaries": "C:\\MAS\\pgsql16\\bin",
+      "ephemeral_port": 55431,
+      "disposable_db_name": "mas_radar_f31_verify_8841",
+      "migrations_applied": 125,
+      "dropped_with_force": true,
+      "leftover_f31_databases": 0,
+      "ephemeral_cluster_directory_removed": true,
+      "mas_radar_dev_connections": 0
+    },
+    "vitest_f31_suite": {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/finance/f31-payment-radar-and-g03.test.ts",
+      "exit_code": 0,
+      "passed": 8,
+      "failed": 0
+    },
+    "vitest_owned_regression_suites": {
+      "suites": [
+        "tests/importers/f24-payments-checks-loans-oracle.test.ts (5/5)",
+        "tests/security/action-role-gates.test.ts (9/9)",
+        "tests/ui/ia-and-metric-consistency.test.tsx (7/7)",
+        "tests/writer-surface.test.ts (12/12)",
+        "src/lib/authz/route-access.test.ts (500/500)",
+        "tests/unit/wave4b-views-and-locks.test.ts (8/8)",
+        "src/lib/radar/rules.test.ts (29/29)",
+        "src/lib/radar/generate-instances-audit.test.ts (5/5)",
+        "src/lib/radar/cashflow-rules.test.ts (8/8)",
+        "src/lib/money.test.ts (47/47)",
+        "src/lib/audit.test.ts (12/12)",
+        "src/lib/validation/validation.test.ts (15/15)"
+      ],
+      "passed": 657,
+      "failed": 0
+    },
+    "typescript_check": {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit_code": 0,
+      "errors": 0
+    },
+    "eslint_check": {
+      "command": "node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 <all 10 modified/created .ts/.tsx files>",
+      "exit_code": 0,
+      "errors": 0,
+      "warnings": 0
+    },
+    "boundary_and_secret_gates": {
+      "boundary_verify": "PASS (8/8)",
+      "phase17_float8_static_checks": "PASS (8/8, 0 ::float8 casts in src/)",
+      "phase18_audit_static_checks": "PASS (12/12, 0 direct audit_logs inserts outside src/lib/audit.ts)",
+      "writer_surface_f31_test_classification": "SAFE_DISPOSABLE_ENFORCED (guardRunsBeforeFirstWrite: true)",
+      "secret_exposure": "PASS (0 leaks across 1736 tracked files)"
+    },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "cli_version": "0.3.0",
+      "reason": "AGENTS.md & Plan §2.6 gereği TestSprite CLI yalnızca değişikliğin dağıtıldığı kamuya açık (non-localhost / non-RFC1918) bir hedef URL üzerinde çalışır; bu izole yerel worktree kamuya açık bir önizleme ortamına dağıtılmamıştır."
+    }
+  },
+  "residuals": [
+    {
+      "id": "RES-F31-01",
+      "severity": "low",
+      "owner_card": "F2.8 / F9.4",
+      "files_outside_write_paths": [
+        "tests/perf/phase03-readonly-get-pages.test.ts",
+        "src/app/(dashboard)/data/imports/v2/actions.ts"
+      ],
+      "detail": "tests/perf/phase03-readonly-get-pages.test.ts (satır 144) v2/actions.ts içinde doğrudan 'ensureWindow' dizgisini aramaktadır; F2.8 kartı ensureWindow çağrısını runPostImportRecomputeChain yardımcısına taşıdığı için ilgili statik metin beklentisi F2.8/F9.4 kapsamında güncellenmelidir. F3.1 kapsamındaki tüm /payments/** GET sayfaları salt-okur testinden %100 geçmiştir."
+    },
+    {
+      "id": "RES-F31-02",
+      "severity": "info",
+      "owner_card": "F3.2",
+      "files_outside_write_paths": [
+        "src/lib/payments/bank-export.ts",
+        "src/lib/payments/payment-runs.ts"
+      ],
+      "detail": "Ödeme çalıştırma paketi (payment runs), maker-checker onay akışı ve banka ödeme dosyası dışa aktarımı tek-yazıcı sınırları gereği F3.2 kartına aittir ve F3.1 tarafından değiştirilmemiştir."
+    }
+  ]
+}

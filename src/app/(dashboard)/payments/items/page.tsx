@@ -8,6 +8,7 @@ import { istanbulDateISO } from "@/lib/time/istanbul";
 import { Num, Panel } from "@/components/ui/panel";
 import { PageHeader } from "@/components/ui/shell";
 import { Badge } from "@/components/ui/badge";
+import { ActionFeedback } from "@/components/ui/action-feedback";
 import { SavedViewsBar } from "@/components/ui/saved-views-bar";
 import { PaymentItemsTable, type PaymentItemRow } from "@/components/payments/payment-items-table";
 import { parseFilters } from "@/lib/ui/filters";
@@ -81,6 +82,7 @@ export default async function PaymentItems({
         meta={<Badge tone="neutral" dot>{data.length} kalem</Badge>}
         action={<Link href="/payments/new" className="button-accent px-3 py-2">Ödeme ekle</Link>}
       />
+      <ActionFeedback error={sp.error} />
       <SavedViewsBar
         moduleKey="payments"
         basePath="/payments/items"
