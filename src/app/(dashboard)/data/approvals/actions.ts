@@ -12,8 +12,10 @@ import {
   upsertApprovalRule,
   type ApprovalTriggerKind,
 } from "@/lib/approvals/engine";
+import { PERIOD_LOCKED_USER_MESSAGE, isPgPeriodLockedError } from "@/lib/cashflow/period-lock";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
+import { decimal, isNumericString, round2 } from "@/lib/money";
 
 const BASE = "/data/approvals";
 
@@ -23,16 +25,39 @@ function revalidateAll(): void {
   revalidatePath("/data/assumptions");
   revalidatePath("/data/quality");
   revalidatePath("/finance/collections");
+  revalidatePath("/finance/counterparties");
   revalidatePath("/finance/invoices");
+  revalidatePath("/payments");
   revalidatePath("/payments/items");
 }
 
 function redirectWithApprovalError(e: unknown): never {
+  if (isPgPeriodLockedError(e)) {
+    revalidateAll();
+    redirect(`${BASE}?error=${encodeURIComponent(PERIOD_LOCKED_USER_MESSAGE)}`);
+  }
   if (e instanceof DomainError) {
     revalidateAll();
     redirect(`${BASE}?error=${encodeURIComponent(e.message)}`);
   }
   throw e;
+}
+
+function parseRuleThresholdMoney(raw: string): number | null {
+  const cleaned = raw.replace(/\u00a0/g, " ").trim().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  let normalized = cleaned;
+  if (normalized.includes(",")) {
+    if (/^\d{1,3}(,\d{3})+\.\d+$/.test(normalized)) {
+      normalized = normalized.replace(/,/g, "");
+    } else if (/^\d{1,3}(\.\d{3})*(,\d+)?$/.test(normalized) || /^\d+(,\d+)?$/.test(normalized)) {
+      normalized = normalized.replace(/\./g, "").replace(",", ".");
+    }
+  } else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(normalized)) {
+    normalized = normalized.replace(/\./g, "");
+  }
+  if (!isNumericString(normalized)) return null;
+  return round2(decimal(normalized));
 }
 
 export async function decideApprovalAction(formData: FormData): Promise<void> {
@@ -120,8 +145,7 @@ export async function upsertApprovalRuleAction(formData: FormData): Promise<void
     String(formData.get("triggerKind") ?? "amount_threshold").trim(),
   );
   const thresholdStr = String(formData.get("thresholdAmount") ?? "").trim();
-  const thresholdAmount =
-    thresholdStr === "" ? null : Number.isFinite(Number(thresholdStr)) ? Number(thresholdStr) : null;
+  const thresholdAmount = thresholdStr === "" ? null : parseRuleThresholdMoney(thresholdStr);
   const currency = String(formData.get("currency") ?? "TRY").trim().toUpperCase() || "TRY";
   const appliesRaw = String(formData.get("appliesTo") ?? "").trim();
   const appliesTo = appliesRaw

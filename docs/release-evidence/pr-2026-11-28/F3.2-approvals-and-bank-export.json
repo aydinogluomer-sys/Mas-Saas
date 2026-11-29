@@ -1,0 +1,272 @@
+{
+  "schema_version": "mas-f3.2-approvals-and-bank-export-evidence-v1",
+  "metadata": {
+    "phase": "F3",
+    "feature": "F3.2",
+    "title": "Onay Kuyruğu, 4-Göz (Maker-Checker) Yönetişimi, DEC-F04-08 Kontrollü Tek-Operatör İstisnası, Stale Güncelleme & Dönem Kilidi Kalkanı, FIN-03 14 Günlük Asgari Kasa Simülasyonu ve ISO 20022 pain.001.001.03 / 4-Banka EFT CSV-XLSX İhracı",
+    "executed_at": "2026-11-29T05:41:00+03:00",
+    "base_sha": "41bdb32b2ff98fc4e83611c35fd0b157a5c43b2e",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_cluster_5432_touched": false,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.json",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+      "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.md",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/approvals/**",
+      "src/lib/payments/payment-runs.ts",
+      "src/lib/payments/bank-export.ts",
+      "src/app/(dashboard)/data/approvals/**",
+      "src/app/api/payments/runs/[runId]/export/route.ts",
+      "tests/finance/f32-approvals-and-bank-export.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.json",
+      "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.md"
+    ],
+    "untouched_reserved_paths": [
+      "src/lib/payments/engine.ts"
+    ],
+    "modified_and_created_files": [
+      "src/lib/approvals/payment-run-guard.ts",
+      "src/lib/approvals/engine.ts",
+      "src/lib/payments/payment-runs.ts",
+      "src/lib/payments/bank-export.ts",
+      "src/app/(dashboard)/data/approvals/actions.ts",
+      "src/app/api/payments/runs/[runId]/export/route.ts",
+      "tests/finance/f32-approvals-and-bank-export.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.json",
+      "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_five_role_matrix_and_rls_round_visibility": {
+      "gap_closed": "5 rol × durum geçiş matrisi (viewer, finance_operator, finance_approver, finance_manager, admin) hem motor kapısında (assertApproverActorWithClient) hem PostgreSQL 0058/0114/0116/0122 RLS katmanında uçtan uca doğrulandı. Ayrıca requestApprovalWithClient içindeki SELECT ... FOR UPDATE sorgusunun mas_radar_finance_operator ve talep sahibi (maker) rollerinde UPDATE RLS politikası nedeniyle 0 satır dönerek round_no çakışması (approvals_subject_table_subject_id_round_no_key) yaratmasına yol açan gerçek üretim kusuru pg_advisory_xact_lock + SELECT ile kapatıldı.",
+      "files": [
+        "src/lib/approvals/payment-run-guard.ts",
+        "src/lib/approvals/engine.ts",
+        "src/app/(dashboard)/data/approvals/actions.ts",
+        "src/app/(dashboard)/data/approvals/page.tsx"
+      ],
+      "matrix_verified": {
+        "viewer": {
+          "approvals_queue_read": true,
+          "request_approval": "FORBIDDEN",
+          "decide_approval": "FORBIDDEN",
+          "manage_rules_or_governance": "FORBIDDEN",
+          "export_payment_run": "403 FORBIDDEN"
+        },
+        "finance_operator": {
+          "approvals_queue_read": true,
+          "request_approval": "ALLOWED (reuses open round safely under RLS)",
+          "decide_approval": "FORBIDDEN (both RLS and owner-pool engine guard)",
+          "manage_rules_or_governance": "FORBIDDEN",
+          "export_payment_run": "200 OK on approved run"
+        },
+        "finance_approver": {
+          "approvals_queue_read": true,
+          "decide_other_maker_approval": "ALLOWED (pending -> approved / rejected / reworked)",
+          "decide_own_maker_approval": "FORBIDDEN (maker-checker)",
+          "manage_rules_or_governance": "FORBIDDEN",
+          "export_payment_run": "403 FORBIDDEN"
+        },
+        "finance_manager": {
+          "approvals_queue_read": true,
+          "request_and_resubmit": "ALLOWED",
+          "decide_other_maker_approval": "ALLOWED",
+          "decide_own_maker_approval": "FORBIDDEN (maker-checker)",
+          "manage_rules_or_governance": "FORBIDDEN (admin-only per 0058)",
+          "export_payment_run": "200 OK on approved run"
+        },
+        "admin": {
+          "approvals_queue_read": true,
+          "decide_other_maker_approval": "ALLOWED",
+          "decide_own_when_multi_approver": "FORBIDDEN (maker-checker)",
+          "decide_own_when_single_operator_override": "ALLOWED with mandatory justification + audit trail (DEC-F04-08)",
+          "manage_rules_and_governance": "ALLOWED",
+          "export_payment_run": "200 OK on approved run"
+        },
+        "ui_labels_preserved": [
+          "Onay Kuyruğu & 4-Göz Yönetişimi",
+          "Politikayı kaydet",
+          "Onayla",
+          "Reddet",
+          "Revizyon",
+          "Kural ekle",
+          "Eşiği kaydet"
+        ]
+      }
+    },
+    "2_concurrent_double_approval_and_dec_f04_08_governance": {
+      "gap_closed": "Eşzamanlı çift onay yarışları (Promise.all ile 2 bağımsız onaycının aynı anda decideApproval veya approvePaymentRun çağırması) SELECT ... FOR UPDATE satır kilidi altında serileştirildi: tam 1 çağrı başarılı olup 1 approval_steps ve 1 audit_logs kaydı üretir; kaybeden çağrı CONFLICT alır ve 0 mükerrer iz bırakır. DEC-F04-08 tek-operatör yönetişim istisnası yalnız activeApproverCount === 1, allow_single_operator_self_approval === true, actor.role === 'admin' ve btrim(justification) >= min_justification_length koşullarının tamamı sağlandığında çalışır; >= 2 aktif onaycı varken politika açılamaz ve admin dahil hiç kimse kendi talebini veya IBAN'ını onaylayamaz.",
+      "files": [
+        "src/lib/approvals/engine.ts",
+        "src/lib/payments/payment-runs.ts"
+      ],
+      "verified_invariants": {
+        "concurrent_approval_race_fulfilled": 1,
+        "concurrent_approval_race_rejected_conflict": 1,
+        "concurrent_payment_run_race_fulfilled": 1,
+        "concurrent_payment_run_race_rejected_conflict": 1,
+        "duplicate_audit_rows": 0,
+        "threshold_exact_boundary_99999_99_try": false,
+        "threshold_exact_boundary_100000_00_try": true,
+        "foreign_currency_without_fx_rule_fail_closed": true,
+        "batch_approval_syncs_not_required_obligations": true
+      }
+    },
+    "3_stale_target_update_and_period_lock_guard": {
+      "gap_closed": "Yeni src/lib/approvals/payment-run-guard.ts modülü ile ödeme koşusu (payment_runs) onaya gönderilirken (submit), onaylanırken (approvePaymentRun & decideApproval) ve banka dosyası ihraç edilirken (exportPaymentRun) paketteki tüm hedef kayıtların (invoice, payment_instance, check, loan_installment), kaynak banka hesabının, BEC IBAN dizininin ve dönem kilidinin (cashflow_months + accounting_periods) canlı durumu transaction içinde yeniden doğrulanır.",
+      "files": [
+        "src/lib/approvals/payment-run-guard.ts",
+        "src/lib/approvals/engine.ts",
+        "src/lib/payments/payment-runs.ts",
+        "src/lib/payments/bank-export.ts"
+      ],
+      "blocked_stale_scenarios_verified": [
+        "3A: Onay bekleyen paketteki 30.000 TRY ödeme kalemine F3.1 kısmi ödeme motoruyla 12.000 TRY ödenmesi (kalan 18.000 TRY < 30.000 TRY) -> approvePaymentRun ve decideApproval CONFLICT ile engeller",
+        "3B: Onaylanmış paketteki 40.000 TRY faturaya ihraç öncesi 15.000 TRY manuel ödeme işlenmesi (kalan 25.000 TRY < 40.000 TRY) veya faturanın iptal edilmesi -> exportPaymentRun CONFLICT ile fazla/mükerrer banka emri üretimini engeller",
+        "3C: Paketteki ödeme kalemi tutarının 25.000 -> 35.000 TRY olarak değiştirilmesi veya iptal edilmesi -> CONFLICT ile engellenir",
+        "3D: Karşı taraf IBAN kaydının onay sonrası pasife alınması (is_active=false) veya tamamen silinmesi (pri.iban_id ON DELETE SET NULL iken pri.party_id dolu) -> BEC kalkanı FORBIDDEN ile ihracı durdurur",
+        "3E: Planlanan icra tarihi veya hedef kalem döneminin kilitlenmesi (2026-09 cashflow_months / accounting_periods locked) -> onay, ihracat ve yeni paket oluşturma PERIOD_LOCKED_USER_MESSAGE (CONFLICT) ile reddedilir"
+      ]
+    },
+    "4_fin03_null_safe_14d_liquidity_simulation": {
+      "gap_closed": "simulatePaymentRun14dLiquidity fonksiyonu FIN-03 gereği aktif nakit/banka hesaplarından herhangi birinin açılış bakiyesi NULL (unknown_opening_count > 0) olduğunda preRunCash, postRunImmediateCash ve projected14dMinCash alanlarını asla 0 varsaymayıp null döndürür (unknownOpeningBalance = true). Açılış bakiyeleri tam olduğunda seçili yükümlülükleri liquidity_forecast_daily görünümünden tekilleştirerek 14 günlük en düşük kasa bakiyesini kuruşu kuruşuna hesaplar.",
+      "files": [
+        "src/lib/payments/payment-runs.ts",
+        "tests/finance/f32-approvals-and-bank-export.test.ts"
+      ],
+      "oracle_reconciliation": {
+        "unknown_opening_pre_run_cash": null,
+        "unknown_opening_projected_14d_min_cash": null,
+        "unknown_opening_flag": true,
+        "known_opening_try": 600000.0,
+        "selected_invoice_deduped_try": 180000.0,
+        "other_forecast_check_outflow_try": 190000.0,
+        "projected_14d_min_cash_try": 230000.0,
+        "min_cash_floor_try": 250000.0,
+        "breaches_cash_floor": true,
+        "deviation_kurus": 0
+      }
+    },
+    "5_bank_export_formats_fnd08_and_independent_oracle": {
+      "gap_closed": "/api/payments/runs/[runId]/export rotası FND-08 gereksinimlerine göre sertleştirildi (401 UNAUTHORIZED, 403 PASSWORD_CHANGE_REQUIRED, 403 FORBIDDEN rol kapısı, 0 SQL sorgusuyla 400 INVALID_RUN_ID ve 400 INVALID_FORMAT doğrulaması, Cache-Control: private, no-store, X-Content-Type-Options: nosniff, deterministik X-Export-Sha256). pain.001.001.03 XML ve 4 banka CSV/XLSX çıktıları bağımsız BigInt kuruş + XML/CSV/XLSX ayrıştırıcı oracle'ı ile kuruşu kuruşuna doğrulandı.",
+      "files": [
+        "src/lib/payments/bank-export.ts",
+        "src/app/api/payments/runs/[runId]/export/route.ts",
+        "tests/finance/f32-approvals-and-bank-export.test.ts"
+      ],
+      "export_reconciliation": {
+        "formats_verified": [
+          "pain001",
+          "garanti_csv",
+          "garanti_xlsx",
+          "isbank_csv",
+          "isbank_xlsx",
+          "yapikredi_csv",
+          "yapikredi_xlsx",
+          "akbank_csv",
+          "akbank_xlsx"
+        ],
+        "approved_run_item_count": 3,
+        "approved_run_ctrl_sum_try": "225850.75",
+        "approved_run_ctrl_sum_kurus": "22585075",
+        "xml_special_entities_escaped": true,
+        "csv_formula_injection_neutralized": true,
+        "deterministic_sha256_on_repeat_export": true,
+        "unauthorized_401_db_queries": 0,
+        "must_change_password_403_db_queries": 0,
+        "viewer_and_approver_403_db_queries": 0,
+        "invalid_uuid_400_db_queries": 0,
+        "invalid_format_400_db_queries": 0,
+        "unapproved_draft_pending_cancelled_blocked": "403 FORBIDDEN",
+        "cross_legal_entity_isolation": "404 NOT_FOUND via RESTRICTIVE RLS"
+      }
+    }
+  },
+  "verification_gates": {
+    "ephemeral_postgresql_16": {
+      "binary_dir": "C:\\MAS\\pgsql16\\bin",
+      "ephemeral_port": 55432,
+      "disposable_db_name": "mas_radar_f32_verify",
+      "migrations_applied": 125,
+      "dropped_with_force": true,
+      "leftover_disposable_databases": 0,
+      "ephemeral_cluster_directory_removed": true,
+      "mas_radar_dev_connections": 0
+    },
+    "vitest_f32_suite": {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/finance/f32-approvals-and-bank-export.test.ts",
+      "exit_code": 0,
+      "passed": 10,
+      "failed": 0
+    },
+    "vitest_live_db_regression_suites": {
+      "suites": [
+        "tests/financial/payment-runs-approvals-and-bank-settlement.test.ts (8/8)",
+        "tests/security/v2-rls-maker-checker.test.ts (11/11)",
+        "tests/financial/golden-end-to-end-cfo-suite.test.ts (Adım 1-5 PASS incl. Adım 4 Payment Run + pain.001 + Bank Settlement; Adım 6 F6.2 residual)"
+      ],
+      "f32_owned_passed": 26,
+      "f32_owned_failed": 0
+    },
+    "vitest_unit_and_security_suites": {
+      "suites": [
+        "src/lib/approvals/rules.test.ts (25/25)",
+        "tests/unit/wave5a-cfo-unblockers.test.ts (14/14)",
+        "tests/unit/wave6-state-and-ux.test.ts (7/7)",
+        "tests/security/action-role-gates.test.ts (9/9)",
+        "tests/writer-surface.test.ts (12/12)",
+        "src/lib/authz/route-access.test.ts (500/500)",
+        "src/lib/money.test.ts (47/47)",
+        "src/lib/audit.test.ts (12/12)",
+        "src/lib/validation/validation.test.ts (15/15)"
+      ],
+      "passed": 641,
+      "failed": 0
+    },
+    "typescript_check": {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit_code": 0,
+      "errors": 0
+    },
+    "eslint_check": {
+      "command": "node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 <all 9 F3.2 source and test files>",
+      "exit_code": 0,
+      "errors": 0,
+      "warnings": 0
+    },
+    "boundary_and_secret_gates": {
+      "boundary_verify": "PASS (8/8)",
+      "phase17_float8_static_checks": "PASS (8/8 static + 47/47 money tests, 0 ::float8 casts in src/)",
+      "phase18_audit_static_checks": "PASS (12/12 static + 27/27 audit/validation tests, 0 direct audit_logs inserts outside src/lib/audit.ts)",
+      "writer_surface_f32_test_classification": "SAFE_DISPOSABLE_ENFORCED (guardRunsBeforeFirstWrite: true)",
+      "secret_exposure": "PASS (0 leaks; 0 literal unmasked TR IBANs; runtime MOD-97 IBAN synthesis only)"
+    },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "cli_version": "0.3.0",
+      "reason": "AGENTS.md & Plan §2.6 gereği TestSprite CLI yalnızca değişikliğin dağıtıldığı kamuya açık (non-localhost / non-RFC1918) bir hedef URL üzerinde çalışır; bu izole yerel worktree kamuya açık bir önizleme ortamına dağıtılmamıştır."
+    }
+  },
+  "residuals": [
+    {
+      "id": "RES-F32-01",
+      "severity": "low",
+      "owner_card": "F6.2",
+      "files_outside_write_paths": [
+        "src/lib/briefing/delta-attribution.ts",
+        "tests/financial/golden-end-to-end-cfo-suite.test.ts"
+      ],
+      "detail": "tests/financial/golden-end-to-end-cfo-suite.test.ts içindeki Adım 4 (payment_runs + maker-checker + pain.001 + banka eşleştirmesiyle atomik kapanış) ve Adım 5 (TDHP mizan/bilanço/EBITDA) F3.2 sertleştirmeleriyle %100 geçmektedir; yalnız Adım 6 sonundaki loadOvernightDeltaAttribution (src/lib/briefing/delta-attribution.ts, satır 1067) F6.2 brifing/gece-deltası kartının yazma sınırındadır."
+    }
+  ]
+}

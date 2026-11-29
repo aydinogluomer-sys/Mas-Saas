@@ -1,23 +1,29 @@
-// Faz 48 (D2) — ISO 20022 `pain.001.001.03` XML & 4-Bank (Garanti BBVA, İş Bankası, Yapı Kredi, Akbank)
-// Bulk EFT / Havale CSV + ExcelJS `.xlsx` Exporter with BEC Fraud Shield.
+// Faz 48 (D2) + F3.2 — ISO 20022 `pain.001.001.03` XML & 4-Bank (Garanti BBVA, İş Bankası, Yapı Kredi, Akbank)
+// Bulk EFT / Havale CSV + ExcelJS `.xlsx` Exporter with BEC Fraud Shield & Live Stale-Target Verification.
 //
 // Security & Financial Guarantees:
 //   1. Maker-Checker Gate: `payment_runs.status` MUST be in `('approved', 'exported', 'settled')`.
 //      Any `draft`, `pending_approval`, or `cancelled` run is strictly rejected (`FORBIDDEN`).
 //   2. BEC Fraud Shield: Every active item MUST carry a valid 26-char TR IBAN passing ISO 7064 MOD-97 == 1,
-//      `iban_verified = true`, AND (when linked to `public.ibans`) live `is_active = true` +
-//      `approval_status = 'approved'`.
-//   3. Zero `float8`: Control sums (`<CtrlSum>`) and item amounts are summed in `decimal()` (`@/lib/money`).
-//   4. Injection Hardening: Strict XML 1.0 entity escaping + control-char stripping for `pain.001`, and
+//      `iban_verified = true`, AND live `public.ibans` (`is_active = true`, `approval_status = 'approved'`,
+//      exact normalized IBAN + party alignment).
+//   3. Stale Target & Period-Lock Guard: Before a single byte is exported, live source bank currency/status,
+//      `planned_execution_date` period lock, and every unsettled (`'included'`) item's underlying obligation
+//      (`invoice`, `payment_instance`, `check`, `loan_installment`) open balance & status are re-verified.
+//   4. Zero `float8` + Deterministic SHA-256: Control sums (`<CtrlSum>`) and item amounts use `decimal()` /
+//      `money()` (`@/lib/money`), and `<CreDtTm>` uses the run's frozen approval/creation UTC timestamp so
+//      repeated exports produce byte-identical artifacts and deterministic `X-Export-Sha256` hashes.
+//   5. Injection Hardening: Strict XML 1.0 entity escaping + control-char stripping for `pain.001`, and
 //      spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r` prefixing) for CSV/XLSX.
 
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { z } from "zod";
+import { verifyPaymentRunLiveIntegrityWithClient } from "@/lib/approvals/payment-run-guard";
 import { audit } from "@/lib/audit";
-import { isTurkishIban, isValidIbanChecksum, normalizeIban } from "@/lib/counterparties/rules";
+import { isPgPeriodLockedError, translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
-import { decimal } from "@/lib/money";
+import { money } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
 
 export const PAYMENT_RUN_EXPORT_FORMATS = [
@@ -83,10 +89,15 @@ async function encodeBankXlsx(
   sheetTitle: string,
   headers: readonly string[],
   rows: ReadonlyArray<ReadonlyArray<string | number>>,
+  fixedTimestampIsoUtc: string,
 ): Promise<Buffer> {
   const { default: ExcelJS } = await import("exceljs");
   const wb = new ExcelJS.Workbook();
+  const fixedDate = new Date(fixedTimestampIsoUtc);
   wb.creator = "MAS Nakit Radar";
+  wb.lastModifiedBy = "MAS Nakit Radar";
+  wb.created = fixedDate;
+  wb.modified = fixedDate;
   const ws = wb.addWorksheet(sheetTitle.slice(0, 31));
   ws.addRow([...headers]);
   ws.getRow(1).font = { bold: true };
@@ -258,17 +269,17 @@ function buildPain001Xml(params: {
     "      <Dbtr>",
     `        <Nm>${escapeXml(debtorName.slice(0, 70))}</Nm>`,
     "      </Dbtr>",
-    "      <DbtrAcct>",
-    "        <Id>",
-    `          <IBAN>${escapeXml(debtorIban)}</IBAN>`,
-    "        </Id>",
-    `        <Ccy>${escapeXml(items[0].currency)}</Ccy>`,
-    "      </DbtrAcct>",
-    "      <DbtrAgt>",
-    "        <FinInstnId>",
-    `          ${finInstnIdXml}`,
-    "        </FinInstnId>",
-    "      </DbtrAgt>",
+    "    <DbtrAcct>",
+    "      <Id>",
+    `        <IBAN>${escapeXml(debtorIban)}</IBAN>`,
+    "      </Id>",
+    `      <Ccy>${escapeXml(items[0].currency)}</Ccy>`,
+    "    </DbtrAcct>",
+    "    <DbtrAgt>",
+    "      <FinInstnId>",
+    `        ${finInstnIdXml}`,
+    "      </FinInstnId>",
+    "    </DbtrAgt>",
     txBlocks,
     "    </PmtInf>",
     "  </CstmrCdtTrfInitn>",
@@ -308,12 +319,21 @@ export async function exportPaymentRun(
       planned_execution_date: string;
       currency: string;
       total_amount: string;
+      item_count: number;
       exported_format: string | null;
       source_bank_account_id: string;
+      deterministic_created_utc: string | null;
     }>(
-      `select id::text, run_code, status,
+      `select id::text,
+              run_code,
+              status,
               to_char(planned_execution_date, 'YYYY-MM-DD') as planned_execution_date,
-              currency, total_amount::text, exported_format, source_bank_account_id::text
+              currency,
+              total_amount::text,
+              item_count,
+              exported_format,
+              source_bank_account_id::text,
+              to_char(coalesce(approved_at, created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as deterministic_created_utc
          from public.payment_runs
         where id = $1
         for update`,
@@ -331,140 +351,31 @@ export async function exportPaymentRun(
       );
     }
 
-    const bankRes = await client.query<{
-      account_name: string;
-      iban_normalized: string | null;
-      swift_bic: string | null;
-      currency: string;
-    }>(
-      `select ca.name as account_name, ba.iban_normalized, ba.swift_bic, ca.currency
-         from public.bank_accounts ba
-         join public.cash_accounts ca on ca.id = ba.cash_account_id
-        where ba.cash_account_id = $1`,
-      [run.source_bank_account_id],
-    );
-    if (bankRes.rowCount === 0) {
+    const integrity = await verifyPaymentRunLiveIntegrityWithClient(client, {
+      runId: input.runId,
+      phase: "export",
+      preloadedRun: run,
+    });
+    if (!integrity.bank) {
       throw new DomainError("NOT_FOUND", "Kaynak banka hesabı profili bulunamadı.");
     }
-    const bank = bankRes.rows[0];
-    const debtorIban = bank.iban_normalized ? normalizeIban(bank.iban_normalized) : "";
-    if (!debtorIban || !isTurkishIban(debtorIban) || !isValidIbanChecksum(debtorIban)) {
-      throw new DomainError(
-        "CONFLICT",
-        "Kaynak banka hesabının geçerli bir TR IBAN (26 hane, ISO 7064 MOD-97) kaydı yok — ihraca izin verilmedi.",
-      );
-    }
 
-    const itemsRes = await client.query<{
-      id: string;
-      beneficiary_name: string;
-      beneficiary_iban: string;
-      amount: string;
-      currency: string;
-      due_date: string | null;
-      description: string;
-      iban_verified: boolean;
-      party_id: string | null;
-      iban_id: string | null;
-      dir_is_active: boolean | null;
-      dir_approval_status: string | null;
-      dir_iban_normalized: string | null;
-    }>(
-      `select pri.id::text,
-              pri.beneficiary_name,
-              pri.beneficiary_iban,
-              pri.amount::text,
-              pri.currency,
-              to_char(pri.due_date, 'YYYY-MM-DD') as due_date,
-              pri.description,
-              pri.iban_verified,
-              pri.party_id::text,
-              pri.iban_id::text,
-              ib.is_active as dir_is_active,
-              ib.approval_status as dir_approval_status,
-              ib.iban_normalized as dir_iban_normalized
-         from public.payment_run_items pri
-         left join public.ibans ib on ib.id = pri.iban_id
-        where pri.run_id = $1
-          and pri.status in ('included', 'settled')
-        order by (pri.due_date is null), pri.due_date asc, pri.created_at asc, pri.id asc
-        for update of pri`,
-      [input.runId],
-    );
+    const { bank, items: liveItems, controlSumFixed } = integrity;
+    const debtorBankCode = extractTrBankCode(bank.debtorIban);
+    const validated: ValidatedExportItem[] = liveItems.map((row, idx) => ({
+      id: row.id,
+      endToEndId: `${run.run_code}-${String(idx + 1).padStart(3, "0")}`,
+      beneficiaryName: row.beneficiaryName,
+      beneficiaryIban: row.beneficiaryIban,
+      amountFixed: row.amountFixed,
+      currency: row.currency,
+      dueDate: row.dueDate,
+      description: row.description,
+      sameBank: extractTrBankCode(row.beneficiaryIban) === debtorBankCode,
+    }));
 
-    if (itemsRes.rowCount === 0) {
-      throw new DomainError("CONFLICT", "Ödeme paketinde ihraç edilecek aktif kalem bulunamadı.");
-    }
-
-    const debtorBankCode = extractTrBankCode(debtorIban);
-    const validated: ValidatedExportItem[] = [];
-    let sumDec = decimal(0);
-
-    for (const [idx, row] of itemsRes.rows.entries()) {
-      const ibanNorm = normalizeIban(row.beneficiary_iban);
-      if (!isTurkishIban(ibanNorm) || !isValidIbanChecksum(ibanNorm)) {
-        throw new DomainError(
-          "CONFLICT",
-          `BEC / IBAN Kalkanı: '${row.beneficiary_name}' kaleminin IBAN'ı (${ibanNorm}) geçerli bir 26 haneli TR IBAN (MOD-97) değil.`,
-        );
-      }
-      if (!row.iban_verified) {
-        throw new DomainError(
-          "FORBIDDEN",
-          `BEC Kalkanı: '${row.beneficiary_name}' kaleminin IBAN'ı (${ibanNorm}) ikinci göz tarafından doğrulanmamış (iban_verified=false) — ihraca izin verilmedi.`,
-        );
-      }
-      if (row.iban_id) {
-        if (row.dir_is_active !== true || row.dir_approval_status !== "approved") {
-          throw new DomainError(
-            "FORBIDDEN",
-            `BEC Kalkanı: '${row.beneficiary_name}' kaleminin kayıtlı IBAN'ı pasif veya onay bekler durumda (${row.dir_approval_status ?? "bilinmiyor"}) — ihraca izin verilmedi.`,
-          );
-        }
-        if (row.dir_iban_normalized && normalizeIban(row.dir_iban_normalized) !== ibanNorm) {
-          throw new DomainError(
-            "FORBIDDEN",
-            `BEC Kalkanı: '${row.beneficiary_name}' kaleminin IBAN değeri rehber kaydından sapmış — ihraca izin verilmedi.`,
-          );
-        }
-      }
-      if (row.currency !== run.currency) {
-        throw new DomainError(
-          "CONFLICT",
-          `Kalem dövizi (${row.currency}) paket döviziyle (${run.currency}) uyuşmuyor.`,
-        );
-      }
-
-      const amtDec = decimal(row.amount);
-      if (amtDec.lte(0)) {
-        throw new DomainError("CONFLICT", "Sıfır veya negatif tutarlı kalem banka dosyasına yazılamaz.");
-      }
-      sumDec = sumDec.plus(amtDec);
-
-      validated.push({
-        id: row.id,
-        endToEndId: `${run.run_code}-${String(idx + 1).padStart(3, "0")}`,
-        beneficiaryName: row.beneficiary_name,
-        beneficiaryIban: ibanNorm,
-        amountFixed: amtDec.toFixed(2),
-        currency: row.currency,
-        dueDate: row.due_date,
-        description: row.description,
-        sameBank: extractTrBankCode(ibanNorm) === debtorBankCode,
-      });
-    }
-
-    const expectedTotalDec = decimal(run.total_amount);
-    if (!sumDec.eq(expectedTotalDec)) {
-      throw new DomainError(
-        "CONFLICT",
-        `Kontrol toplamı uyumsuzluğu: paket başlığı ${expectedTotalDec.toFixed(2)}, kalemler toplamı ${sumDec.toFixed(2)}.`,
-      );
-    }
-
-    const controlSumFixed = sumDec.toFixed(2);
-    const debtorName = (input.debtorName ?? process.env.MAS_COMPANY_LEGAL_NAME ?? bank.account_name).trim();
-    const createdIsoUtc = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const debtorName = (input.debtorName ?? process.env.MAS_COMPANY_LEGAL_NAME ?? bank.accountName).trim();
+    const createdIsoUtc = run.deterministic_created_utc ?? "1970-01-01T00:00:00Z";
 
     let buffer: Buffer;
     let contentType: string;
@@ -476,8 +387,8 @@ export async function exportPaymentRun(
         createdIsoUtc,
         executionDate: run.planned_execution_date,
         debtorName,
-        debtorIban,
-        debtorBic: bank.swift_bic,
+        debtorIban: bank.debtorIban,
+        debtorBic: bank.swiftBic,
         controlSumFixed,
         items: validated,
       });
@@ -507,13 +418,13 @@ export async function exportPaymentRun(
           it.sameBank ? "HAVALE" : "EFT",
           sanitizeSpreadsheetText(it.beneficiaryName),
           it.beneficiaryIban,
-          Number(it.amountFixed),
+          money(it.amountFixed),
           it.currency,
           run.planned_execution_date,
           sanitizeSpreadsheetText(it.description),
           it.endToEndId,
         ]);
-        buffer = await encodeBankXlsx(meta.sheetTitle, meta.headers, xlsxRows);
+        buffer = await encodeBankXlsx(meta.sheetTitle, meta.headers, xlsxRows, createdIsoUtc);
         contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         filename = `${run.run_code}_${bankKey}.xlsx`;
       }
@@ -563,10 +474,12 @@ export async function exportPaymentRun(
       controlSum: controlSumFixed,
     };
   } catch (e) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      translatePeriodLockError(e);
+    }
     throw e;
   } finally {
     client.release();
   }
 }
-

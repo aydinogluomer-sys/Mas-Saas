@@ -11,7 +11,13 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { evaluateSelfApprovalEligibility, requestApprovalWithClient } from "@/lib/approvals/engine";
+import {
+  assertApproverActorWithClient,
+  assertDatesNotInLockedPeriodWithClient,
+  verifyPaymentRunLiveIntegrityWithClient,
+} from "@/lib/approvals/payment-run-guard";
 import { audit } from "@/lib/audit";
+import { isPgPeriodLockedError, translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { isTurkishIban, isValidIbanChecksum, normalizeIban } from "@/lib/counterparties/rules";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, intOrNull, money, moneyOrNull } from "@/lib/money";
@@ -477,6 +483,7 @@ async function resolveAndValidateTarget(
   let maxOpenDec = decimal(0);
   let targetCurrency = expectedCurrency;
   let dueDate: string | null = null;
+  let instanceMonth: string | null = null;
   let defaultDesc = "";
   let approvalStatus = "not_required";
 
@@ -491,12 +498,14 @@ async function resolveAndValidateTarget(
       open_amount: string;
       due_date: string | null;
       approval_status: string;
+      archived_at: string | null;
     }>(
       `select i.direction, i.status, i.invoice_no, i.party_id::text, pa.name as party_name,
               i.currency,
               greatest(0, coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.paid_amount, 0), coalesce(i.allocated_amount, 0)))::text as open_amount,
               to_char(coalesce(i.due_date, i.issue_date), 'YYYY-MM-DD') as due_date,
-              i.approval_status
+              i.approval_status,
+              i.archived_at::text as archived_at
          from public.invoices i
          join public.parties pa on pa.id = i.party_id
         where i.id = $1
@@ -505,6 +514,9 @@ async function resolveAndValidateTarget(
     );
     if (r.rowCount === 0) throw new DomainError("NOT_FOUND", `Fatura bulunamadı (${item.targetId}).`);
     const row = r.rows[0];
+    if (row.archived_at != null) {
+      throw new DomainError("CONFLICT", `Fatura ${row.invoice_no} arşivlenmiş; ödeme paketine alınamaz.`);
+    }
     if (row.direction !== "purchase") {
       throw new DomainError("CONFLICT", `Satış faturası (${row.invoice_no}) ödeme paketine eklenemez.`);
     }
@@ -521,24 +533,34 @@ async function resolveAndValidateTarget(
   } else if (item.targetType === "payment_instance") {
     const r = await client.query<{
       status: string;
+      cancelled_at: string | null;
       direction: string;
       currency: string;
       open_amount: string | null;
       due_date: string | null;
+      instance_month: string | null;
       approval_status: string;
       party_id: string | null;
       party_name: string;
       payment_name: string;
+      payment_id: string | null;
+      payment_status: string | null;
+      payment_archived_at: string | null;
     }>(
       `select pi.status,
+              pi.cancelled_at::text as cancelled_at,
               coalesce(pi.direction, p.direction, 'outflow') as direction,
               pi.currency,
               case when pi.amount is null then null else (pi.amount - coalesce(pi.paid_amount, 0))::text end as open_amount,
               to_char(pi.due_date, 'YYYY-MM-DD') as due_date,
+              to_char(pi.instance_month, 'YYYY-MM-DD') as instance_month,
               pi.approval_status,
               p.provider_party_id::text as party_id,
               coalesce(pa.name, p.name, 'Alacaklı') as party_name,
-              coalesce(p.name, 'Ödeme kalemi') as payment_name
+              coalesce(p.name, 'Ödeme kalemi') as payment_name,
+              p.id::text as payment_id,
+              p.status as payment_status,
+              p.archived_at::text as payment_archived_at
          from public.payment_instances pi
          left join public.payments p on p.id = pi.payment_id
          left join public.parties pa on pa.id = p.provider_party_id
@@ -551,8 +573,11 @@ async function resolveAndValidateTarget(
     if (row.direction !== "outflow") {
       throw new DomainError("CONFLICT", "Yalnız çıkış (outflow) yönlü ödeme kalemleri ödeme paketine eklenebilir.");
     }
-    if (!["unpaid", "partial", "planned", "late"].includes(row.status)) {
+    if (!["unpaid", "partial", "planned", "late"].includes(row.status) || row.cancelled_at != null) {
       throw new DomainError("CONFLICT", `'${row.status}' durumundaki ödeme kalemi ödeme paketine eklenemez.`);
+    }
+    if (row.payment_id != null && (row.payment_status !== "active" || row.payment_archived_at != null)) {
+      throw new DomainError("CONFLICT", "Arşivlenmiş veya pasif ödeme şablonunun kalemi ödeme paketine eklenemez.");
     }
     if (row.open_amount == null) {
       throw new DomainError("CONFLICT", "Tutarı bilinmeyen ödeme kalemi ödeme paketine eklenemez.");
@@ -562,6 +587,7 @@ async function resolveAndValidateTarget(
     maxOpenDec = decimal(row.open_amount);
     targetCurrency = row.currency;
     dueDate = row.due_date;
+    instanceMonth = row.instance_month;
     defaultDesc = `${row.payment_name}${row.due_date ? ` (${row.due_date})` : ""}`;
     approvalStatus = row.approval_status;
   } else if (item.targetType === "check") {
@@ -669,6 +695,9 @@ async function resolveAndValidateTarget(
       "CONFLICT",
       `Çek ve kredi taksitleri ödeme paketinde tam tutarıyla (${maxOpenDec.toFixed(2)} ${expectedCurrency}) kapatılmalıdır.`,
     );
+  }
+  if (item.targetType !== "invoice") {
+    await assertDatesNotInLockedPeriodWithClient(client, [dueDate, instanceMonth]);
   }
 
   // Duplicate active inclusion check (readable error before unique index fires)
@@ -812,15 +841,22 @@ export async function createPaymentRun(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await assertDatesNotInLockedPeriodWithClient(client, [input.plannedExecutionDate]);
 
     const acct = await client.query<{
       cash_account_id: string;
       account_name: string;
       currency: string;
       is_active: boolean;
+      archived_at: string | null;
       iban_normalized: string | null;
     }>(
-      `select ba.cash_account_id::text, ca.name as account_name, ca.currency, ca.is_active, ba.iban_normalized
+      `select ba.cash_account_id::text,
+              ca.name as account_name,
+              ca.currency,
+              ca.is_active,
+              ca.archived_at::text as archived_at,
+              ba.iban_normalized
          from public.bank_accounts ba
          join public.cash_accounts ca on ca.id = ba.cash_account_id
         where ba.cash_account_id = $1`,
@@ -830,8 +866,8 @@ export async function createPaymentRun(
       throw new DomainError("NOT_FOUND", "Kaynak banka hesabı bulunamadı — önce Banka Merkezi'nde IBAN profili tanımlayın.");
     }
     const sourceAcct = acct.rows[0];
-    if (!sourceAcct.is_active) {
-      throw new DomainError("CONFLICT", "Pasif banka hesabından ödeme paketi oluşturulamaz.");
+    if (!sourceAcct.is_active || sourceAcct.archived_at != null) {
+      throw new DomainError("CONFLICT", "Pasif veya arşivlenmiş banka hesabından ödeme paketi oluşturulamaz.");
     }
     if (sourceAcct.currency !== input.currency) {
       throw new DomainError(
@@ -937,7 +973,10 @@ export async function createPaymentRun(
       simulation,
     };
   } catch (e) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      translatePeriodLockError(e);
+    }
     throw e;
   } finally {
     client.release();
@@ -961,12 +1000,22 @@ export async function submitPaymentRunForApproval(
       id: string;
       run_code: string;
       status: string;
+      planned_execution_date?: string;
       total_amount: string;
       currency: string;
       item_count: number;
+      source_bank_account_id?: string;
       breaches_cash_floor: boolean;
     }>(
-      `select id::text, run_code, status, total_amount::text, currency, item_count, breaches_cash_floor
+      `select id::text,
+              run_code,
+              status,
+              to_char(planned_execution_date, 'YYYY-MM-DD') as planned_execution_date,
+              total_amount::text,
+              currency,
+              item_count,
+              source_bank_account_id::text as source_bank_account_id,
+              breaches_cash_floor
          from public.payment_runs
         where id = $1
         for update`,
@@ -977,6 +1026,12 @@ export async function submitPaymentRunForApproval(
     if (run.status !== "draft") {
       throw new DomainError("CONFLICT", `Yalnız 'draft' durumundaki ödeme paketi onaya gönderilebilir (mevcut: '${run.status}').`);
     }
+
+    await verifyPaymentRunLiveIntegrityWithClient(client, {
+      runId: input.runId,
+      phase: "submit",
+      preloadedRun: run,
+    });
 
     const defaultNote = run.breaches_cash_floor
       ? "DİKKAT: Bu ödeme paketi 14 günlük asgari kasa tamponunu aşıyor."
@@ -1001,7 +1056,8 @@ export async function submitPaymentRunForApproval(
     const upd = await client.query(
       `update public.payment_runs
           set status = 'pending_approval', approval_id = $2
-        where id = $1`,
+        where id = $1
+          and status = 'draft'`,
       [input.runId, approvalId],
     );
     if (upd.rowCount !== 1) {
@@ -1020,7 +1076,10 @@ export async function submitPaymentRunForApproval(
     await client.query("commit");
     return { approvalId };
   } catch (e) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      translatePeriodLockError(e);
+    }
     throw e;
   } finally {
     client.release();
@@ -1028,9 +1087,9 @@ export async function submitPaymentRunForApproval(
 }
 
 /**
- * F-46 (A1): Approves a `draft` or `pending_approval` payment run, enforcing 4-eyes (`maker <> checker`)
- * whenever 2+ active approvers exist, and allowing Controlled Single-Operator Admin Self-Approval
- * with mandatory justification when `activeApproverCount <= 1` and governance policy permits.
+ * F-46 (A1) + F3.2: Approves a `pending_approval` payment run, enforcing 4-eyes (`maker <> checker`),
+ * live stale-target / period-lock re-verification, and Controlled Single-Operator Admin Self-Approval
+ * with mandatory justification when `activeApproverCount === 1` and governance policy permits.
  */
 export async function approvePaymentRun(
   pool: Pool,
@@ -1041,20 +1100,42 @@ export async function approvePaymentRun(
   const client = await pool.connect();
   try {
     await client.query("begin");
+
     const runRes = await client.query<{
       id: string;
       run_code: string;
       status: string;
       created_by: string | null;
       approval_id: string | null;
+      planned_execution_date?: string;
+      currency?: string;
+      total_amount?: string;
+      item_count?: number | string;
+      source_bank_account_id?: string;
     }>(
-      `select id::text, run_code, status, created_by::text as created_by, approval_id::text as approval_id
-         from public.payment_runs
-        where id = $1
-        for update`,
+      `select id::text, run_code, status, created_by::text as created_by, approval_id::text as approval_id,
+              to_char(planned_execution_date, 'YYYY-MM-DD') as planned_execution_date,
+              currency,
+              total_amount::text as total_amount,
+              item_count,
+              source_bank_account_id::text as source_bank_account_id
+         from public.payment_runs where id = $1 for update`,
       [input.runId],
     );
     if (runRes.rowCount === 0) {
+      const visible = await client.query<{ created_by: string | null }>(
+        `select created_by::text as created_by from public.payment_runs where id = $1`,
+        [input.runId],
+      );
+      if ((visible.rowCount ?? 0) > 0) {
+        if (visible.rows[0]?.created_by === actorId) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "4-göz (maker-checker) kuralı gereği kendi oluşturduğunuz ödeme paketini kendiniz onaylayamazsınız.",
+          );
+        }
+        throw new DomainError("FORBIDDEN", "Bu ödeme paketini onaylama yetkiniz yok.");
+      }
       throw new DomainError("NOT_FOUND", "Ödeme paketi bulunamadı.");
     }
     const run = runRes.rows[0];
@@ -1071,9 +1152,20 @@ export async function approvePaymentRun(
       );
     }
 
+    let isSelfMaker = Boolean(run.created_by && run.created_by === actorId);
+    if (!isSelfMaker && run.approval_id) {
+      const appMakerRes = await client.query<{ requested_by?: string | null }>(
+        `select requested_by::text as requested_by from public.approvals where id = $1`,
+        [run.approval_id],
+      );
+      if (appMakerRes.rows[0]?.requested_by === actorId) {
+        isSelfMaker = true;
+      }
+    }
+
     let selfApprovedOverride = false;
     let selfApprovalJustification: string | null = null;
-    if (run.created_by && run.created_by === actorId) {
+    if (isSelfMaker) {
       const elig = await evaluateSelfApprovalEligibility(
         client,
         actorId,
@@ -1081,7 +1173,15 @@ export async function approvePaymentRun(
       );
       selfApprovedOverride = true;
       selfApprovalJustification = elig.justification;
+    } else {
+      await assertApproverActorWithClient(client, actorId);
     }
+
+    await verifyPaymentRunLiveIntegrityWithClient(client, {
+      runId: input.runId,
+      phase: "approve",
+      preloadedRun: run,
+    });
 
     const updRun = await client.query(
       `update public.payment_runs
@@ -1090,33 +1190,88 @@ export async function approvePaymentRun(
               approved_at = now(),
               self_approved_override = $3,
               self_approval_justification = $4
-        where id = $1`,
+        where id = $1
+          and status = 'pending_approval'`,
       [input.runId, actorId, selfApprovedOverride, selfApprovalJustification],
     );
     if (updRun.rowCount !== 1) {
       throw new DomainError("CONFLICT", "Ödeme paketi onay durumu güncellenemedi.");
     }
 
-    // Refresh iban_verified on included items whose linked counterparty IBAN is active + approved + valid TR IBAN
-    const items = await client.query<{ id: string; beneficiary_iban: string }>(
-      `select pri.id::text as id, pri.beneficiary_iban
+    // Refresh iban_verified ONLY on included items whose linked counterparty IBAN is active + approved + verified + exact match + valid TR IBAN
+    const items = await client.query<{
+      id: string;
+      beneficiary_iban: string | null;
+      iban_normalized?: string | null;
+      verified_at?: string | null;
+    }>(
+      `select pri.id::text as id, pri.beneficiary_iban, ib.iban_normalized, ib.verified_at::text as verified_at
          from public.payment_run_items pri
          join public.ibans ib on ib.id = pri.iban_id
         where pri.run_id = $1
           and pri.status = 'included'
           and pri.iban_verified = false
           and ib.is_active = true
-          and ib.approval_status = 'approved'`,
+          and ib.approval_status = 'approved'
+          and ib.verified_at is not null`,
       [input.runId],
     );
     const validItemIds = items.rows
-      .filter((r) => isTurkishIban(r.beneficiary_iban) && isValidIbanChecksum(r.beneficiary_iban))
+      .filter((r) => {
+        const beneficiary = typeof r.beneficiary_iban === "string" ? r.beneficiary_iban : "";
+        if (!beneficiary) return false;
+        if ("verified_at" in r && r.verified_at == null) return false;
+        if (typeof r.iban_normalized === "string" && r.iban_normalized.trim() !== "") {
+          if (normalizeIban(beneficiary) !== normalizeIban(r.iban_normalized)) return false;
+        }
+        return isTurkishIban(beneficiary) && isValidIbanChecksum(beneficiary);
+      })
       .map((r) => r.id);
     if (validItemIds.length > 0) {
       await client.query(
         `update public.payment_run_items set iban_verified = true where id = any($1::uuid[])`,
         [validItemIds],
       );
+    }
+
+    try {
+      await client.query("savepoint sp_pr_item_approval_sync");
+      await client.query(
+        `update public.invoices
+            set approval_status = 'approved',
+                approved_by = $2,
+                approved_at = now(),
+                approval_id = coalesce(approval_id, $3::uuid)
+          where id in (
+            select pri.target_id
+              from public.payment_run_items pri
+             where pri.run_id = $1::uuid
+               and pri.status = 'included'
+               and pri.target_type = 'invoice'
+          )
+            and approval_status = 'not_required'`,
+        [input.runId, actorId, run.approval_id],
+      );
+      await client.query(
+        `update public.payment_instances
+            set approval_status = 'approved',
+                approved_by = $2,
+                approved_at = now(),
+                approval_id = coalesce(approval_id, $3::uuid)
+          where id in (
+            select pri.target_id
+              from public.payment_run_items pri
+             where pri.run_id = $1::uuid
+               and pri.status = 'included'
+               and pri.target_type = 'payment_instance'
+          )
+            and approval_status = 'not_required'`,
+        [input.runId, actorId, run.approval_id],
+      );
+      await client.query("release savepoint sp_pr_item_approval_sync");
+    } catch {
+      await client.query("rollback to savepoint sp_pr_item_approval_sync").catch(() => undefined);
+      await client.query("release savepoint sp_pr_item_approval_sync").catch(() => undefined);
     }
 
     const effectiveNote = input.note ?? selfApprovalJustification ?? null;
@@ -1133,17 +1288,21 @@ export async function approvePaymentRun(
           returning status`,
         [run.approval_id, actorId, effectiveNote, selfApprovedOverride, selfApprovalJustification],
       );
-      if (updApp.rowCount === 1) {
-        const step = await client.query<{ n: string }>(
-          `select coalesce(max(step_no), 0) + 1 as n from public.approval_steps where approval_id = $1`,
-          [run.approval_id],
-        );
-        await client.query(
-          `insert into public.approval_steps (approval_id, step_no, action, actor, note, from_status, to_status)
-           values ($1, $2, 'approved', $3, $4, 'pending', 'approved')`,
-          [run.approval_id, intOrNull(step.rows[0]?.n) ?? 1, actorId, effectiveNote],
+      if (updApp.rowCount !== 1) {
+        throw new DomainError(
+          "CONFLICT",
+          "Bağlı onay kaydı güncellenemedi veya başka bir onaycı tarafından karara bağlandı.",
         );
       }
+      const step = await client.query<{ n: string }>(
+        `select coalesce(max(step_no), 0) + 1 as n from public.approval_steps where approval_id = $1`,
+        [run.approval_id],
+      );
+      await client.query(
+        `insert into public.approval_steps (approval_id, step_no, action, actor, note, from_status, to_status)
+         values ($1, $2, 'approved', $3, $4, 'pending', 'approved')`,
+        [run.approval_id, intOrNull(step.rows[0]?.n) ?? 1, actorId, effectiveNote],
+      );
     }
 
     await audit(client, {
@@ -1165,6 +1324,9 @@ export async function approvePaymentRun(
     return { runId: input.runId, status: "approved", selfApprovedOverride };
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      translatePeriodLockError(e);
+    }
     throw e;
   } finally {
     client.release();

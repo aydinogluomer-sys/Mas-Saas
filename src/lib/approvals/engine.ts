@@ -7,10 +7,16 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import { isPgPeriodLockedError, translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { isTurkishIban, isValidIbanChecksum, normalizeIban } from "@/lib/counterparties/rules";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, intOrNull, money, moneyOrNull } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
+import {
+  assertApproverActorWithClient,
+  assertDatesNotInLockedPeriodWithClient,
+  verifyPaymentRunLiveIntegrityWithClient,
+} from "./payment-run-guard";
 import { firingRules, requestKindFor, type ApprovalRuleConfig, type RuleInput } from "./rules";
 
 /* ── schemas ──────────────────────────────────────────────────────────────────────────── */
@@ -586,9 +592,16 @@ export async function requestApprovalWithClient(
 ): Promise<{ approvalId: string; reused: boolean }> {
   const input = parseOrThrow(requestApprovalSchema, raw, "Onay talebi");
 
+  await client
+    .query(
+      `select pg_advisory_xact_lock(hashtext('mas_approval_subject'), hashtext($1 || ':' || $2))`,
+      [input.subjectTable, input.subjectId],
+    )
+    .catch(() => undefined);
+
   const latest = await client.query<{ id: string; round_no: string; status: string }>(
     `select id, round_no::text as round_no, status from public.approvals
-     where subject_table=$1 and subject_id=$2 order by round_no desc limit 1 for update`,
+     where subject_table=$1 and subject_id=$2 order by round_no desc limit 1`,
     [input.subjectTable, input.subjectId],
   );
   if (latest.rowCount === 1 && ["pending", "reworked"].includes(latest.rows[0].status)) {
@@ -752,7 +765,8 @@ async function applySubjectWriteback(
                 approval_id=$3,
                 self_approved_override=$4,
                 self_approval_justification=$5
-          where id=$1`,
+          where id=$1
+            and status='pending_approval'`,
         [
           subjectId,
           actorId,
@@ -797,6 +811,49 @@ async function applySubjectWriteback(
           `update public.payment_run_items set iban_verified = true where id = any($1::uuid[])`,
           [validItemIds],
         );
+      }
+
+      // Promote included obligations with approval_status='not_required' (e.g. Paraşüt/Excel imported
+      // invoices approved via the payment run's maker-checker gate) so downstream bank settlement
+      // (`acceptMatch`) recognizes the batch maker-checker approval.
+      try {
+        await client.query("savepoint sp_pr_item_approval_sync");
+        await client.query(
+          `update public.invoices
+              set approval_status = 'approved',
+                  approved_by = $2,
+                  approved_at = now(),
+                  approval_id = coalesce(approval_id, $3::uuid)
+            where id in (
+              select pri.target_id
+                from public.payment_run_items pri
+               where pri.run_id = $1::uuid
+                 and pri.status = 'included'
+                 and pri.target_type = 'invoice'
+            )
+              and approval_status = 'not_required'`,
+          [subjectId, actorId, approvalId],
+        );
+        await client.query(
+          `update public.payment_instances
+              set approval_status = 'approved',
+                  approved_by = $2,
+                  approved_at = now(),
+                  approval_id = coalesce(approval_id, $3::uuid)
+            where id in (
+              select pri.target_id
+                from public.payment_run_items pri
+               where pri.run_id = $1::uuid
+                 and pri.status = 'included'
+                 and pri.target_type = 'payment_instance'
+            )
+              and approval_status = 'not_required'`,
+          [subjectId, actorId, approvalId],
+        );
+        await client.query("release savepoint sp_pr_item_approval_sync");
+      } catch {
+        await client.query("rollback to savepoint sp_pr_item_approval_sync").catch(() => undefined);
+        await client.query("release savepoint sp_pr_item_approval_sync").catch(() => undefined);
       }
       return "approved";
     }
@@ -878,8 +935,71 @@ async function applySubjectWriteback(
     return nextStatus;
   }
 
-  // 4) Faz 48 (D2): Invoices, Payment Instances & Counterparties (parties) writeback
+  // 4) Faz 48 (D2) + F3.2: Invoices, Payment Instances & Counterparties (parties) writeback with stale/lock checks
   if (tbl === "invoices" || tbl === "payment_instances" || tbl === "parties") {
+    if (tbl === "invoices") {
+      const preInv = await client.query<{
+        status?: string;
+        archived_at?: string | null;
+        issue_date?: string | null;
+        due_date?: string | null;
+      }>(
+        `select status,
+                archived_at::text as archived_at,
+                to_char(issue_date, 'YYYY-MM-DD') as issue_date,
+                to_char(due_date, 'YYYY-MM-DD') as due_date
+           from public.invoices
+          where id = $1`,
+        [subjectId],
+      );
+      const invRow = preInv.rows[0];
+      if (invRow && typeof invRow.status === "string") {
+        if (invRow.archived_at != null || invRow.status === "cancelled") {
+          throw new DomainError(
+            "CONFLICT",
+            `Hedef fatura '${invRow.status}' veya arşivlenmiş durumda olduğu için onay kararı uygulanamaz.`,
+          );
+        }
+        await assertDatesNotInLockedPeriodWithClient(client, [invRow.issue_date, invRow.due_date]);
+      }
+    } else if (tbl === "payment_instances") {
+      const prePi = await client.query<{
+        status?: string;
+        cancelled_at?: string | null;
+        due_date?: string | null;
+        instance_month?: string | null;
+      }>(
+        `select status,
+                cancelled_at::text as cancelled_at,
+                to_char(due_date, 'YYYY-MM-DD') as due_date,
+                to_char(instance_month, 'YYYY-MM-DD') as instance_month
+           from public.payment_instances
+          where id = $1`,
+        [subjectId],
+      );
+      const piRow = prePi.rows[0];
+      if (piRow && typeof piRow.status === "string") {
+        if (piRow.cancelled_at != null || piRow.status === "cancelled") {
+          throw new DomainError(
+            "CONFLICT",
+            "İptal edilmiş ödeme kalemi üzerinde onay kararı uygulanamaz.",
+          );
+        }
+        await assertDatesNotInLockedPeriodWithClient(client, [piRow.due_date, piRow.instance_month]);
+      }
+    } else {
+      const preParty = await client.query<{ archived_at?: string | null }>(
+        `select archived_at::text as archived_at from public.parties where id = $1`,
+        [subjectId],
+      );
+      if (preParty.rows[0]?.archived_at != null) {
+        throw new DomainError(
+          "CONFLICT",
+          "Arşivlenmiş cari kart üzerinde onay kararı uygulanamaz.",
+        );
+      }
+    }
+
     if (decision === "approved") {
       const wb = await client.query(
         `update public.${tbl}
@@ -1337,6 +1457,7 @@ export async function decideApproval(pool: Pool, raw: unknown, actorId: string):
   const client = await pool.connect();
   try {
     await client.query("begin");
+
     const before = await client.query(
       `select id, subject_table, subject_id, status, requested_by, round_no
        from public.approvals where id=$1 for update`, [input.approvalId]);
@@ -1368,13 +1489,56 @@ export async function decideApproval(pool: Pool, raw: unknown, actorId: string):
     let selfApprovedOverride = false;
     let selfApprovalJustification: string | null = null;
     let isSelfMaker = Boolean(a.requested_by && a.requested_by === actorId);
-    if (!isSelfMaker && String(a.subject_table) === "payment_runs" && input.decision === "approved") {
-      const prMakerRes = await client.query<{ created_by: string | null }>(
-        `select created_by::text as created_by from public.payment_runs where id = $1`,
+    if (String(a.subject_table) === "payment_runs" && input.decision === "approved") {
+      const prMakerRes = await client.query<{
+        created_by?: string | null;
+        status?: string;
+        planned_execution_date?: string;
+        currency?: string;
+        total_amount?: string;
+        item_count?: number | string;
+        source_bank_account_id?: string;
+      }>(
+        `select created_by::text as created_by,
+                status,
+                to_char(planned_execution_date, 'YYYY-MM-DD') as planned_execution_date,
+                currency,
+                total_amount::text as total_amount,
+                item_count,
+                source_bank_account_id::text as source_bank_account_id
+           from public.payment_runs
+          where id = $1
+          for update`,
         [a.subject_id],
       );
-      if (prMakerRes.rows[0]?.created_by === actorId) {
+      const prRow = prMakerRes.rows[0];
+      if (prRow?.created_by === actorId) {
         isSelfMaker = true;
+      }
+      if (prRow && typeof prRow.status === "string" && prRow.status !== "pending_approval") {
+        throw new DomainError(
+          "CONFLICT",
+          `Yalnız 'pending_approval' durumundaki ödeme paketi onaylanabilir (mevcut: '${prRow.status}').`,
+        );
+      }
+      if (!isSelfMaker) {
+        await assertApproverActorWithClient(client, actorId);
+        await verifyPaymentRunLiveIntegrityWithClient(client, {
+          runId: String(a.subject_id),
+          phase: "approve",
+          preloadedRun: prRow
+            ? {
+                id: String(a.subject_id),
+                run_code: "",
+                status: prRow.status ?? "pending_approval",
+                planned_execution_date: prRow.planned_execution_date,
+                currency: prRow.currency,
+                total_amount: prRow.total_amount,
+                item_count: prRow.item_count,
+                source_bank_account_id: prRow.source_bank_account_id,
+              }
+            : undefined,
+        });
       }
     }
     if (isSelfMaker) {
@@ -1400,6 +1564,14 @@ export async function decideApproval(pool: Pool, raw: unknown, actorId: string):
       );
       selfApprovedOverride = true;
       selfApprovalJustification = elig.justification;
+      if (String(a.subject_table) === "payment_runs" && input.decision === "approved") {
+        await verifyPaymentRunLiveIntegrityWithClient(client, {
+          runId: String(a.subject_id),
+          phase: "approve",
+        });
+      }
+    } else {
+      await assertApproverActorWithClient(client, actorId);
     }
 
     const effectiveNote =
@@ -1481,7 +1653,10 @@ export async function decideApproval(pool: Pool, raw: unknown, actorId: string):
     });
     await client.query("commit");
   } catch (e) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      translatePeriodLockError(e);
+    }
     throw e;
   } finally {
     client.release();
@@ -1501,15 +1676,24 @@ export async function resubmitApproval(pool: Pool, raw: unknown, actorId: string
     if (before.rows[0].status !== "reworked") {
       throw new DomainError("CONFLICT", "Yalnız revizyona gönderilmiş bir onay yeniden gönderilebilir.");
     }
+    if (before.rows[0].subject_table === "payment_runs") {
+      await verifyPaymentRunLiveIntegrityWithClient(client, {
+        runId: String(before.rows[0].subject_id),
+        phase: "submit",
+      });
+    }
     const upd = await client.query(`update public.approvals set status='pending' where id=$1`, [input.approvalId]);
     if (upd.rowCount !== 1) {
       throw new DomainError("CONFLICT", "Onay kaydı yeniden gönderilemedi.");
     }
     if (before.rows[0].subject_table === "payment_runs") {
-      await client.query(
+      const prUpd = await client.query(
         `update public.payment_runs set status='pending_approval' where id=$1 and status='draft'`,
         [before.rows[0].subject_id],
       );
+      if (prUpd.rowCount !== 1) {
+        throw new DomainError("CONFLICT", "Ödeme paketi taslak durumunda olmadığı için yeniden onaya gönderilemedi.");
+      }
     }
     const step = await client.query<{ n: string }>(
       `select coalesce(max(step_no),0)+1 n from public.approval_steps where approval_id=$1`,
@@ -1524,7 +1708,10 @@ export async function resubmitApproval(pool: Pool, raw: unknown, actorId: string
     });
     await client.query("commit");
   } catch (e) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      translatePeriodLockError(e);
+    }
     throw e;
   } finally {
     client.release();
