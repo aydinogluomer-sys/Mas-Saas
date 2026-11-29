@@ -20,7 +20,7 @@ import { DomainError } from "@/lib/domain-error";
 import { intOrNull, moneyOrNull, rateOrNull } from "@/lib/money";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
 import { parseOrThrow } from "@/lib/validation";
-import { inspectIban, normalizeIban } from "./rules";
+import { inspectIban, inspectTaxNumber, normalizeIban, normalizeTaxNumber } from "./rules";
 
 /* ── schemas (Faz 18: one schema per action, at the boundary) ──────────────────────────── */
 
@@ -46,10 +46,17 @@ const optionalNonNegativeInt = z.preprocess(
   z.coerce.number().int().min(0).optional(),
 );
 
-export const createCounterpartySchema = z.object({
+const counterpartyBaseSchema = z.object({
   name: z.string().trim().min(2, "En az 2 karakter olmalı"),
   partyType: z.enum(PARTY_TYPES).default("unknown"),
-  taxNumber: optionalTrimmedString,
+  taxNumber: z.preprocess(
+    (v) => {
+      if (typeof v !== "string") return v;
+      const norm = normalizeTaxNumber(v);
+      return norm === "" ? undefined : norm;
+    },
+    z.string().min(1).optional(),
+  ),
   taxOffice: optionalTrimmedString,
   addressLine: optionalTrimmedString,
   city: optionalTrimmedString,
@@ -64,6 +71,23 @@ export const createCounterpartySchema = z.object({
   contactPhone: optionalTrimmedString,
   notes: optionalTrimmedString,
 });
+
+function validateTaxNumberForCountry(
+  val: { taxNumber?: string; countryCode?: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (!val.taxNumber) return;
+  const check = inspectTaxNumber(val.taxNumber, val.countryCode ?? "TR");
+  if (!check.wellFormed) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["taxNumber"],
+      message: check.warnings[0] ?? "Geçersiz vergi kimlik numarası (VKN/TCKN).",
+    });
+  }
+}
+
+export const createCounterpartySchema = counterpartyBaseSchema.superRefine(validateTaxNumberForCountry);
 export type CreateCounterpartyInput = z.infer<typeof createCounterpartySchema>;
 
 export const addIbanSchema = z.object({
@@ -454,7 +478,11 @@ export async function upsertCounterpartyProfile(
   raw: unknown,
   actorId: string,
 ): Promise<void> {
-  const input = parseOrThrow(createCounterpartySchema.partial().omit({ name: true, partyType: true }), raw, "Karşı taraf profili");
+  const input = parseOrThrow(
+    counterpartyBaseSchema.partial().omit({ name: true, partyType: true }).superRefine(validateTaxNumberForCountry),
+    raw,
+    "Karşı taraf profili",
+  );
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -493,13 +521,15 @@ export async function upsertCounterpartyProfile(
   }
 }
 
-export const updateCounterpartySchema = createCounterpartySchema.extend({
-  partyId: z.uuid(),
-  isActive: z.preprocess(
-    (v) => (v === "false" ? false : v === "true" ? true : undefined),
-    z.boolean().optional(),
-  ),
-});
+export const updateCounterpartySchema = counterpartyBaseSchema
+  .extend({
+    partyId: z.uuid(),
+    isActive: z.preprocess(
+      (v) => (v === "false" ? false : v === "true" ? true : undefined),
+      z.boolean().optional(),
+    ),
+  })
+  .superRefine(validateTaxNumberForCountry);
 
 export interface CounterpartyProfileDetail {
   partyId: string;

@@ -5,10 +5,14 @@ import {
   assessExposure,
   formatIban,
   inspectIban,
+  inspectTaxNumber,
   isTurkishIban,
   isValidIbanChecksum,
+  isValidTcknChecksum,
+  isValidVknChecksum,
   nameSimilarity,
   normalizeIban,
+  normalizeTaxNumber,
   suggestCounterparties,
 } from "./rules";
 
@@ -199,5 +203,53 @@ describe("assessExposure", () => {
 
   it("does not divide by a zero limit when banding utilisation", () => {
     expect(() => assessExposure({ ...base, totalExposure: 0, creditLimit: 0 })).not.toThrow();
+  });
+});
+
+describe("Turkish VKN (10-digit) and TCKN (11-digit) validation", () => {
+  it("normalizes separators and whitespace", () => {
+    expect(normalizeTaxNumber(" 612-000-0008 ")).toBe("6120000008");
+  });
+
+  it("validates official 10-digit GİB VKN checksum and rejects transposed digits", () => {
+    // Compute check digit for 612000000?: 6+9=5->(5*512)%9=4; 1+8=9->(9*256)%9=9; 2+7=9->9; 0+6=6->(6*64)%9=6;
+    // 0+5=5->(5*32)%9=7; 0+4=4->(4*16)%9=1; 0+3=3->(3*8)%9=6; 0+2=2->(2*4)%9=8; 0+1=1->(1*2)%9=2 => sum=52 => check=8
+    expect(isValidVknChecksum("6120000008")).toBe(true);
+    expect(isValidVknChecksum("6120000001")).toBe(false);
+    expect(isValidVknChecksum("12345")).toBe(false);
+    expect(isValidVknChecksum("10000000146")).toBe(false);
+  });
+
+  it("validates official 11-digit MERNİS TCKN checksum and rejects leading zero or bad check digits", () => {
+    expect(isValidTcknChecksum("10000000146")).toBe(true);
+    expect(isValidTcknChecksum("10000000147")).toBe(false);
+    expect(isValidTcknChecksum("00000000146")).toBe(false);
+    expect(isValidTcknChecksum("6120000008")).toBe(false);
+  });
+
+  it("inspectTaxNumber distinguishes 10-digit VKN, 11-digit TCKN, foreign IDs, and malformed TR IDs", () => {
+    expect(inspectTaxNumber("612-000-0008", "TR")).toEqual({
+      normalized: "6120000008",
+      kind: "vkn",
+      wellFormed: true,
+      checksumValid: true,
+      warnings: [],
+    });
+    expect(inspectTaxNumber("10000000146", "TR")).toEqual({
+      normalized: "10000000146",
+      kind: "tckn",
+      wellFormed: true,
+      checksumValid: true,
+      warnings: [],
+    });
+    expect(inspectTaxNumber("123456", "TR").wellFormed).toBe(false);
+    expect(inspectTaxNumber("01234567890", "TR").wellFormed).toBe(false);
+    expect(inspectTaxNumber("DE123456789", "DE")).toEqual({
+      normalized: "DE123456789",
+      kind: "foreign",
+      wellFormed: true,
+      checksumValid: true,
+      warnings: [],
+    });
   });
 });

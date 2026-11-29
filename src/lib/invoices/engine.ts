@@ -1,6 +1,6 @@
 // Faz 21 + Faz 48 (D2) + Faz 61 (M-32) — invoice engine (multi-line discount/withholding, payment_instances link, inline bank/cash TDHP + 646/656 FX settlement).
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import {
@@ -8,19 +8,118 @@ import {
   evaluateRulesWithClient,
 } from "@/lib/approvals/engine";
 import { audit } from "@/lib/audit";
+import { translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
+import { isMissingSchemaError } from "@/lib/ledger/accounts";
 import {
-  postBalancedJournalEntry,
+  assertLedgerPeriodUnlockedWithClient,
+  postJournalEntryWithClient,
   safeReverseJournalForSourceWithClient,
   safeSyncDomainEventWithClient,
+  type JournalLineInput,
 } from "@/lib/ledger/posting-engine";
 import { decimal, intOrNull, money, moneyOrNull, mul, rateOrNull, sumDecimal } from "@/lib/money";
 import { resolvePromisesForPaidInvoicesWithClient } from "@/lib/receivables/engine";
+import { istanbulDateISO } from "@/lib/reports/rules";
 import { parseOrThrow } from "@/lib/validation";
 import {
   canTransition, computeLineTotals, invoiceDedupeKey, sumLineTotals,
   type InvoiceStatus,
 } from "./rules";
+
+async function assertPeriodUnlockedOrSkipMissingSchema(
+  client: PoolClient,
+  dates: Array<string | null | undefined>,
+): Promise<void> {
+  await client.query("savepoint inv_period_lock_sp");
+  try {
+    await assertLedgerPeriodUnlockedWithClient(client, dates);
+    await client.query("release savepoint inv_period_lock_sp");
+  } catch (err) {
+    await client.query("rollback to savepoint inv_period_lock_sp").catch(() => undefined);
+    await client.query("release savepoint inv_period_lock_sp").catch(() => undefined);
+    if (isMissingSchemaError(err)) return;
+    throw err;
+  }
+}
+
+/**
+ * Canonical FX lookup: queries `public.fx_rate_snapshots` (migration 0066) first, with a
+ * savepoint-guarded fallback to legacy `public.fx_rates` only when `fx_rate_snapshots` has no match.
+ * Never fabricates `1.0` for foreign currencies (`DEC-F04-02`).
+ */
+export async function lookupCanonicalFxRateOrNull(
+  client: PoolClient,
+  currency: string,
+  onOrBeforeDate?: string | null,
+): Promise<number | null> {
+  const curr = currency.trim().toUpperCase();
+  if (curr === "TRY") return 1;
+
+  await client.query("savepoint inv_fx_snap_sp");
+  try {
+    const snap = onOrBeforeDate
+      ? await client.query<{ rate: string }>(
+          `select rate::text as rate
+             from public.fx_rate_snapshots
+            where base_currency = $1
+              and quote_currency = 'TRY'
+              and rate_date <= $2::date
+            order by rate_date desc, fetched_at desc
+            limit 1`,
+          [curr, onOrBeforeDate],
+        )
+      : await client.query<{ rate: string }>(
+          `select rate::text as rate
+             from public.fx_rate_snapshots
+            where base_currency = $1
+              and quote_currency = 'TRY'
+            order by rate_date desc, fetched_at desc
+            limit 1`,
+          [curr],
+        );
+    await client.query("release savepoint inv_fx_snap_sp");
+    const snapRate = rateOrNull(snap.rows[0]?.rate);
+    if (snapRate != null && snapRate > 0) return snapRate;
+  } catch (err) {
+    await client.query("rollback to savepoint inv_fx_snap_sp").catch(() => undefined);
+    await client.query("release savepoint inv_fx_snap_sp").catch(() => undefined);
+    if (!isMissingSchemaError(err)) throw err;
+  }
+
+  await client.query("savepoint inv_fx_legacy_sp");
+  try {
+    const legacy = onOrBeforeDate
+      ? await client.query<{ rate: string }>(
+          `select rate::text as rate
+             from public.fx_rates
+            where base_currency = $1
+              and quote_currency = 'TRY'
+              and rate_date <= $2::date
+            order by rate_date desc
+            limit 1`,
+          [curr, onOrBeforeDate],
+        )
+      : await client.query<{ rate: string }>(
+          `select rate::text as rate
+             from public.fx_rates
+            where base_currency = $1
+              and quote_currency = 'TRY'
+            order by rate_date desc
+            limit 1`,
+          [curr],
+        );
+    await client.query("release savepoint inv_fx_legacy_sp");
+    const legacyRate = rateOrNull(legacy.rows[0]?.rate);
+    if (legacyRate != null && legacyRate > 0) return legacyRate;
+  } catch (err) {
+    await client.query("rollback to savepoint inv_fx_legacy_sp").catch(() => undefined);
+    await client.query("release savepoint inv_fx_legacy_sp").catch(() => undefined);
+    if (!isMissingSchemaError(err)) throw err;
+  }
+
+  return null;
+}
 
 /* ── schemas ──────────────────────────────────────────────────────────────────────────── */
 
@@ -312,7 +411,7 @@ export async function createInvoice(
     return { invoiceId, approvalId };
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -413,7 +512,7 @@ export async function changeInvoiceStatus(pool: Pool, raw: unknown, actorId: str
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -425,7 +524,7 @@ export async function changeInvoiceStatus(pool: Pool, raw: unknown, actorId: str
  * When `cashAccountId` is provided:
  *  - Creates a matched `bank_transactions` row (when a `bank_accounts` profile exists on the same currency)
  *  - Links `invoice_allocations` to that `bank_transactions` row (or `'manual'` for pure cash `100`)
- *  - Posts TDHP `100/102 <-> 120/320` + `646/656` FX difference journal entry!
+ *  - Posts TDHP `100/102 <-> 120/320` + `646/656` FX difference journal entry in `management_journal_entries`!
  */
 export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: string): Promise<void> {
   const input = parseOrThrow(recordPaymentSchema, raw, "Tahsilat kaydı");
@@ -433,10 +532,13 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
   let approvalQueuedAndCommitted = false;
   try {
     await client.query("begin");
+    const todayIso = istanbulDateISO();
+    await assertPeriodUnlockedOrSkipMissingSchema(client, [todayIso]);
+
     const before = await client.query(
       `select i.id, i.direction, i.status, i.invoice_no, i.currency, to_char(i.issue_date, 'YYYY-MM-DD') as issue_date,
-              i.gross_amount, i.payable_amount, i.paid_amount, i.allocated_amount, i.approval_status,
-              p.name as party_name
+              i.party_id::text as party_id, i.gross_amount, i.payable_amount, i.paid_amount, i.allocated_amount,
+              i.approval_status, p.name as party_name
          from public.invoices i
          join public.parties p on p.id = i.party_id
         where i.id = $1 for update of i`,
@@ -522,6 +624,25 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
       }
     }
 
+    // DEC-F04-02: Validate FX rates UPFRONT before mutating invoices/allocations/bank_transactions.
+    // Never fabricate a 1:1 TRY fallback (`?? 1`) when settling a foreign-currency invoice!
+    let resolvedIssueRate = 1;
+    let resolvedSettleRate = 1;
+    if (row.currency !== "TRY" && (input.cashAccountId || input.fxRate !== undefined)) {
+      const issueLookup = await lookupCanonicalFxRateOrNull(client, row.currency, row.issue_date);
+      const settleLookup = await lookupCanonicalFxRateOrNull(client, row.currency, todayIso);
+      const candidateIssue = issueLookup ?? input.fxRate ?? null;
+      const candidateSettle = input.fxRate ?? settleLookup ?? null;
+      if (candidateIssue == null || candidateIssue <= 0 || candidateSettle == null || candidateSettle <= 0) {
+        throw new DomainError(
+          "VALIDATION",
+          `${row.currency} para birimindeki fatura tahsilatı/ödemesi için geçerli TCMB döviz kuru (fx_rate_snapshots) veya işlem kuru (fxRate) bulunamadı; 1:1 TL varsayımı yapılamaz.`,
+        );
+      }
+      resolvedIssueRate = candidateIssue;
+      resolvedSettleRate = candidateSettle;
+    }
+
     const allocRoom = Math.max(0, Number(decimal(ceiling).minus(allocatedBefore).round(2).toFixed(2)));
     const allocAmt = Math.min(Number(decimal(input.amount).round(2).toFixed(2)), allocRoom);
     let allocationId: string | null = null;
@@ -541,47 +662,53 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
           where ca.id = $1::uuid`,
         [input.cashAccountId],
       );
-      if (acctRes.rowCount === 1) {
-        const acct = acctRes.rows[0];
-        cashAccountType = acct.account_type;
-        if (acct.currency !== row.currency) {
-          throw new DomainError(
-            `Seçilen hesap (${acct.currency}) ile fatura para birimi (${row.currency}) aynı olmalıdır.`,
+      if (acctRes.rowCount === 0) {
+        throw new DomainError("NOT_FOUND", "Seçilen kasa veya banka hesabı bulunamadı.");
+      }
+      const acct = acctRes.rows[0];
+      cashAccountType = acct.account_type;
+      if (acct.currency !== row.currency) {
+        throw new DomainError(
+          `Seçilen hesap (${acct.currency}) ile fatura para birimi (${row.currency}) aynı olmalıdır.`,
+        );
+      }
+      if (acct.has_bank_profile) {
+        await client.query("savepoint inv_inline_btx_sp");
+        try {
+          const signedAmt = row.direction === "sales" ? input.amount : -input.amount;
+          const dedupeHash = createHash("sha256")
+            .update(`inline-inv-pay|${input.invoiceId}|${input.cashAccountId}|${todayIso}|${signedAmt.toFixed(2)}|${randomUUID()}`)
+            .digest("hex");
+          const btx = await client.query<{ id: string }>(
+            `insert into public.bank_transactions
+               (bank_account_id, txn_date, value_date, description, counterparty_name_raw,
+                amount, currency, category, category_rule, status,
+                matched_entity_table, matched_entity_id, match_confidence, matched_at,
+                settled_at, settled_by, dedupe_hash)
+             values ($1::uuid, $2::date, $2::date, $3, $4,
+                     $5::numeric, $6, $7, 'inline_invoice_payment', 'matched',
+                     'invoices', $8::uuid, 1, now(),
+                     now(), $9::uuid, $10)
+             returning id::text`,
+            [
+              input.cashAccountId,
+              todayIso,
+              `Fatura ${row.direction === "sales" ? "tahsilatı" : "ödemesi"}: ${row.invoice_no}`,
+              row.party_name,
+              decimal(signedAmt).round(2).toFixed(2),
+              row.currency,
+              row.direction === "sales" ? "incoming_payment" : "outgoing_payment",
+              input.invoiceId,
+              actorId,
+              dedupeHash,
+            ],
           );
-        }
-        if (acct.has_bank_profile) {
-          await client.query("savepoint inv_inline_btx_sp");
-          try {
-            const signedAmt = row.direction === "sales" ? input.amount : -input.amount;
-            const dedupeHash = createHash("sha256")
-              .update(`inline-inv-pay|${input.invoiceId}|${input.cashAccountId}|${Date.now()}|${signedAmt}`)
-              .digest("hex");
-            const btx = await client.query<{ id: string }>(
-              `insert into public.bank_transactions
-                 (bank_account_id, txn_date, value_date, description, counterparty_name_raw,
-                  amount, currency, category, category_rule, status,
-                  matched_entity_table, matched_entity_id, match_confidence, matched_at, dedupe_hash)
-               values ($1::uuid, current_date, current_date, $2, $3,
-                       $4::numeric, $5, $6, 'inline_invoice_payment', 'matched',
-                       'invoices', $7::uuid, 1, now(), $8)
-               returning id::text`,
-              [
-                input.cashAccountId,
-                `Fatura ${row.direction === "sales" ? "tahsilatı" : "ödemesi"}: ${row.invoice_no}`,
-                row.party_name,
-                signedAmt.toFixed(2),
-                row.currency,
-                row.direction === "sales" ? "incoming_payment" : "outgoing_payment",
-                input.invoiceId,
-                dedupeHash,
-              ],
-            );
-            bankTransactionId = btx.rows[0]?.id ?? null;
-            await client.query("release savepoint inv_inline_btx_sp");
-          } catch {
-            await client.query("rollback to savepoint inv_inline_btx_sp");
-            await client.query("release savepoint inv_inline_btx_sp");
-          }
+          bankTransactionId = btx.rows[0]?.id ?? null;
+          await client.query("release savepoint inv_inline_btx_sp");
+        } catch (err) {
+          await client.query("rollback to savepoint inv_inline_btx_sp").catch(() => undefined);
+          await client.query("release savepoint inv_inline_btx_sp").catch(() => undefined);
+          if (!isMissingSchemaError(err)) throw err;
         }
       }
     }
@@ -591,14 +718,15 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
       try {
         const insAlloc = await client.query<{ id: string }>(
           `insert into public.invoice_allocations
-             (invoice_id, source_table, source_id, allocated_amount, notes, created_by)
-           values ($1, $2, $3::uuid, $4::numeric, 'Satır-içi fatura tahsilat/ödeme kaydı', $5)
+             (invoice_id, source_table, source_id, allocated_amount, allocated_on, notes, created_by)
+           values ($1, $2, $3::uuid, $4::numeric, $5::date, 'Satır-içi fatura tahsilat/ödeme kaydı', $6)
            returning id::text as id`,
           [
             input.invoiceId,
             bankTransactionId ? "bank_transactions" : "manual",
             bankTransactionId,
-            allocAmt.toFixed(2),
+            decimal(allocAmt).round(2).toFixed(2),
+            todayIso,
             actorId,
           ],
         );
@@ -607,8 +735,7 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
       } catch (err) {
         await client.query("rollback to savepoint inv_inline_alloc_sp");
         await client.query("release savepoint inv_inline_alloc_sp");
-        const code = (err as { code?: string })?.code;
-        if (code !== "42P01") throw err;
+        if (!isMissingSchemaError(err)) throw err;
       }
     }
 
@@ -643,72 +770,122 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
       await resolvePromisesForPaidInvoicesWithClient(client, [input.invoiceId], actorId);
     }
 
-    // M-32: Post TDHP 100/102 <-> 120/320 (+ 646/656 FX diff for foreign currency) when cashAccountId is used
+    // F3.3 + F4.3: Post balanced TDHP 100/102 <-> 120/320 (+ 646/656 FX diff) in management_journal_entries
+    // for BOTH pure-cash (`100 Kasa`) and bank (`102 Bankalar`, idempotencyKey `bank_tx:settled:<id>`).
     if (input.cashAccountId) {
       await client.query("savepoint inv_inline_je_sp");
       try {
         const cashCode = cashAccountType === "cash" ? "100" : "102";
         const arApCode = row.direction === "sales" ? "120" : "320";
-        let bookTry = Number(decimal(input.amount).round(2).toFixed(2));
-        let settleTry = bookTry;
-
-        if (row.currency !== "TRY") {
-          const issueFxRes = await client.query<{ rate: string }>(
-            `select rate::text from public.fx_rates
-              where base_currency = $1 and quote_currency = 'TRY' and rate_date <= $2::date
-              order by rate_date desc limit 1`,
-            [row.currency, row.issue_date],
-          );
-          const settleFxRes = await client.query<{ rate: string }>(
-            `select rate::text from public.fx_rates
-              where base_currency = $1 and quote_currency = 'TRY'
-              order by rate_date desc limit 1`,
-            [row.currency],
-          );
-          const issueRate = rateOrNull(issueFxRes.rows[0]?.rate) ?? input.fxRate ?? 1;
-          const settleRate = input.fxRate ?? rateOrNull(settleFxRes.rows[0]?.rate) ?? issueRate;
-          bookTry = Number(decimal(input.amount).times(issueRate).round(2).toFixed(2));
-          settleTry = Number(decimal(input.amount).times(settleRate).round(2).toFixed(2));
-        }
-
+        const nativeAmt = Number(decimal(input.amount).round(2).toFixed(2));
+        const bookTry = Number(decimal(input.amount).times(resolvedIssueRate).round(2).toFixed(2));
+        const settleTry = Number(decimal(input.amount).times(resolvedSettleRate).round(2).toFixed(2));
         const fxDiff = Number(decimal(settleTry).minus(bookTry).round(2).toFixed(2));
-        const lines: { accountCode: string; debit: number; credit: number; memo?: string }[] = [];
 
+        const lines: JournalLineInput[] = [];
         if (row.direction === "sales") {
-          lines.push({ accountCode: cashCode, debit: settleTry, credit: 0, memo: `${row.invoice_no} tahsilatı` });
-          lines.push({ accountCode: arApCode, debit: 0, credit: bookTry, memo: `${row.party_name} cari kapama` });
+          lines.push({
+            accountCode: cashCode,
+            debitNative: nativeAmt,
+            lineCurrency: row.currency,
+            fxRateOverride: resolvedSettleRate,
+            debitTryOverride: settleTry,
+            memo: `${row.invoice_no} tahsilatı`,
+          });
+          lines.push({
+            accountCode: arApCode,
+            creditNative: nativeAmt,
+            lineCurrency: row.currency,
+            fxRateOverride: resolvedIssueRate,
+            creditTryOverride: bookTry,
+            partyId: row.party_id,
+            memo: `${row.party_name} cari kapama (${row.invoice_no})`,
+          });
           if (fxDiff > 0) {
-            lines.push({ accountCode: "646", debit: 0, credit: fxDiff, memo: "Kambiyo kârı (tahsilat kur farkı)" });
+            lines.push({
+              accountCode: "646",
+              creditNative: fxDiff,
+              lineCurrency: "TRY",
+              fxRateOverride: 1,
+              creditTryOverride: fxDiff,
+              memo: "Kambiyo kârı (tahsilat kur farkı)",
+            });
           } else if (fxDiff < 0) {
-            lines.push({ accountCode: "656", debit: Math.abs(fxDiff), credit: 0, memo: "Kambiyo zararı (tahsilat kur farkı)" });
+            const absDiff = Math.abs(fxDiff);
+            lines.push({
+              accountCode: "656",
+              debitNative: absDiff,
+              lineCurrency: "TRY",
+              fxRateOverride: 1,
+              debitTryOverride: absDiff,
+              memo: "Kambiyo zararı (tahsilat kur farkı)",
+            });
           }
         } else {
-          lines.push({ accountCode: arApCode, debit: bookTry, credit: 0, memo: `${row.party_name} cari kapama` });
-          lines.push({ accountCode: cashCode, debit: 0, credit: settleTry, memo: `${row.invoice_no} ödemesi` });
+          lines.push({
+            accountCode: arApCode,
+            debitNative: nativeAmt,
+            lineCurrency: row.currency,
+            fxRateOverride: resolvedIssueRate,
+            debitTryOverride: bookTry,
+            partyId: row.party_id,
+            memo: `${row.party_name} cari kapama (${row.invoice_no})`,
+          });
+          lines.push({
+            accountCode: cashCode,
+            creditNative: nativeAmt,
+            lineCurrency: row.currency,
+            fxRateOverride: resolvedSettleRate,
+            creditTryOverride: settleTry,
+            memo: `${row.invoice_no} ödemesi`,
+          });
           if (fxDiff > 0) {
-            lines.push({ accountCode: "656", debit: fxDiff, credit: 0, memo: "Kambiyo zararı (ödeme kur farkı)" });
+            lines.push({
+              accountCode: "656",
+              debitNative: fxDiff,
+              lineCurrency: "TRY",
+              fxRateOverride: 1,
+              debitTryOverride: fxDiff,
+              memo: "Kambiyo zararı (ödeme kur farkı)",
+            });
           } else if (fxDiff < 0) {
-            lines.push({ accountCode: "646", debit: 0, credit: Math.abs(fxDiff), memo: "Kambiyo kârı (ödeme kur farkı)" });
+            const absDiff = Math.abs(fxDiff);
+            lines.push({
+              accountCode: "646",
+              creditNative: absDiff,
+              lineCurrency: "TRY",
+              fxRateOverride: 1,
+              creditTryOverride: absDiff,
+              memo: "Kambiyo kârı (ödeme kur farkı)",
+            });
           }
         }
 
-        const todayIso = new Date().toISOString().slice(0, 10);
-        await postBalancedJournalEntry(
+        const sourceType = bankTransactionId ? "bank_transaction" : "manual_adjustment";
+        const sourceId = bankTransactionId ?? allocationId ?? input.invoiceId;
+        const idempotencyKey = bankTransactionId
+          ? `bank_tx:settled:${bankTransactionId}`
+          : `invoice_cash_settlement:${allocationId ?? `${input.invoiceId}:${paidAfter.toFixed(2)}`}`;
+
+        await postJournalEntryWithClient(
           client,
           {
             entryDate: todayIso,
+            sourceType,
+            sourceId,
+            idempotencyKey,
             description: `Fatura ${row.direction === "sales" ? "tahsilatı" : "ödemesi"}: ${row.invoice_no} (${row.party_name})`,
-            sourceType: bankTransactionId ? "bank_transaction" : "manual",
-            sourceTable: bankTransactionId ? "bank_transactions" : "invoices",
-            sourceId: bankTransactionId ?? input.invoiceId,
+            currency: row.currency,
+            fxRate: resolvedSettleRate,
             lines,
           },
           actorId,
         );
         await client.query("release savepoint inv_inline_je_sp");
-      } catch {
-        await client.query("rollback to savepoint inv_inline_je_sp");
-        await client.query("release savepoint inv_inline_je_sp");
+      } catch (err) {
+        await client.query("rollback to savepoint inv_inline_je_sp").catch(() => undefined);
+        await client.query("release savepoint inv_inline_je_sp").catch(() => undefined);
+        if (!isMissingSchemaError(err)) throw err;
       }
     }
 
@@ -724,6 +901,8 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
         allocation_id: allocationId,
         bank_transaction_id: bankTransactionId,
         cash_account_id: input.cashAccountId ?? null,
+        fx_issue_rate: row.currency === "TRY" ? 1 : resolvedIssueRate,
+        fx_settlement_rate: row.currency === "TRY" ? 1 : resolvedSettleRate,
         linked_settlement_source: bankTransactionId
           ? "bank_transactions"
           : allocationId
@@ -736,7 +915,7 @@ export async function recordInvoicePayment(pool: Pool, raw: unknown, actorId: st
     if (!approvalQueuedAndCommitted) {
       await client.query("rollback");
     }
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -750,7 +929,9 @@ export async function cancelInvoice(pool: Pool, raw: unknown, actorId: string): 
   try {
     await client.query("begin");
     const before = await client.query(
-      `select * from public.invoices where id=$1 for update`, [input.invoiceId]);
+      `select *, to_char(issue_date, 'YYYY-MM-DD') as issue_date_iso from public.invoices where id=$1 for update`,
+      [input.invoiceId],
+    );
     if (before.rowCount === 0) throw new DomainError("Fatura bulunamadı.");
     const inv = before.rows[0];
     const status = inv.status as InvoiceStatus;
@@ -760,6 +941,7 @@ export async function cancelInvoice(pool: Pool, raw: unknown, actorId: string): 
         `'${status}' durumundaki bir fatura iptal edilemez. Kapatılmış faturayı önce yeniden açın.`,
       );
     }
+    await assertPeriodUnlockedOrSkipMissingSchema(client, [inv.issue_date_iso, istanbulDateISO()]);
 
     const lines = await client.query(`select * from public.invoice_lines where invoice_id=$1 order by line_no`,
       [input.invoiceId]);
@@ -796,7 +978,7 @@ export async function cancelInvoice(pool: Pool, raw: unknown, actorId: string): 
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }

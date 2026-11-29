@@ -108,20 +108,37 @@ export default async function ReceivablesPage({
       earliest_due_date: string | null;
       foreign_currency_count: string;
     }>(
-      `select party_id::text,
-              party_name,
-              sales_count::text,
-              purchase_count::text,
-              receivable_open::text,
-              receivable_paid::text,
-              payable_open::text,
-              payable_paid::text,
-              cancelled_count::text,
-              to_char(earliest_due_date, 'YYYY-MM-DD') as earliest_due_date,
-              foreign_currency_count::text
-         from public.invoice_party_summary
-        where sales_count > 0 or purchase_count > 0
-        order by (receivable_open + payable_open) desc, party_name
+      `select p.id::text as party_id,
+              p.name as party_name,
+              count(i.id) filter (where i.direction = 'sales' and i.status <> 'cancelled')::text as sales_count,
+              count(i.id) filter (where i.direction = 'purchase' and i.status <> 'cancelled')::text as purchase_count,
+              coalesce(sum(coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))
+                filter (where i.direction = 'sales' and i.currency = 'TRY' and i.status in ('open', 'partial')
+                  and (coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0))) > 0), 0)::text as receivable_open,
+              coalesce(sum(greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))
+                filter (where i.direction = 'sales' and i.currency = 'TRY' and i.status <> 'cancelled'), 0)::text as receivable_paid,
+              coalesce(sum(coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))
+                filter (where i.direction = 'purchase' and i.currency = 'TRY' and i.status in ('open', 'partial')
+                  and (coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0))) > 0), 0)::text as payable_open,
+              coalesce(sum(greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))
+                filter (where i.direction = 'purchase' and i.currency = 'TRY' and i.status <> 'cancelled'), 0)::text as payable_paid,
+              count(i.id) filter (where i.status = 'cancelled')::text as cancelled_count,
+              to_char(min(i.due_date) filter (where i.status in ('open', 'partial')), 'YYYY-MM-DD') as earliest_due_date,
+              count(i.id) filter (where i.status <> 'cancelled' and i.currency <> 'TRY')::text as foreign_currency_count
+         from public.parties p
+         join public.invoices i on i.party_id = p.id
+        group by p.id, p.name
+       having count(i.id) filter (where i.direction = 'sales' and i.status <> 'cancelled') > 0
+           or count(i.id) filter (where i.direction = 'purchase' and i.status <> 'cancelled') > 0
+        order by (
+          coalesce(sum(coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))
+            filter (where i.direction = 'sales' and i.currency = 'TRY' and i.status in ('open', 'partial')
+              and (coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0))) > 0), 0)
+          +
+          coalesce(sum(coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))
+            filter (where i.direction = 'purchase' and i.currency = 'TRY' and i.status in ('open', 'partial')
+              and (coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0))) > 0), 0)
+        ) desc, p.name
         limit 40`,
     ),
     pool.query<{
@@ -259,7 +276,7 @@ export default async function ReceivablesPage({
   } | null = null;
 
   if (hasValidFifoQuery) {
-    const rawPlan = await proposeAllocation(pool, fifoParty, fifoDirection, fifoAmountNum);
+    const rawPlan = await proposeAllocation(pool, fifoParty, fifoDirection, fifoAmountNum, fifoCurrency);
     const ids = rawPlan.lines.map((l) => l.invoiceId);
     const metaRes =
       ids.length > 0
@@ -276,7 +293,7 @@ export default async function ReceivablesPage({
                     currency,
                     to_char(due_date, 'YYYY-MM-DD') as due_date,
                     to_char(issue_date, 'YYYY-MM-DD') as issue_date,
-                    (gross_amount - allocated_amount)::text as open_amount
+                    (coalesce(payable_amount, gross_amount) - greatest(coalesce(allocated_amount, 0), coalesce(paid_amount, 0)))::text as open_amount
                from public.invoices
               where id = any($1::uuid[])`,
             [ids],
@@ -419,11 +436,13 @@ export default async function ReceivablesPage({
                                   Banka/Kasa: {ca.name} ({ca.currency})
                                 </option>
                               ))}
-                            {unallocatedInflows.map((u) => (
-                              <option key={`${u.sourceTable}:${u.sourceId}`} value={`${u.sourceTable}:${u.sourceId}`}>
-                                {(u.description || u.sourceTable).slice(0, 24)} · {fmtTL(u.unallocatedAmount)}
-                              </option>
-                            ))}
+                            {unallocatedInflows
+                              .filter((u) => u.currency === r.currency)
+                              .map((u) => (
+                                <option key={`${u.sourceTable}:${u.sourceId}`} value={`${u.sourceTable}:${u.sourceId}`}>
+                                  {(u.description || u.sourceTable).slice(0, 24)} · {formatMoney(u.unallocatedAmount, u.currency)}
+                                </option>
+                              ))}
                           </select>
                           <input
                             name="amount" type="number" step="0.01" min="0.01" max={r.openAmount}
@@ -455,7 +474,7 @@ export default async function ReceivablesPage({
               <div key={u.sourceId} className="grid grid-cols-[1fr_auto_auto] gap-2 border-b border-line-faint py-1 text-sm">
                 <span className="truncate">{u.description || u.sourceTable}</span>
                 <span className="font-mono text-xs text-tone-3">{u.sourceDate}</span>
-                <span className="font-mono tabular-nums text-warn">{fmtTL(u.unallocatedAmount)}</span>
+                <span className="font-mono tabular-nums text-warn">{formatMoney(u.unallocatedAmount, u.currency)}</span>
               </div>
             ))
           )}
@@ -716,11 +735,13 @@ export default async function ReceivablesPage({
                           }}
                         >
                           <option value="manual">Manuel tahsilat/ödeme</option>
-                          {fifoSettlementPool.map((u) => (
-                            <option key={`${u.sourceTable}:${u.sourceId}`} value={`${u.sourceTable}:${u.sourceId}`}>
-                              {(u.description || u.sourceTable).slice(0, 28)} · {fmtTL(u.unallocatedAmount)}
-                            </option>
-                          ))}
+                          {fifoSettlementPool
+                            .filter((u) => u.currency === fifoCurrency)
+                            .map((u) => (
+                              <option key={`${u.sourceTable}:${u.sourceId}`} value={`${u.sourceTable}:${u.sourceId}`}>
+                                {(u.description || u.sourceTable).slice(0, 28)} · {formatMoney(u.unallocatedAmount, u.currency)}
+                              </option>
+                            ))}
                         </select>
                         <input
                           name="notes"

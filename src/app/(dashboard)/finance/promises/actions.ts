@@ -5,6 +5,11 @@ import { redirect } from "next/navigation";
 import { audit } from "@/lib/audit";
 import { getPool } from "@/lib/db";
 import { requireActionPermission } from "@/lib/auth";
+import {
+  isHandledActionError,
+  isPgPeriodLockedError,
+  toUserActionErrorMessage,
+} from "@/lib/cashflow/period-lock";
 import { createPromise, detectBrokenPromises, resolvePromise } from "@/lib/collections/promises-engine";
 import { moneyOrNull } from "@/lib/money";
 import { istanbulDateISO } from "@/lib/reports/rules";
@@ -21,9 +26,9 @@ function revalidateAll(): void {
 }
 
 function fail(e: unknown): never {
-  if (e instanceof DomainError) {
+  if (isPgPeriodLockedError(e) || isHandledActionError(e)) {
     revalidateAll();
-    redirect(`${PAGE}?error=${encodeURIComponent(e.message)}`);
+    redirect(`${PAGE}?error=${encodeURIComponent(toUserActionErrorMessage(e, "Ödeme sözü işlemi tamamlanamadı."))}`);
   }
   throw e;
 }

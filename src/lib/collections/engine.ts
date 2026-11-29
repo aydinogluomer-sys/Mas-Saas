@@ -13,6 +13,7 @@
 import type { Pool } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import { translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, intOrNull, moneyOrNull, rateOrNull, type Decimal } from "@/lib/money";
 import { isReportingCurrency } from "@/lib/currency-policy";
@@ -91,7 +92,7 @@ export async function markBadDebt(pool: Pool, raw: unknown, actorId: string): Pr
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -121,7 +122,7 @@ export async function clearBadDebt(pool: Pool, raw: unknown, actorId: string): P
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }

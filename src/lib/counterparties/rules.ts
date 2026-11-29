@@ -88,6 +88,98 @@ export function formatIban(raw: string): string {
   return normalizeIban(raw).replace(/(.{4})/g, "$1 ").trim();
 }
 
+/* ── Turkish Tax Number (VKN 10-digit / TCKN 11-digit) ───────────────────────────────── */
+
+/** Strips whitespace and common separators (`-`, `.`, `/`) while preserving characters for inspection. */
+export function normalizeTaxNumber(raw: string): string {
+  return raw.replace(/[\s./-]+/g, "").trim();
+}
+
+/**
+ * Official Turkish GİB 10-digit VKN (Vergi Kimlik Numarası) checksum algorithm.
+ */
+export function isValidVknChecksum(raw: string): boolean {
+  const vkn = normalizeTaxNumber(raw);
+  if (!/^\d{10}$/.test(vkn)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    const digit = vkn.charCodeAt(i) - 48;
+    const tmp = (digit + (9 - i)) % 10;
+    if (tmp === 0) continue;
+    const pow = Math.pow(2, 9 - i);
+    const rem = (tmp * pow) % 9;
+    sum += rem === 0 ? 9 : rem;
+  }
+  const expectedCheck = (10 - (sum % 10)) % 10;
+  return expectedCheck === vkn.charCodeAt(9) - 48;
+}
+
+/**
+ * Official MERNİS 11-digit TCKN (T.C. Kimlik Numarası) checksum algorithm.
+ */
+export function isValidTcknChecksum(raw: string): boolean {
+  const tckn = normalizeTaxNumber(raw);
+  if (!/^[1-9]\d{10}$/.test(tckn)) return false;
+  const d = Array.from(tckn, (ch) => ch.charCodeAt(0) - 48);
+  const oddSum = d[0] + d[2] + d[4] + d[6] + d[8];
+  const evenSum = d[1] + d[3] + d[5] + d[7];
+  const expected10th = (((oddSum * 7 - evenSum) % 10) + 10) % 10;
+  if (d[9] !== expected10th) return false;
+  let first10Sum = 0;
+  for (let i = 0; i < 10; i++) first10Sum += d[i];
+  return d[10] === first10Sum % 10;
+}
+
+export interface TaxNumberCheck {
+  normalized: string;
+  kind: "vkn" | "tckn" | "foreign" | "invalid";
+  wellFormed: boolean;
+  checksumValid: boolean;
+  warnings: string[];
+}
+
+export function inspectTaxNumber(raw: string, countryCode = "TR"): TaxNumberCheck {
+  const normalized = normalizeTaxNumber(raw);
+  const cc = (countryCode || "TR").trim().toUpperCase();
+  if (cc !== "TR") {
+    const wellFormed = normalized.length >= 3 && normalized.length <= 32;
+    return {
+      normalized,
+      kind: wellFormed ? "foreign" : "invalid",
+      wellFormed,
+      checksumValid: wellFormed,
+      warnings: wellFormed ? [] : ["Yurtdışı vergi numarası en az 3, en fazla 32 karakter olmalıdır."],
+    };
+  }
+  if (/^\d{10}$/.test(normalized)) {
+    const checksumValid = isValidVknChecksum(normalized);
+    return {
+      normalized,
+      kind: "vkn",
+      wellFormed: true,
+      checksumValid,
+      warnings: checksumValid ? [] : ["VKN kontrol hanesi standart GİB algoritmasıyla uyuşmuyor."],
+    };
+  }
+  if (/^[1-9]\d{10}$/.test(normalized)) {
+    const checksumValid = isValidTcknChecksum(normalized);
+    return {
+      normalized,
+      kind: "tckn",
+      wellFormed: true,
+      checksumValid,
+      warnings: checksumValid ? [] : ["TCKN kontrol hanesi MERNİS algoritmasıyla uyuşmuyor."],
+    };
+  }
+  return {
+    normalized,
+    kind: "invalid",
+    wellFormed: false,
+    checksumValid: false,
+    warnings: ["Türkiye (TR) vergi kimlik numarası 10 haneli VKN veya 11 haneli TCKN olmalıdır."],
+  };
+}
+
 /* ── counterparty matching (SUGGESTION ONLY — never an automatic link) ─────────────────── */
 
 /**

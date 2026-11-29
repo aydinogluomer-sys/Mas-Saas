@@ -10,9 +10,11 @@ import {
 } from "@/lib/cashflow/period-lock";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
-import { recordInvoicePayment } from "@/lib/invoices/engine";
-import { postBalancedJournalEntry } from "@/lib/ledger/posting-engine";
-import { decimal, moneyOrNull, rateOrNull } from "@/lib/money";
+import { lookupCanonicalFxRateOrNull, recordInvoicePayment } from "@/lib/invoices/engine";
+import { isMissingSchemaError } from "@/lib/ledger/accounts";
+import { postJournalEntryWithClient } from "@/lib/ledger/posting-engine";
+import { decimal, moneyOrNull } from "@/lib/money";
+import { istanbulDateISO } from "@/lib/reports/rules";
 import { revalidateFinancialViews } from "@/lib/revalidate-financial-views";
 import { formObject } from "@/lib/validation";
 import {
@@ -132,59 +134,82 @@ export async function offsetCounterpartyAction(formData: FormData): Promise<void
       throw new DomainError("VALIDATION", `Mahsup edilecek faturalar aynı para biriminde olmalıdır (${sInv.currency} ≠ ${pInv.currency}).`);
     }
     const maxOffset = Math.min(moneyOrNull(sInv.open_amt) ?? 0, moneyOrNull(pInv.open_amt) ?? 0);
-    if (amount > maxOffset + 0.009) {
+    if (decimal(amount).round(2).gt(decimal(maxOffset).round(2))) {
       throw new DomainError(
         "VALIDATION",
         `Mahsup tutarı her iki faturanın açık bakiyesini (${maxOffset.toFixed(2)} ${sInv.currency}) aşamaz.`,
       );
     }
 
+    // DEC-F04-02: Validate TCMB FX rate BEFORE allocating when offsetting foreign-currency invoices;
+    // never fabricate `?? 1` TRY!
+    const offsetDateIso = istanbulDateISO();
+    let offsetFxRate = 1;
+    if (sInv.currency !== "TRY") {
+      const fxCheckClient = await pool.connect();
+      try {
+        const resolved = await lookupCanonicalFxRateOrNull(fxCheckClient, sInv.currency, offsetDateIso);
+        if (resolved == null || resolved <= 0) {
+          throw new DomainError(
+            "VALIDATION",
+            `${sInv.currency} para birimindeki cari mahsup işlemi için geçerli TCMB döviz kuru (fx_rate_snapshots) bulunamadı; 1:1 TL varsayımı yapılamaz.`,
+          );
+        }
+        offsetFxRate = resolved;
+      } finally {
+        fxCheckClient.release();
+      }
+    }
+
     const noteText = `${protocolNote} (${sInv.invoice_no} ↔ ${pInv.invoice_no})`;
     await allocateToInvoice(
       pool,
-      { invoiceId: salesInvoiceId, sourceTable: "manual", amount, notes: noteText },
+      { invoiceId: salesInvoiceId, sourceTable: "manual", amount, allocatedOn: offsetDateIso, notes: noteText },
       session.id,
     );
     await allocateToInvoice(
       pool,
-      { invoiceId: purchaseInvoiceId, sourceTable: "manual", amount, notes: noteText },
+      { invoiceId: purchaseInvoiceId, sourceTable: "manual", amount, allocatedOn: offsetDateIso, notes: noteText },
       session.id,
     );
 
     const client = await pool.connect();
     try {
       await client.query("begin");
-      let amountTry = Number(decimal(amount).round(2).toFixed(2));
-      if (sInv.currency !== "TRY") {
-        const fx = await client.query<{ rate: string }>(
-          `select rate::text from public.fx_rates
-            where base_currency = $1 and quote_currency = 'TRY'
-            order by rate_date desc limit 1`,
-          [sInv.currency],
-        );
-        const r = rateOrNull(fx.rows[0]?.rate) ?? 1;
-        amountTry = Number(decimal(amount).times(r).round(2).toFixed(2));
-      }
-      if (amountTry > 0) {
-        await postBalancedJournalEntry(
+      const nativeAmount = Number(decimal(amount).round(2).toFixed(2));
+      if (nativeAmount > 0) {
+        await postJournalEntryWithClient(
           client,
           {
-            entryDate: new Date().toISOString().slice(0, 10),
+            entryDate: offsetDateIso,
             description: `Cari Mahsup Fişi (320 ↔ 120): ${sInv.party_name} · ${sInv.invoice_no} / ${pInv.invoice_no}`,
             sourceType: "counterparty_offset",
-            sourceTable: "invoices",
             sourceId: salesInvoiceId,
+            idempotencyKey: `counterparty_offset:${salesInvoiceId}:${purchaseInvoiceId}:${offsetDateIso}:${nativeAmount.toFixed(2)}`,
+            currency: sInv.currency,
+            fxRate: offsetFxRate,
             lines: [
-              { accountCode: "320", debit: amountTry, credit: 0, memo: `${pInv.invoice_no} borç mahsubu` },
-              { accountCode: "120", debit: 0, credit: amountTry, memo: `${sInv.invoice_no} alacak mahsubu` },
+              {
+                accountCode: "320",
+                debitNative: nativeAmount,
+                partyId: sInv.party_id,
+                memo: `${pInv.invoice_no} borç mahsubu`,
+              },
+              {
+                accountCode: "120",
+                creditNative: nativeAmount,
+                partyId: sInv.party_id,
+                memo: `${sInv.invoice_no} alacak mahsubu`,
+              },
             ],
           },
           session.id,
         );
       }
       await client.query("commit");
-    } catch {
+    } catch (jeErr) {
       await client.query("rollback").catch(() => {});
+      if (!isMissingSchemaError(jeErr)) throw jeErr;
     } finally {
       client.release();
     }
@@ -221,9 +246,12 @@ export async function applyFifoAllocationAction(formData: FormData): Promise<voi
     }
 
     const pool = getPool();
-    const proposal = await proposeAllocation(pool, partyId, direction, amount);
+    const proposal = await proposeAllocation(pool, partyId, direction, amount, currency);
     if (proposal.lines.length === 0) {
-      throw new DomainError("CONFLICT", "Seçili cari için dağıtılabilir açık fatura bulunamadı.");
+      throw new DomainError(
+        "CONFLICT",
+        `Seçili cari için ${currency} para biriminde dağıtılabilir açık fatura bulunamadı.`,
+      );
     }
 
     const invMeta = await pool.query<{ id: string; currency: string }>(

@@ -14,16 +14,36 @@
 
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { rowsToCsv } from "@/lib/analytics/export";
 import { audit } from "@/lib/audit";
+import { translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
 import { isMissingSchemaError } from "@/lib/ledger/accounts";
 import {
+  assertLedgerPeriodUnlockedWithClient,
   safeReverseJournalForSourceWithClient,
   safeSyncDomainEventWithClient,
 } from "@/lib/ledger/posting-engine";
-import { intOrNull, moneyOrNull, rateOrNull } from "@/lib/money";
+import { decimal, intOrNull, moneyOrNull, rateOrNull } from "@/lib/money";
+import { istanbulDateISO } from "@/lib/reports/rules";
 import { parseOrThrow } from "@/lib/validation";
 import { COLLECTION_BUCKETS, computeDPO, computeDSO, openAmount, planAllocation, type AgeingSummary, type AllocatableInvoice } from "./rules";
+
+async function assertPeriodUnlockedOrSkipMissingSchema(
+  client: PoolClient,
+  dates: Array<string | null | undefined>,
+): Promise<void> {
+  await client.query("savepoint rec_period_lock_sp");
+  try {
+    await assertLedgerPeriodUnlockedWithClient(client, dates);
+    await client.query("release savepoint rec_period_lock_sp");
+  } catch (err) {
+    await client.query("rollback to savepoint rec_period_lock_sp").catch(() => undefined);
+    await client.query("release savepoint rec_period_lock_sp").catch(() => undefined);
+    if (isMissingSchemaError(err)) return;
+    throw err;
+  }
+}
 
 const CROSS_CURRENCY_ALLOCATION_MESSAGE =
   "Farklı para birimleri arasında kur çevrimsiz doğrudan tahsis yapılamaz.";
@@ -161,6 +181,9 @@ export async function allocateToInvoice(pool: Pool, raw: unknown, actorId: strin
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const effectiveAllocatedOn = input.allocatedOn ?? istanbulDateISO();
+    await assertPeriodUnlockedOrSkipMissingSchema(client, [effectiveAllocatedOn]);
+
     const inv = await client.query(
       `select id, status, gross_amount, payable_amount, allocated_amount, paid_amount, direction, currency
        from public.invoices where id=$1 for update`,
@@ -171,9 +194,62 @@ export async function allocateToInvoice(pool: Pool, raw: unknown, actorId: strin
       throw new DomainError(`'${row.status}' durumundaki faturaya dağıtım yapılamaz.`);
     }
 
-    const sourceCurrency = await loadSourceCurrency(client, input.sourceTable, input.sourceId);
-    if (sourceCurrency && row.currency && sourceCurrency !== row.currency) {
-      throw new DomainError("VALIDATION", CROSS_CURRENCY_ALLOCATION_MESSAGE);
+    let priorBankAllocCount = 0;
+    if (input.sourceTable === "bank_transactions" && input.sourceId) {
+      const btRes = await client.query<{
+        id: string;
+        amount: string;
+        status: string;
+        currency: string | null;
+        txn_date: string;
+      }>(
+        `select id::text, amount::text, status, currency, to_char(txn_date, 'YYYY-MM-DD') as txn_date
+           from public.bank_transactions
+          where id = $1::uuid
+          for update`,
+        [input.sourceId],
+      );
+      if (btRes.rowCount === 0) throw new DomainError("Banka hareketi bulunamadı.");
+      const bt = btRes.rows[0];
+      await assertPeriodUnlockedOrSkipMissingSchema(client, [bt.txn_date]);
+      if (bt.currency && row.currency && bt.currency !== row.currency) {
+        throw new DomainError("VALIDATION", CROSS_CURRENCY_ALLOCATION_MESSAGE);
+      }
+      const btAbs = decimal(bt.amount).abs().round(2);
+      const usedRes = await client.query<{ s: string; cnt: number }>(
+        `select coalesce(sum(allocated_amount), 0)::text as s, count(*)::int as cnt
+           from public.invoice_allocations
+          where source_table = 'bank_transactions'
+            and source_id = $1::uuid
+            and reversed_at is null`,
+        [input.sourceId],
+      );
+      priorBankAllocCount = usedRes.rows[0]?.cnt ?? 0;
+      const alreadyUsed = decimal(usedRes.rows[0]?.s ?? 0).round(2);
+      if (alreadyUsed.plus(input.amount).round(2).gt(btAbs)) {
+        throw new DomainError(
+          `Bu banka hareketi ${btAbs.toFixed(2)} ${bt.currency ?? "TRY"} taşıyor; ${alreadyUsed.toFixed(2)} zaten dağıtılmış, ${decimal(input.amount).toFixed(2)} daha dağıtılamaz.`,
+        );
+      }
+      if (bt.status === "unmatched" || bt.status === "suggested") {
+        await client.query(
+          `update public.bank_transactions
+              set status = 'matched',
+                  matched_entity_table = 'invoices',
+                  matched_entity_id = coalesce(matched_entity_id, $2::uuid),
+                  match_confidence = coalesce(match_confidence, 1),
+                  matched_at = coalesce(matched_at, now()),
+                  settled_at = coalesce(settled_at, now()),
+                  settled_by = coalesce(settled_by, $3::uuid)
+            where id = $1::uuid`,
+          [input.sourceId, input.invoiceId, actorId],
+        );
+      }
+    } else {
+      const sourceCurrency = await loadSourceCurrency(client, input.sourceTable, input.sourceId);
+      if (sourceCurrency && row.currency && sourceCurrency !== row.currency) {
+        throw new DomainError("VALIDATION", CROSS_CURRENCY_ALLOCATION_MESSAGE);
+      }
     }
 
     const gross = moneyOrNull(row.gross_amount) ?? 0;
@@ -183,9 +259,9 @@ export async function allocateToInvoice(pool: Pool, raw: unknown, actorId: strin
       moneyOrNull(row.paid_amount) ?? 0,
     );
     const free = openAmount(ceiling, already);
-    if (input.amount > free) {
+    if (decimal(input.amount).round(2).gt(decimal(free).round(2))) {
       throw new DomainError(
-        `Bu faturaya en fazla ${free} TL dağıtılabilir (tutar ${ceiling}, dağıtılmış ${already}).`,
+        `Bu faturaya en fazla ${free} ${row.currency ?? "TRY"} dağıtılabilir (tutar ${ceiling}, dağıtılmış ${already}).`,
       );
     }
 
@@ -198,6 +274,15 @@ export async function allocateToInvoice(pool: Pool, raw: unknown, actorId: strin
 
     await resolvePromisesForPaidInvoicesWithClient(client, [input.invoiceId], actorId);
     if (input.sourceTable === "bank_transactions" && input.sourceId) {
+      if (priorBankAllocCount > 0) {
+        await safeReverseJournalForSourceWithClient(
+          client,
+          "bank_transaction",
+          input.sourceId,
+          "Banka hareketine ek fatura tahsisi eklendiği için muhasebe fişi güncellendi",
+          actorId,
+        );
+      }
       await safeSyncDomainEventWithClient(
         client,
         { kind: "bank_transaction", bankTransactionId: input.sourceId },
@@ -217,7 +302,7 @@ export async function allocateToInvoice(pool: Pool, raw: unknown, actorId: strin
     return { allocationId: ins.rows[0].id };
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -242,9 +327,11 @@ export async function reverseAllocation(pool: Pool, raw: unknown, actorId: strin
       source_table: string;
       source_id: string | null;
       allocated_amount: string;
+      allocated_on: string;
       reversed_at: string | null;
     }>(
-      `select id::text, invoice_id::text, source_table, source_id::text, allocated_amount::text, reversed_at::text
+      `select id::text, invoice_id::text, source_table, source_id::text, allocated_amount::text,
+              to_char(allocated_on, 'YYYY-MM-DD') as allocated_on, reversed_at::text
          from public.invoice_allocations
         where id=$1
         for update`,
@@ -253,10 +340,59 @@ export async function reverseAllocation(pool: Pool, raw: unknown, actorId: strin
     const alloc = before.rows[0];
     if (alloc.reversed_at) throw new DomainError("Bu dağıtım zaten iptal edilmiş.");
 
+    await assertPeriodUnlockedOrSkipMissingSchema(client, [alloc.allocated_on, istanbulDateISO()]);
+
     await client.query(
       `update public.invoice_allocations
          set reversed_at=now(), reversed_by=$2, reversed_reason=$3 where id=$1`,
       [input.allocationId, actorId, input.reason]);
+
+    // Keep invoices.paid_amount synchronized when reversing an inline settlement from recordInvoicePayment
+    const invSync = await client.query<{
+      status: string;
+      gross_amount: string;
+      payable_amount: string | null;
+      allocated_amount: string;
+      paid_amount: string;
+    }>(
+      `select status, gross_amount::text, payable_amount::text,
+              coalesce(allocated_amount, 0)::text as allocated_amount,
+              coalesce(paid_amount, 0)::text as paid_amount
+         from public.invoices
+        where id = $1::uuid
+        for update`,
+      [alloc.invoice_id],
+    );
+    if (invSync.rowCount === 1) {
+      const invRow = invSync.rows[0];
+      const allocAfter = decimal(invRow.allocated_amount).round(2);
+      const paidBeforeRev = decimal(invRow.paid_amount).round(2);
+      if (paidBeforeRev.gt(allocAfter)) {
+        const nextPaid = decimal(Math.max(0, Number(paidBeforeRev.minus(alloc.allocated_amount).round(2).toFixed(2))));
+        const syncedPaid = nextPaid.lt(allocAfter) ? allocAfter : nextPaid;
+        const ceiling = decimal(invRow.payable_amount ?? invRow.gross_amount).round(2);
+        const effSettled = syncedPaid.gt(allocAfter) ? syncedPaid : allocAfter;
+        const nextStatus = effSettled.lte(0)
+          ? "open"
+          : effSettled.gte(ceiling)
+            ? "paid"
+            : "partial";
+        if (["open", "partial", "paid"].includes(invRow.status)) {
+          await client.query(
+            `update public.invoices
+                set paid_amount = $2::numeric,
+                    status = $3
+              where id = $1::uuid`,
+            [alloc.invoice_id, syncedPaid.toFixed(2), nextStatus],
+          );
+        } else {
+          await client.query(
+            `update public.invoices set paid_amount = $2::numeric where id = $1::uuid`,
+            [alloc.invoice_id, syncedPaid.toFixed(2)],
+          );
+        }
+      }
+    }
 
     let unmatchedBankTxId: string | null = null;
     if (alloc.source_table === "bank_transactions" && alloc.source_id) {
@@ -268,7 +404,8 @@ export async function reverseAllocation(pool: Pool, raw: unknown, actorId: strin
             and reversed_at is null`,
         [alloc.source_id],
       );
-      if ((remAlloc.rows[0]?.rem ?? 0) === 0) {
+      const remainingCount = remAlloc.rows[0]?.rem ?? 0;
+      if (remainingCount === 0) {
         const btRes = await client.query<{ status: string; matched_entity_table: string | null }>(
           `select status, matched_entity_table
              from public.bank_transactions
@@ -313,7 +450,28 @@ export async function reverseAllocation(pool: Pool, raw: unknown, actorId: strin
           `Tahsisat iptali: ${input.reason}`,
           actorId,
         );
+      } else {
+        await safeReverseJournalForSourceWithClient(
+          client,
+          "bank_transaction",
+          alloc.source_id,
+          `Kısmi tahsisat iptali sonrası yenileme: ${input.reason}`,
+          actorId,
+        );
+        await safeSyncDomainEventWithClient(
+          client,
+          { kind: "bank_transaction", bankTransactionId: alloc.source_id },
+          actorId,
+        );
       }
+    } else if (alloc.source_table === "manual") {
+      await safeReverseJournalForSourceWithClient(
+        client,
+        "manual_adjustment",
+        input.allocationId,
+        `Kasa/manuel tahsisat iptali: ${input.reason}`,
+        actorId,
+      );
     }
 
     await audit(client, {
@@ -325,7 +483,7 @@ export async function reverseAllocation(pool: Pool, raw: unknown, actorId: strin
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -344,47 +502,120 @@ export async function allocateBankTransaction(
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const txn = await client.query(
-      `select id, amount, status, currency from public.bank_transactions where id=$1 for update`,
+    const txn = await client.query<{
+      id: string;
+      amount: string;
+      status: string;
+      currency: string | null;
+      txn_date: string;
+    }>(
+      `select id::text, amount::text, status, currency, to_char(txn_date, 'YYYY-MM-DD') as txn_date
+         from public.bank_transactions
+        where id=$1
+        for update`,
       [input.transactionId]);
     if (txn.rowCount === 0) throw new DomainError("Banka hareketi bulunamadı.");
-    const txnCurrency = txn.rows[0].currency as string | null;
+    const txnRow = txn.rows[0];
+    await assertPeriodUnlockedOrSkipMissingSchema(client, [txnRow.txn_date, istanbulDateISO()]);
+    const txnCurrency = txnRow.currency;
 
-    if (txnCurrency) {
-      const invRes = await client.query<{ id: string; currency: string | null }>(
-        `select id::text, currency from public.invoices where id = any($1::uuid[])`,
-        [input.lines.map((l) => l.invoiceId)]);
-      for (const invRow of invRes.rows) {
-        if (invRow.currency && invRow.currency !== txnCurrency) {
-          throw new DomainError("VALIDATION", CROSS_CURRENCY_ALLOCATION_MESSAGE);
-        }
+    // Lock target invoices in deterministic UUID order to prevent multi-invoice deadlocks
+    const uniqueInvoiceIds = [...new Set(input.lines.map((l) => l.invoiceId))];
+    const invRes = await client.query<{
+      id: string;
+      status: string;
+      currency: string | null;
+      gross_amount: string;
+      payable_amount: string | null;
+      allocated_amount: string | null;
+      paid_amount: string | null;
+    }>(
+      `select id::text, status, currency, gross_amount::text, payable_amount::text,
+              allocated_amount::text, paid_amount::text
+         from public.invoices
+        where id = any($1::uuid[])
+        order by id asc
+        for update`,
+      [uniqueInvoiceIds],
+    );
+    if (invRes.rows.length !== uniqueInvoiceIds.length) {
+      throw new DomainError("NOT_FOUND", "Dağıtım listesindeki faturalardan biri veya birkaçı bulunamadı.");
+    }
+    const invById = new Map(invRes.rows.map((r) => [r.id, r]));
+    const requestedByInvoice = new Map<string, ReturnType<typeof decimal>>();
+    for (const line of input.lines) {
+      const invRow = invById.get(line.invoiceId)!;
+      if (!["open", "partial", "paid"].includes(invRow.status)) {
+        throw new DomainError(`'${invRow.status}' durumundaki faturaya dağıtım yapılamaz.`);
+      }
+      if (txnCurrency && invRow.currency && invRow.currency !== txnCurrency) {
+        throw new DomainError("VALIDATION", CROSS_CURRENCY_ALLOCATION_MESSAGE);
+      }
+      const nextReq = (requestedByInvoice.get(line.invoiceId) ?? decimal(0)).plus(line.amount).round(2);
+      requestedByInvoice.set(line.invoiceId, nextReq);
+    }
+
+    for (const [invId, reqAmt] of requestedByInvoice) {
+      const invRow = invById.get(invId)!;
+      const ceiling = moneyOrNull(invRow.payable_amount) ?? moneyOrNull(invRow.gross_amount) ?? 0;
+      const alreadyOnInv = Math.max(
+        moneyOrNull(invRow.allocated_amount) ?? 0,
+        moneyOrNull(invRow.paid_amount) ?? 0,
+      );
+      const free = openAmount(ceiling, alreadyOnInv);
+      if (reqAmt.gt(decimal(free).round(2))) {
+        throw new DomainError(
+          `Fatura tavanı aşıldı: en fazla ${free} ${invRow.currency ?? "TRY"} dağıtılabilir.`,
+        );
       }
     }
 
-    const txnAmount = Math.abs(moneyOrNull(txn.rows[0].amount) ?? 0);
-    const already = moneyOrNull((await client.query(
-      `select coalesce(sum(allocated_amount),0) s from public.invoice_allocations
-       where source_table='bank_transactions' and source_id=$1 and reversed_at is null`,
-      [input.transactionId])).rows[0].s) ?? 0;
-    const requested = input.lines.reduce((n, l) => n + l.amount, 0);
+    const txnAmountDec = decimal(txnRow.amount).abs().round(2);
+    const txnAmount = Number(txnAmountDec.toFixed(2));
+    const alreadyRes = await client.query<{ s: string; cnt: number }>(
+      `select coalesce(sum(allocated_amount),0)::text as s, count(*)::int as cnt
+         from public.invoice_allocations
+        where source_table='bank_transactions' and source_id=$1 and reversed_at is null`,
+      [input.transactionId],
+    );
+    const alreadyDec = decimal(alreadyRes.rows[0]?.s ?? 0).round(2);
+    const already = Number(alreadyDec.toFixed(2));
+    const priorAllocCount = alreadyRes.rows[0]?.cnt ?? 0;
+    const requestedDec = input.lines.reduce((acc, l) => acc.plus(l.amount), decimal(0)).round(2);
+    const requested = Number(requestedDec.toFixed(2));
 
-    // A settlement cannot give out more money than it carried. The invoice-side ceiling is
-    // 0048's job; this is the source-side ceiling and has no database trigger behind it, so it
-    // is checked here deliberately rather than by convention.
-    if (already + requested > txnAmount + 1e-9) {
+    // Source-side ceiling in exact Big.js decimal arithmetic (no binary float tolerance).
+    if (alreadyDec.plus(requestedDec).round(2).gt(txnAmountDec)) {
       throw new DomainError(
-        `Bu hareket ${txnAmount} TL taşıyor; ${already} TL zaten dağıtılmış, ${requested} TL daha dağıtılamaz.`,
+        `Bu hareket ${txnAmount} ${txnCurrency ?? "TRY"} taşıyor; ${already} ${txnCurrency ?? "TRY"} zaten dağıtılmış, ${requested} ${txnCurrency ?? "TRY"} daha dağıtılamaz.`,
       );
     }
 
-    let allocated = 0;
+    let allocatedDec = decimal(0);
     for (const line of input.lines) {
+      const lineAmtFixed = decimal(line.amount).round(2).toFixed(2);
       await client.query(
         `insert into public.invoice_allocations
-           (invoice_id, source_table, source_id, allocated_amount, created_by)
-         values ($1,'bank_transactions',$2,$3::numeric,$4)`,
-        [line.invoiceId, input.transactionId, line.amount, actorId]);
-      allocated += line.amount;
+           (invoice_id, source_table, source_id, allocated_amount, allocated_on, created_by)
+         values ($1,'bank_transactions',$2,$3::numeric,$4::date,$5)`,
+        [line.invoiceId, input.transactionId, lineAmtFixed, txnRow.txn_date, actorId]);
+      allocatedDec = allocatedDec.plus(lineAmtFixed).round(2);
+    }
+    const allocated = Number(allocatedDec.toFixed(2));
+
+    if (txnRow.status === "unmatched" || txnRow.status === "suggested") {
+      await client.query(
+        `update public.bank_transactions
+            set status = 'matched',
+                matched_entity_table = 'invoices',
+                matched_entity_id = coalesce(matched_entity_id, $2::uuid),
+                match_confidence = coalesce(match_confidence, 1),
+                matched_at = coalesce(matched_at, now()),
+                settled_at = coalesce(settled_at, now()),
+                settled_by = coalesce(settled_by, $3::uuid)
+          where id = $1::uuid`,
+        [input.transactionId, input.lines[0].invoiceId, actorId],
+      );
     }
 
     await resolvePromisesForPaidInvoicesWithClient(
@@ -392,6 +623,15 @@ export async function allocateBankTransaction(
       input.lines.map((l) => l.invoiceId),
       actorId,
     );
+    if (priorAllocCount > 0) {
+      await safeReverseJournalForSourceWithClient(
+        client,
+        "bank_transaction",
+        input.transactionId,
+        "Çoklu fatura tahsisi güncellendiği için banka muhasebe fişi yenilendi",
+        actorId,
+      );
+    }
     await safeSyncDomainEventWithClient(
       client,
       { kind: "bank_transaction", bankTransactionId: input.transactionId },
@@ -407,7 +647,7 @@ export async function allocateBankTransaction(
     return { allocated, lineCount: input.lines.length };
   } catch (e) {
     await client.query("rollback");
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -624,11 +864,13 @@ function ledgerRow(x: Record<string, unknown>) {
   };
 }
 
-/** The ledger in statement order: oldest first, the first `limit` movements. */
+/** The ledger in statement order: oldest first, matching 0099's running_balance window order. */
 export async function loadCurrentAccountLedger(pool: Pool, partyId: string, limit = 200) {
   const r = await pool.query(
     `${LEDGER_SELECT}
-     order by l.movement_date, l.movement_type limit $2`, [partyId, limit]);
+     order by l.movement_date asc, (l.allocation_id is not null) asc, coalesce(l.allocation_id, l.invoice_id) asc limit $2`,
+    [partyId, limit],
+  );
   return r.rows.map(ledgerRow);
 }
 
@@ -647,7 +889,9 @@ export async function loadCurrentAccountLedger(pool: Pool, partyId: string, limi
 export async function loadLatestLedgerMovements(pool: Pool, partyId: string, limit: number) {
   const r = await pool.query(
     `${LEDGER_SELECT}
-     order by l.movement_date desc, l.movement_type desc limit $2`, [partyId, limit]);
+     order by l.movement_date desc, (l.allocation_id is not null) desc, coalesce(l.allocation_id, l.invoice_id) desc limit $2`,
+    [partyId, limit],
+  );
   return r.rows.map(ledgerRow);
 }
 
@@ -693,15 +937,20 @@ export async function loadSettlementSpeed(pool: Pool, limit = 100) {
 /** Money received or paid that no invoice has claimed — where over-receipt surfaces. */
 export async function loadUnallocatedSettlements(pool: Pool, limit = 100) {
   const r = await pool.query(
-    `select source_table, source_id::text, to_char(source_date,'YYYY-MM-DD') as source_date,
-            description, source_amount, allocated_amount, unallocated_amount, direction
-     from public.settlement_unallocated order by unallocated_amount desc limit $1`, [limit]);
+    `select su.source_table, su.source_id::text, to_char(su.source_date,'YYYY-MM-DD') as source_date,
+            su.description, su.source_amount, su.allocated_amount, su.unallocated_amount, su.direction,
+            coalesce(bt.currency, 'TRY') as currency
+       from public.settlement_unallocated su
+       left join public.bank_transactions bt
+         on su.source_table = 'bank_transactions' and bt.id = su.source_id
+      order by su.unallocated_amount desc limit $1`, [limit]);
   return r.rows.map((x) => ({
     sourceTable: x.source_table, sourceId: x.source_id, sourceDate: x.source_date,
     description: x.description, sourceAmount: moneyOrNull(x.source_amount) ?? 0,
     allocatedAmount: moneyOrNull(x.allocated_amount) ?? 0,
     unallocatedAmount: moneyOrNull(x.unallocated_amount) ?? 0,
     direction: x.direction as "inflow" | "outflow",
+    currency: String(x.currency ?? "TRY"),
   }));
 }
 
@@ -765,20 +1014,190 @@ export async function listRecentActiveAllocations(
  *
  * A proposal only — `planAllocation` never writes, and the caller must confirm. Allocating to
  * the wrong invoice is exactly as wrong as not allocating at all.
+ * When `currency` is provided, strictly scopes FIFO candidates to that native currency (`DEC-F04-02`).
  */
 export async function proposeAllocation(
-  pool: Pool, partyId: string, direction: "sales" | "purchase", amount: number,
+  pool: Pool,
+  partyId: string,
+  direction: "sales" | "purchase",
+  amount: number,
+  currency?: string,
 ) {
-  const r = await pool.query(
-    `select id::text, (gross_amount - allocated_amount) as open_amount,
-            to_char(due_date,'YYYY-MM-DD') as due_date, to_char(issue_date,'YYYY-MM-DD') as issue_date
-     from public.invoices
-     where party_id=$1 and direction=$2 and status in ('open','partial')
-       and gross_amount > allocated_amount`,
-    [partyId, direction]);
+  const normalizedCurrency = currency?.trim().toUpperCase() || "";
+  const r = normalizedCurrency
+    ? await pool.query(
+        `select id::text,
+                (coalesce(payable_amount, gross_amount) - greatest(coalesce(allocated_amount, 0), coalesce(paid_amount, 0))) as open_amount,
+                to_char(due_date,'YYYY-MM-DD') as due_date,
+                to_char(issue_date,'YYYY-MM-DD') as issue_date
+           from public.invoices
+          where party_id = $1
+            and direction = $2
+            and currency = $3
+            and status in ('open','partial')
+            and (coalesce(payable_amount, gross_amount) - greatest(coalesce(allocated_amount, 0), coalesce(paid_amount, 0))) > 0`,
+        [partyId, direction, normalizedCurrency],
+      )
+    : await pool.query(
+        `select id::text,
+                (coalesce(payable_amount, gross_amount) - greatest(coalesce(allocated_amount, 0), coalesce(paid_amount, 0))) as open_amount,
+                to_char(due_date,'YYYY-MM-DD') as due_date,
+                to_char(issue_date,'YYYY-MM-DD') as issue_date
+           from public.invoices
+          where party_id = $1
+            and direction = $2
+            and status in ('open','partial')
+            and (coalesce(payable_amount, gross_amount) - greatest(coalesce(allocated_amount, 0), coalesce(paid_amount, 0))) > 0`,
+        [partyId, direction],
+      );
   const invoices: AllocatableInvoice[] = r.rows.map((x) => ({
     invoiceId: x.id, openAmount: moneyOrNull(x.open_amount) ?? 0,
     dueDate: x.due_date, issueDate: x.issue_date,
   }));
   return planAllocation(amount, invoices);
+}
+
+export interface ReceivablesParityCsvReport {
+  todayISO: string;
+  currency: string;
+  agingTotalTry: number;
+  concentrationTotalTry: number;
+  csvItemsTotalTry: number;
+  foreignOpenCount: number;
+  agingCsv: string;
+  concentrationCsv: string;
+  openReceivablesCsv: string;
+}
+
+/**
+ * Exports deterministic Aging, Counterparty Concentration, and Open-Receivable CSV datasets
+ * from the canonical `public.receivables_open` view (`DEC-F04-02`: strict TRY isolation, zero 1:1 FX mixing).
+ */
+export async function exportReceivablesAgingAndConcentrationCsv(
+  pool: Pool,
+  todayISO: string,
+): Promise<ReceivablesParityCsvReport> {
+  const [totals, openRes] = await Promise.all([
+    loadReceivableTotals(pool, todayISO),
+    pool.query<{
+      invoice_id: string;
+      invoice_no: string;
+      party_id: string;
+      party_name: string;
+      issue_date: string;
+      due_date: string | null;
+      currency: string;
+      gross_amount: string;
+      allocated_amount: string;
+      open_amount: string;
+      ageing_bucket: string;
+    }>(
+      `select invoice_id::text, invoice_no, party_id::text, party_name,
+              to_char(issue_date, 'YYYY-MM-DD') as issue_date,
+              to_char(due_date, 'YYYY-MM-DD') as due_date,
+              currency,
+              gross_amount::text,
+              allocated_amount::text,
+              open_amount::text,
+              case
+                when due_date is null then 'tarihsiz'
+                when ($1::date - due_date) <= 0  then 'vadesi gelmemiş'
+                when ($1::date - due_date) <= 7  then '1-7 gün'
+                when ($1::date - due_date) <= 30 then '8-30 gün'
+                when ($1::date - due_date) <= 60 then '31-60 gün'
+                else '60+ gün'
+              end as ageing_bucket
+         from public.receivables_open
+        order by (due_date is null), due_date asc, invoice_no asc`,
+      [todayISO],
+    ),
+  ]);
+
+  const tryRows = openRes.rows.filter((r) => r.currency === "TRY");
+  const partyMap = new Map<string, { partyId: string; partyName: string; count: number; openDec: ReturnType<typeof decimal> }>();
+  let csvItemsTotalDec = decimal(0);
+
+  for (const row of tryRows) {
+    const openDec = decimal(row.open_amount).round(2);
+    csvItemsTotalDec = csvItemsTotalDec.plus(openDec).round(2);
+    const prev = partyMap.get(row.party_id);
+    if (prev) {
+      prev.count += 1;
+      prev.openDec = prev.openDec.plus(openDec).round(2);
+    } else {
+      partyMap.set(row.party_id, {
+        partyId: row.party_id,
+        partyName: row.party_name,
+        count: 1,
+        openDec,
+      });
+    }
+  }
+
+  const partyRows = [...partyMap.values()].sort(
+    (a, b) => Number(b.openDec.minus(a.openDec).toFixed(2)) || a.partyName.localeCompare(b.partyName, "tr"),
+  );
+  const concentrationTotalDec = partyRows.reduce((acc, p) => acc.plus(p.openDec), decimal(0)).round(2);
+
+  const agingCsv = rowsToCsv([
+    ["bucket", "count", "foreign_count", "amount_try"],
+    ...totals.ageing.map((b) => [
+      b.bucket,
+      b.count,
+      b.foreignCount,
+      decimal(b.amount).round(2).toFixed(2),
+    ]),
+  ]);
+
+  const concentrationCsv = rowsToCsv([
+    ["party_id", "party_name", "invoice_count", "open_amount_try", "share_ratio"],
+    ...partyRows.map((p) => [
+      p.partyId,
+      p.partyName,
+      p.count,
+      p.openDec.toFixed(2),
+      concentrationTotalDec.gt(0) ? p.openDec.div(concentrationTotalDec).toFixed(4) : null,
+    ]),
+  ]);
+
+  const openReceivablesCsv = rowsToCsv([
+    [
+      "invoice_id",
+      "invoice_no",
+      "party_id",
+      "party_name",
+      "issue_date",
+      "due_date",
+      "currency",
+      "gross_amount",
+      "allocated_amount",
+      "open_amount_try",
+      "ageing_bucket",
+    ],
+    ...tryRows.map((r) => [
+      r.invoice_id,
+      r.invoice_no,
+      r.party_id,
+      r.party_name,
+      r.issue_date,
+      r.due_date,
+      r.currency,
+      decimal(r.gross_amount).round(2).toFixed(2),
+      decimal(r.allocated_amount).round(2).toFixed(2),
+      decimal(r.open_amount).round(2).toFixed(2),
+      r.ageing_bucket,
+    ]),
+  ]);
+
+  return {
+    todayISO,
+    currency: "TRY",
+    agingTotalTry: totals.totalOpenAmount,
+    concentrationTotalTry: Number(concentrationTotalDec.toFixed(2)),
+    csvItemsTotalTry: Number(csvItemsTotalDec.toFixed(2)),
+    foreignOpenCount: totals.foreignCount,
+    agingCsv,
+    concentrationCsv,
+    openReceivablesCsv,
+  };
 }

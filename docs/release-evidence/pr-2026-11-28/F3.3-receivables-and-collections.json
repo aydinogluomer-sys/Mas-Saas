@@ -1,0 +1,311 @@
+{
+  "schema_version": "mas-f3.3-receivables-and-collections-evidence-v1",
+  "metadata": {
+    "phase": "F3",
+    "feature": "F3.3",
+    "title": "Alacak ve Tahsilat (Fatura ve Cari Hesaplar, Yaşlandırma, Ödeme Sözleri promise_to_pay, Kısmi Tahsis ve Ters İşlem G05, DEC-F04-02 Döviz Kur Koruması, Saf Nakit 100 Kasa Yevmiye Fişi, Yaşlandırma-Yoğunlaşma-CSV Paritesi)",
+    "executed_at": "2026-11-29T06:43:12+03:00",
+    "base_sha": "a8303ec26cdae5b8e9e158e770323abd471d471b",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_name": "mas_radar_f33_verify",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_pg16_cluster_deleted": true,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/invoices/engine.ts",
+      "src/lib/receivables/engine.ts",
+      "src/lib/collections/engine.ts",
+      "src/lib/counterparties/rules.ts",
+      "src/lib/counterparties/rules.test.ts",
+      "src/lib/counterparties/engine.ts",
+      "src/app/(dashboard)/finance/receivables/actions.ts",
+      "src/app/(dashboard)/finance/receivables/page.tsx",
+      "src/app/(dashboard)/finance/collections/actions.ts",
+      "src/app/(dashboard)/finance/promises/actions.ts",
+      "tests/finance/f33-receivables-collections-and-g05.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.3-receivables-and-collections.json",
+      "docs/release-evidence/pr-2026-11-28/F3.3-receivables-and-collections.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_defect_a_canonical_fx_lookup_and_no_1_to_1_try_fabrication": {
+      "contracts_verified": [
+        "DEC-F04-02",
+        "G06"
+      ],
+      "files": [
+        "src/lib/invoices/engine.ts",
+        "src/app/(dashboard)/finance/receivables/actions.ts",
+        "src/app/(dashboard)/finance/collections/actions.ts",
+        "tests/finance/f33-receivables-collections-and-g05.test.ts"
+      ],
+      "mechanism": {
+        "canonical_fx_lookup": "Added lookupCanonicalFxRateOrNull querying public.fx_rate_snapshots (migration 0066) first, with a savepoint-guarded fallback to legacy public.fx_rates only when absent.",
+        "fail_closed_no_fabricated_try": "Removed all `?? 1` foreign-currency TRY fallbacks in recordInvoicePayment, offsetCounterpartyAction, and markBadDebtAction. Settling or offsetting a non-TRY invoice without a valid TCMB rate in fx_rate_snapshots or explicit fxRate fails closed with DomainError('VALIDATION') and 0 SQL mutations.",
+        "realized_fx_646_656": "Verified 1.000,00 USD sales invoice issued @ 30,0000 TRY and settled @ 31,2000 TRY posts balanced 100/102 Debit 31.200,00 TRY, 120 Credit 30.000,00 TRY, and 646 Kambiyo Kârları Credit 1.200,00 TRY."
+      }
+    },
+    "2_defect_b_pure_cash_100_and_bank_102_management_ledger_settlement": {
+      "contracts_verified": [
+        "F4.3",
+        "M-32"
+      ],
+      "files": [
+        "src/lib/invoices/engine.ts",
+        "src/lib/receivables/engine.ts",
+        "tests/finance/f33-receivables-collections-and-g05.test.ts"
+      ],
+      "mechanism": {
+        "pure_cash_100_posting": "recordInvoicePayment now posts balanced TDHP 100 <-> 120/320 (+ 646/656 FX diff) entries to public.management_journal_entries via postJournalEntryWithClient (sourceType='manual_adjustment', sourceId=allocationId, idempotencyKey='invoice_cash_settlement:<allocationId>') without swallowing non-schema errors.",
+        "bank_102_idempotency_parity": "Inline bank settlements post with sourceType='bank_transaction', sourceId=bankTransactionId, idempotencyKey='bank_tx:settled:<bankTransactionId>' so rebuildOrSyncManagementLedger creates 0 duplicate entries.",
+        "symmetric_reversal": "reverseAllocation synchronizes invoices.paid_amount alongside invoices.allocated_amount and reverses both bank_transaction and pure-cash manual_adjustment management journal entries to 0.00 TRY net."
+      }
+    },
+    "3_g05_multi_invoice_allocation_promise_autokeep_and_reversal": {
+      "contracts_verified": [
+        "G05",
+        "08_FATURALAR"
+      ],
+      "files": [
+        "src/lib/receivables/engine.ts",
+        "tests/finance/f33-receivables-collections-and-g05.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "invoice_1_gross_try": 20000,
+        "invoice_2_gross_try": 10000,
+        "bank_payment_try": 24000,
+        "allocated_lines_try": [
+          20000,
+          4000
+        ],
+        "invoice_1_after_alloc": {
+          "status": "paid",
+          "remaining_try": 0,
+          "linked_promise_status": "kept",
+          "linked_promise_resolution_source": "auto_detection"
+        },
+        "invoice_2_after_alloc": {
+          "status": "partial",
+          "remaining_try": 6000
+        },
+        "total_open_after_alloc_try": 6000,
+        "partial_unallocation_step": {
+          "reversed_amount_try": 4000,
+          "open_after_partial_rev_try": 10000,
+          "settlement_unallocated_try": 4000
+        },
+        "full_reversal_step": {
+          "total_open_restored_try": 30000,
+          "bank_transaction_status": "unmatched",
+          "net_102_gl_try": "0.00",
+          "net_120_gl_try": "0.00"
+        },
+        "current_account_ledger_order_fix": "Aligned loadCurrentAccountLedger and loadLatestLedgerMovements ORDER BY with migration 0099's window clause (movement_date, allocation_id IS NOT NULL, coalesce(allocation_id, invoice_id)) so multi-invoice same-day allocations always end at exact final running_balance (6.000,00 TRY)."
+      }
+    },
+    "4_aging_concentration_csv_parity_and_fifo_currency_isolation": {
+      "contracts_verified": [
+        "DEC-F04-02",
+        "08_FATURALAR"
+      ],
+      "files": [
+        "src/lib/receivables/engine.ts",
+        "src/app/(dashboard)/finance/receivables/page.tsx",
+        "src/app/(dashboard)/finance/receivables/actions.ts",
+        "tests/finance/f33-receivables-collections-and-g05.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "oracle_try_open_kurus": "4975000",
+        "receivable_totals_try": 49750,
+        "canonical_receivables_kpi_try": 49750,
+        "current_accounts_sum_try": 49750,
+        "collection_profiles_sum_try": 49750,
+        "receivable_risk_try_sum": 49750,
+        "csv_aging_sum_try": 49750,
+        "csv_concentration_sum_try": 49750,
+        "csv_open_items_sum_try": 49750,
+        "analytics_pareto_csv_sum_try": 49750,
+        "foreign_open_isolated": {
+          "USD": 2500,
+          "EUR": 1800,
+          "try_concentration_ratio_on_fx_rows": null
+        },
+        "receivables_page_party_summary_fix": "Updated /finance/receivables partySummaries query to subtract greatest(allocated_amount, paid_amount) on TRY open invoices instead of reading unallocated gross sums from invoice_party_summary, and scoped proposeAllocation + settlement dropdowns by native currency."
+      }
+    },
+    "5_promises_counterparties_concurrency_period_lock_and_rls": {
+      "files": [
+        "src/lib/collections/engine.ts",
+        "src/lib/counterparties/rules.ts",
+        "src/lib/counterparties/rules.test.ts",
+        "src/lib/counterparties/engine.ts",
+        "src/app/(dashboard)/finance/promises/actions.ts",
+        "tests/finance/f33-receivables-collections-and-g05.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "promise_to_pay_blank_not_zero": {
+          "null_amount_preserved": true,
+          "explicit_zero_preserved": true,
+          "due_today_not_broken": true,
+          "past_due_marked_broken_with_action_item": 1,
+          "second_detection_run_idempotent": {
+            "markedBroken": 0,
+            "actionItemsCreated": 0
+          }
+        },
+        "counterparty_tax_and_iban": {
+          "vkn_10_digit_gib_checksum": true,
+          "tckn_11_digit_mernis_checksum": true,
+          "malformed_tr_tax_id_rejected": true,
+          "mod97_turkish_iban_26_chars": true,
+          "iban_change_events_append_only": true
+        },
+        "concurrent_double_allocation_race": {
+          "invoice_open_try": 10000,
+          "concurrent_requests_try": [
+            8000,
+            8000
+          ],
+          "succeeded": 1,
+          "rejected": 1,
+          "final_allocated_try": 8000
+        },
+        "closed_period_lock": {
+          "locked_month": "2026-11-01",
+          "rejected_mutations": [
+            "createInvoice",
+            "allocateToInvoice",
+            "reverseAllocation",
+            "cancelInvoice"
+          ],
+          "committed_sql_writes_while_locked": 0,
+          "reopen_with_reason_reenabled": true
+        },
+        "five_role_rbac_rls_and_multi_entity": {
+          "roles_verified": [
+            "viewer",
+            "finance_operator",
+            "finance_approver",
+            "finance_manager",
+            "admin"
+          ],
+          "denied_writes_sqlstate": "42501",
+          "secondary_legal_entity_leaked_rows_to_hq": 0
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": ".\\node_modules\\.bin\\tsc.cmd --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "NODE_PATH=.\\node_modules\\.pnpm\\node_modules node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 src/lib/invoices/engine.ts src/lib/receivables/engine.ts src/lib/collections/engine.ts src/lib/counterparties/rules.ts src/lib/counterparties/rules.test.ts src/lib/counterparties/engine.ts 'src/app/(dashboard)/finance/receivables/actions.ts' 'src/app/(dashboard)/finance/receivables/page.tsx' 'src/app/(dashboard)/finance/collections/actions.ts' 'src/app/(dashboard)/finance/promises/actions.ts' tests/finance/f33-receivables-collections-and-g05.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false src/lib/money.test.ts src/lib/audit.test.ts src/lib/validation/validation.test.ts src/lib/invoices/rules.test.ts src/lib/receivables/rules.test.ts src/lib/collections/rules.test.ts src/lib/collections/promises.test.ts src/lib/counterparties/rules.test.ts src/lib/counterparties/scorecard.test.ts tests/perf/phase08-server-pagination.test.tsx",
+      "exit": 0,
+      "test_files": 10,
+      "tests_passed": 267
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55435/mas_radar_f33_verify> DATABASE_URL=<ephemeral:127.0.0.1:55435/mas_radar_f33_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MAS_REQUIRE_DISPOSABLE_DB_TEST=1 MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55435/mas_radar_f33_verify> DATABASE_URL=<ephemeral:127.0.0.1:55435/mas_radar_f33_verify> node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/finance/f33-receivables-collections-and-g05.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 11,
+      "tests_skipped": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:mas_radar_f33_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase19-verify.ts",
+      "exit": 0,
+      "assertions": 26
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:mas_radar_f33_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase21-verify.ts",
+      "exit": 0,
+      "assertions": 35
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:mas_radar_f33_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase22-verify.ts",
+      "exit": 0,
+      "assertions": 35
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:mas_radar_f33_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase23-verify.ts",
+      "exit": 0,
+      "assertions": 30
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:mas_radar_f33_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase25-verify.ts",
+      "exit": 0,
+      "assertions": 52
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:mas_radar_f34_verify> node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/finance/f34-bank-opening-and-statements.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 6
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_preflight": {
+      "cli_version": "0.3.0",
+      "auth_status": "authenticated (key_7f6a6f1b4d37)",
+      "config_json_present": true
+    },
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F3.3 değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel ortam harici test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F4.4",
+        "summary": "120 Alıcılar / 320 Satıcılar / 128-129 Şüpheli Ticari Alacaklar alt defter bakiyeleri ile SMMM yasal mizan köprüsü arasındaki mutabakat kontrollerinin F4.4 kartında uçtan uca doğrulanması."
+      },
+      {
+        "target_card": "F4.5",
+        "summary": "Paraşüt v4 ve e-Belge / GİB e-Fatura-e-Arşiv dış bağdaştırıcı akışlarından gelen satış/alış faturalarının G05 kısmi tahsis ve cari ekstre yüzeyleriyle entegrasyonunun F4.5 kartında doğrulanması."
+      }
+    ]
+  }
+}

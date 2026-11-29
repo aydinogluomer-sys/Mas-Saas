@@ -5,14 +5,19 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireActionPermission, requireSession } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
+import {
+  isHandledActionError,
+  isPgPeriodLockedError,
+  toUserActionErrorMessage,
+} from "@/lib/cashflow/period-lock";
 import { getPool } from "@/lib/db";
-import { DomainError } from "@/lib/domain-error";
 import {
   applyPain002StatusToPaymentRun,
   parsePain002StatusReport,
 } from "@/lib/integrations/open-banking/pain002-status-parser";
-import { postBalancedJournalEntry, safeReverseJournalForSourceWithClient } from "@/lib/ledger/posting-engine";
-import { decimal, moneyOrNull, rateOrNull } from "@/lib/money";
+import { isMissingSchemaError } from "@/lib/ledger/accounts";
+import { postJournalEntryWithClient, safeReverseJournalForSourceWithClient } from "@/lib/ledger/posting-engine";
+import { moneyOrNull } from "@/lib/money";
 import { formObject } from "@/lib/validation";
 import { clearBadDebt, markBadDebt } from "@/lib/collections/engine";
 import { formatMoney } from "@/lib/money-format";
@@ -33,7 +38,9 @@ function redirectWithFlash(kind: "result" | "error", message: string): never {
 }
 
 function domainRedirect(e: unknown): never {
-  if (e instanceof DomainError) redirect(`${BASE}?error=${encodeURIComponent(e.message)}`);
+  if (isPgPeriodLockedError(e) || isHandledActionError(e)) {
+    redirect(`${BASE}?error=${encodeURIComponent(toUserActionErrorMessage(e, "Tahsilat işlemi tamamlanamadı."))}`);
+  }
   throw e;
 }
 
@@ -45,6 +52,7 @@ export async function markBadDebtAction(formData: FormData): Promise<void> {
     await markBadDebt(pool, f, session.id);
 
     // M-34: Post TDHP 128 / 120 + 654 / 129 doubtful receivable provision journal entry
+    // DEC-F04-02: Native currency passed to postJournalEntryWithClient (uses fx_rate_snapshots or provisional_fx; NEVER fabricates `?? 1` TRY!).
     const invoiceId = String(f.invoiceId ?? "").trim();
     if (invoiceId) {
       const client = await pool.connect();
@@ -52,11 +60,12 @@ export async function markBadDebtAction(formData: FormData): Promise<void> {
         await client.query("begin");
         const invRes = await client.query<{
           invoice_no: string;
+          party_id: string;
           currency: string;
           open_amt: string;
           party_name: string;
         }>(
-          `select i.invoice_no, i.currency,
+          `select i.invoice_no, i.party_id::text as party_id, i.currency,
                   (coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.allocated_amount, 0), coalesce(i.paid_amount, 0)))::text as open_amt,
                   p.name as party_name
              from public.invoices i
@@ -67,43 +76,35 @@ export async function markBadDebtAction(formData: FormData): Promise<void> {
         if (invRes.rowCount === 1) {
           const inv = invRes.rows[0];
           const openNative = Math.max(0, moneyOrNull(inv.open_amt) ?? 0);
-          let openTry = openNative;
-          if (inv.currency !== "TRY" && openNative > 0) {
-            const fx = await client.query<{ rate: string }>(
-              `select rate::text from public.fx_rates
-                where base_currency = $1 and quote_currency = 'TRY'
-                order by rate_date desc limit 1`,
-              [inv.currency],
-            );
-            openTry = Number(decimal(openNative).times(rateOrNull(fx.rows[0]?.rate) ?? 1).round(2).toFixed(2));
-          }
 
           let provisionJeId: string | null = null;
-          if (openTry > 0) {
+          if (openNative > 0) {
             await client.query("savepoint doubtful_je_sp");
             try {
-              const je = await postBalancedJournalEntry(
+              const je = await postJournalEntryWithClient(
                 client,
                 {
                   entryDate: istanbulDateISO(),
                   description: `Şüpheli ticari alacak karşılık fişi (128/129/654): ${inv.invoice_no} · ${inv.party_name}`,
                   sourceType: "doubtful_provision",
-                  sourceTable: "invoices",
                   sourceId: invoiceId,
+                  idempotencyKey: `doubtful_provision:${invoiceId}`,
+                  currency: inv.currency,
                   lines: [
-                    { accountCode: "128", debit: openTry, credit: 0, memo: "Şüpheli ticari alacaklara virman" },
-                    { accountCode: "120", debit: 0, credit: openTry, memo: "Normal alıcı hesabından çıkış" },
-                    { accountCode: "654", debit: openTry, credit: 0, memo: "Şüpheli alacak karşılık gideri" },
-                    { accountCode: "129", debit: 0, credit: openTry, memo: "Şüpheli ticari alacaklar karşılığı (-)" },
+                    { accountCode: "128", debitNative: openNative, partyId: inv.party_id, memo: "Şüpheli ticari alacaklara virman" },
+                    { accountCode: "120", creditNative: openNative, partyId: inv.party_id, memo: "Normal alıcı hesabından çıkış" },
+                    { accountCode: "654", debitNative: openNative, partyId: inv.party_id, memo: "Şüpheli alacak karşılık gideri" },
+                    { accountCode: "129", creditNative: openNative, partyId: inv.party_id, memo: "Şüpheli ticari alacaklar karşılığı (-)" },
                   ],
                 },
                 session.id,
               );
               provisionJeId = je.entryId;
               await client.query("release savepoint doubtful_je_sp");
-            } catch {
+            } catch (jeErr) {
               await client.query("rollback to savepoint doubtful_je_sp");
               await client.query("release savepoint doubtful_je_sp");
+              if (!isMissingSchemaError(jeErr)) throw jeErr;
             }
           }
 
