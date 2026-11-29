@@ -135,14 +135,16 @@ describe("Faz 3 — GET sayfalarında veritabanına yazma işlemleri sıfırland
     expect(h.sqlCalls.every((sql) => /^\s*select\b/i.test(sql))).toBe(true);
   });
 
-  it("bakım yazmaları yalnız başlangıç (prepare-runtime.ts) ve onaylı yazma eylemlerinde (imports/v2/actions.ts) bağlıdır", () => {
+  it("bakım yazmaları yalnız başlangıç (prepare-runtime.ts) ve onaylı yazma eylemlerinde (imports/v2/actions.ts -> recompute-receipt.ts) bağlıdır", () => {
     const prepareSrc = readFileSync(path.join(ROOT, "scripts/prepare-runtime.ts"), "utf8");
     const v2ActionsSrc = readFileSync(path.join(ROOT, "src/app/(dashboard)/data/imports/v2/actions.ts"), "utf8");
+    const v2RecomputeSrc = readFileSync(path.join(ROOT, "src/lib/importers/v2/recompute-receipt.ts"), "utf8");
 
     expect(prepareSrc).toContain("ensureWindow");
     expect(prepareSrc).toContain("validateContinuity");
-    expect(v2ActionsSrc).toContain("ensureWindow");
-    expect(v2ActionsSrc).toContain("validateContinuity");
+    expect(v2ActionsSrc).toContain("runPostImportRecomputeChain");
+    expect(v2RecomputeSrc).toContain("ensureWindow");
+    expect(v2RecomputeSrc).toContain("validateContinuity");
   });
 });
 
