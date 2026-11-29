@@ -4,6 +4,7 @@
 
 import type { Pool } from "pg";
 import { z } from "zod";
+import { translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, money } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
@@ -669,7 +670,7 @@ export async function postPeriodClosing(
     };
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }

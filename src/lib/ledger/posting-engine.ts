@@ -13,10 +13,85 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import { PERIOD_LOCKED_USER_MESSAGE, translatePeriodLockError } from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, money, moneyOrNull } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
 import { getManagementAccountIdByCode, isMissingSchemaError } from "./accounts";
+
+export const LEDGER_PERIOD_SCHEMA_INCOMPATIBLE_MESSAGE =
+  "Muhasebe dönemi kilit tablosu doğrulanamadı (SCHEMA_INCOMPATIBLE) — yönetim defteri işlemi fail-closed reddedildi.";
+
+function normalizeLedgerPeriodMonthISO(dateOrMonthISO: string | null | undefined): string | null {
+  if (typeof dateOrMonthISO !== "string") return null;
+  const trimmed = dateOrMonthISO.trim();
+  const m = /^(\d{4})-(0[1-9]|1[0-2])/.exec(trimmed);
+  return m ? `${m[1]}-${m[2]}-01` : null;
+}
+
+function hasLockedPeriodRow(res: { rows?: unknown[]; rowCount?: number | null }): boolean {
+  if (!Array.isArray(res.rows) || res.rows.length === 0) return false;
+  return res.rows.some((row) => {
+    if (!row || typeof row !== "object") return false;
+    const rec = row as Record<string, unknown>;
+    if (rec.status !== undefined) return rec.status === "locked";
+    if (rec.locked !== undefined) return Boolean(rec.locked);
+    return false;
+  });
+}
+
+/**
+ * Application-layer fail-closed period lock guard for management ledger mutations.
+ * Verifies both `public.accounting_periods` (0116 authority) and `public.cashflow_months` (0100)
+ * before any INSERT/UPDATE/DELETE executes on `management_journal_entries`.
+ */
+export async function assertLedgerPeriodUnlockedWithClient(
+  client: PoolClient,
+  datesOrMonths: ReadonlyArray<string | null | undefined>,
+): Promise<void> {
+  const uniqueMonths: string[] = [];
+  for (const item of datesOrMonths) {
+    const m = normalizeLedgerPeriodMonthISO(item);
+    if (m && !uniqueMonths.includes(m)) {
+      uniqueMonths.push(m);
+    }
+  }
+  if (uniqueMonths.length === 0) return;
+
+  let locked = false;
+  try {
+    const apRes = await client.query(
+      `select status
+         from public.accounting_periods
+        where period_month = any($1::date[])
+          and status = 'locked'
+        limit 1`,
+      [uniqueMonths],
+    );
+    if (hasLockedPeriodRow(apRes)) {
+      locked = true;
+    } else {
+      const cmRes = await client.query(
+        `select status
+           from public.cashflow_months
+          where month_start = any($1::date[])
+            and status = 'locked'
+          limit 1`,
+        [uniqueMonths],
+      );
+      locked = hasLockedPeriodRow(cmRes);
+    }
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      throw new DomainError("CONFLICT", LEDGER_PERIOD_SCHEMA_INCOMPATIBLE_MESSAGE);
+    }
+    throw err;
+  }
+
+  if (locked) {
+    throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+  }
+}
 
 export type JournalSourceType =
   | "invoice"
@@ -178,6 +253,11 @@ export async function postJournalEntryWithClient(
     throw new DomainError("Yevmiye fişi idempotency_key boş olamaz.");
   }
 
+  await client.query(
+    `select pg_advisory_xact_lock(hashtext('mas_nakit_radar:mgmt_je'), hashtext($1))`,
+    [baseKey],
+  );
+
   let idemKey = baseKey;
   for (let attempt = 1; attempt <= 25; attempt++) {
     const candidateKey = attempt === 1 ? baseKey : `${baseKey}:r${attempt}`;
@@ -214,6 +294,8 @@ export async function postJournalEntryWithClient(
   if (spec.lines.length < 2) {
     throw new DomainError("Çift taraflı yevmiye fişi en az 2 satır içermelidir.");
   }
+
+  await assertLedgerPeriodUnlockedWithClient(client, [spec.entryDate]);
 
   const currency = (spec.currency ?? "TRY").trim().toUpperCase();
   const explicitFx =
@@ -457,7 +539,7 @@ export async function syncDomainEventToManagementLedger(
     return res;
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -718,6 +800,7 @@ export async function syncDomainEventWithClient(
       txn_date: string;
       amount: string;
       currency: string;
+      account_type: string | null;
       description: string | null;
       transaction_kind: string;
       category_rule: string | null;
@@ -728,6 +811,7 @@ export async function syncDomainEventWithClient(
       `select id::text, to_char(txn_date, 'YYYY-MM-DD') as txn_date,
               amount::text,
               coalesce(currency, (select ca.currency from public.cash_accounts ca where ca.id = bank_account_id), 'TRY') as currency,
+              (select ca.account_type from public.cash_accounts ca where ca.id = bank_account_id) as account_type,
               description,
               coalesce(transaction_kind, 'standard') as transaction_kind,
               category_rule,
@@ -750,6 +834,8 @@ export async function syncDomainEventWithClient(
     const absAmt = Math.abs(rawAmt);
     if (absAmt <= 0) return null;
 
+    const cashAssetCode = tx.account_type === "cash" ? "100" : "102";
+
     if (
       (tx.status === "unmatched" || tx.status === "suggested") &&
       tx.transaction_kind === "standard"
@@ -757,12 +843,12 @@ export async function syncDomainEventWithClient(
       const suspenseLines: JournalLineInput[] =
         rawAmt > 0
           ? [
-              { accountCode: "102", debitNative: absAmt, memo: tx.description ?? "Banka girişi (mutabakat bekliyor)" },
+              { accountCode: cashAssetCode, debitNative: absAmt, memo: tx.description ?? "Banka girişi (mutabakat bekliyor)" },
               { accountCode: "102.99", creditNative: absAmt, memo: "Eşleşmemiş banka tahsilatı geçici hesabı" },
             ]
           : [
               { accountCode: "102.99", debitNative: absAmt, memo: "Eşleşmemiş banka çıkışı geçici hesabı" },
-              { accountCode: "102", creditNative: absAmt, memo: tx.description ?? "Banka çıkışı (mutabakat bekliyor)" },
+              { accountCode: cashAssetCode, creditNative: absAmt, memo: tx.description ?? "Banka çıkışı (mutabakat bekliyor)" },
             ];
       return postJournalEntryWithClient(
         client,
@@ -864,7 +950,7 @@ export async function syncDomainEventWithClient(
               : "101.01";
         checkLines.push(
           {
-            accountCode: "102",
+            accountCode: cashAssetCode,
             debitNative: absAmt,
             partyId: chk?.payer_party_id ?? null,
             memo: tx.description ?? "Banka ekstresiyle çek/senet tahsilatı",
@@ -885,7 +971,7 @@ export async function syncDomainEventWithClient(
             memo: tx.description ?? "Verilen çek/senedin bankadan ödenmesi",
           },
           {
-            accountCode: "102",
+            accountCode: cashAssetCode,
             creditNative: absAmt,
             memo: "Keşide çek/senet banka çıkışı",
           },
@@ -943,7 +1029,7 @@ export async function syncDomainEventWithClient(
       if (rawAmt > 0) {
         const bankTry = settleFx ? decimal(absAmt).times(settleFx).round(2) : null;
         splitLines.push({
-          accountCode: "102",
+          accountCode: cashAssetCode,
           debitNative: absAmt,
           lineCurrency: tx.currency,
           fxRateOverride: settleFx,
@@ -1039,7 +1125,7 @@ export async function syncDomainEventWithClient(
 
         const bankOutTry = settleFx ? decimal(absAmt).times(settleFx).round(2) : null;
         splitLines.push({
-          accountCode: "102",
+          accountCode: cashAssetCode,
           creditNative: absAmt,
           lineCurrency: tx.currency,
           fxRateOverride: settleFx,
@@ -1107,7 +1193,7 @@ export async function syncDomainEventWithClient(
       const creditCode = tx.transaction_kind === "own_transfer" ? "102" : "120";
       lines.push(
         {
-          accountCode: "102",
+          accountCode: cashAssetCode,
           debitNative: absAmt,
           memo: tx.description ?? "Banka tahsilatı / girişi",
         },
@@ -1135,7 +1221,7 @@ export async function syncDomainEventWithClient(
           memo: tx.description ?? "Banka çıkışı / ödemesi",
         },
         {
-          accountCode: "102",
+          accountCode: cashAssetCode,
           creditNative: absAmt,
           memo: tx.description ?? "Bankalar çıkışı",
         },
@@ -1538,15 +1624,33 @@ export async function revalueProvisionalFxEntries(
     const provRes = await client.query<{
       id: string;
       entry_date: string;
+      period_locked: boolean;
     }>(
-      `select id::text, to_char(entry_date, 'YYYY-MM-DD') as entry_date
-         from public.management_journal_entries
-        where status = 'provisional_fx'
-        order by entry_date asc
+      `select je.id::text as id,
+              to_char(je.entry_date, 'YYYY-MM-DD') as entry_date,
+              (
+                exists (
+                  select 1 from public.cashflow_months cm
+                   where cm.month_start = date_trunc('month', je.entry_date)::date
+                     and cm.status = 'locked'
+                )
+                or exists (
+                  select 1 from public.accounting_periods ap
+                   where ap.period_month = date_trunc('month', je.entry_date)::date
+                     and ap.status = 'locked'
+                )
+              ) as period_locked
+         from public.management_journal_entries je
+        where je.status = 'provisional_fx'
+        order by je.entry_date asc
         for update`,
     );
 
     for (const je of provRes.rows) {
+      if (je.period_locked) {
+        stillProvisionalCount++;
+        continue;
+      }
       const linesRes = await client.query<{
         id: string;
         native_currency: string;
@@ -1622,7 +1726,7 @@ export async function revalueProvisionalFxEntries(
     return { revaluedCount, stillProvisionalCount };
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1646,6 +1750,9 @@ export async function rebuildOrSyncManagementLedger(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await client.query(
+      `select pg_advisory_xact_lock(hashtext('mas_nakit_radar:management_ledger_sync'))`,
+    );
 
     const invIds = await client.query<{ id: string }>(
       `select i.id::text
@@ -1655,6 +1762,11 @@ export async function rebuildOrSyncManagementLedger(
             select 1 from public.cashflow_months cm
              where cm.month_start = date_trunc('month', i.issue_date)::date
                and cm.status = 'locked'
+          )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', i.issue_date)::date
+               and ap.status = 'locked'
           )
         order by i.issue_date asc, i.created_at asc`,
     );
@@ -1674,6 +1786,11 @@ export async function rebuildOrSyncManagementLedger(
             select 1 from public.cashflow_months cm
              where cm.month_start = date_trunc('month', bt.txn_date)::date
                and cm.status = 'locked'
+          )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', bt.txn_date)::date
+               and ap.status = 'locked'
           )
         order by bt.txn_date asc, bt.created_at asc`,
     );
@@ -1695,6 +1812,11 @@ export async function rebuildOrSyncManagementLedger(
            where cm.month_start = date_trunc('month', cb.bordro_date)::date
              and cm.status = 'locked'
         )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', cb.bordro_date)::date
+               and ap.status = 'locked'
+          )
         order by cb.bordro_date asc, cb.created_at asc`,
     );
     for (const r of bordroIds.rows) {
@@ -1711,6 +1833,11 @@ export async function rebuildOrSyncManagementLedger(
             select 1 from public.cashflow_months cm
              where cm.month_start = date_trunc('month', coalesce((li.paid_at at time zone 'Europe/Istanbul')::date, li.due_date))::date
                and cm.status = 'locked'
+          )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', coalesce((li.paid_at at time zone 'Europe/Istanbul')::date, li.due_date))::date
+               and ap.status = 'locked'
           )
         order by li.due_date asc`,
     );
@@ -1737,6 +1864,16 @@ export async function rebuildOrSyncManagementLedger(
         where je.source_type = 'invoice'
           and je.status in ('posted', 'provisional_fx')
           and i.status = 'cancelled'
+          and not exists (
+            select 1 from public.cashflow_months cm
+             where cm.month_start = date_trunc('month', je.entry_date)::date
+               and cm.status = 'locked'
+          )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', je.entry_date)::date
+               and ap.status = 'locked'
+          )
        union all
        select distinct je.source_type, je.source_id::text as source_id,
               'Yok sayılan veya bordro/taksit ile birleşen banka hareketi stornosu'::text as reason
@@ -1758,6 +1895,16 @@ export async function rebuildOrSyncManagementLedger(
               )
             )
           )
+          and not exists (
+            select 1 from public.cashflow_months cm
+             where cm.month_start = date_trunc('month', je.entry_date)::date
+               and cm.status = 'locked'
+          )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', je.entry_date)::date
+               and ap.status = 'locked'
+          )
        union all
        select distinct je.source_type, je.source_id::text as source_id,
               'Ödemesi geri alınan kredi taksiti stornosu'::text as reason
@@ -1765,7 +1912,17 @@ export async function rebuildOrSyncManagementLedger(
          join public.loan_installments li on li.id = je.source_id
         where je.source_type = 'loan_installment'
           and je.status in ('posted', 'provisional_fx')
-          and li.status <> 'paid'`,
+          and li.status <> 'paid'
+          and not exists (
+            select 1 from public.cashflow_months cm
+             where cm.month_start = date_trunc('month', je.entry_date)::date
+               and cm.status = 'locked'
+          )
+          and not exists (
+            select 1 from public.accounting_periods ap
+             where ap.period_month = date_trunc('month', je.entry_date)::date
+               and ap.status = 'locked'
+          )`,
     );
     for (const s of staleSources.rows) {
       await reverseJournalEntriesForSourceWithClient(
@@ -1780,7 +1937,7 @@ export async function rebuildOrSyncManagementLedger(
     await client.query("commit");
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1845,7 +2002,7 @@ export async function postManualManagementAdjustment(
     return res;
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1859,8 +2016,11 @@ export async function approveDraftManagementEntry(
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const cur = await client.query<{ status: string }>(
-      `select status from public.management_journal_entries where id = $1 for update`,
+    const cur = await client.query<{ status: string; entry_date: string }>(
+      `select status, to_char(entry_date, 'YYYY-MM-DD') as entry_date
+         from public.management_journal_entries
+        where id = $1
+        for update`,
       [entryId],
     );
     if (!cur.rows[0]) {
@@ -1869,6 +2029,8 @@ export async function approveDraftManagementEntry(
     if (cur.rows[0].status !== "draft") {
       throw new DomainError(`Yalnız 'draft' durumundaki fişler onaylanabilir (mevcut: ${cur.rows[0].status}).`);
     }
+
+    await assertLedgerPeriodUnlockedWithClient(client, [cur.rows[0].entry_date]);
 
     await client.query(
       `update public.management_journal_entries
@@ -1891,7 +2053,7 @@ export async function approveDraftManagementEntry(
     await client.query("commit");
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1928,6 +2090,8 @@ export async function discardDraftManagementEntry(
       );
     }
 
+    await assertLedgerPeriodUnlockedWithClient(client, [row.entry_date]);
+
     await client.query(`delete from public.management_journal_entries where id = $1`, [entryId]);
 
     await audit(client, {
@@ -1947,7 +2111,7 @@ export async function discardDraftManagementEntry(
     await client.query("commit");
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1969,11 +2133,13 @@ export async function reverseManagementEntryWithClient(
     id: string;
     entry_no: string;
     entry_date: string;
+    source_type: string;
+    source_id: string | null;
     status: string;
     description: string;
   }>(
     `select id::text, entry_no::text, to_char(entry_date, 'YYYY-MM-DD') as entry_date,
-            status, description
+            source_type, source_id::text as source_id, status, description
        from public.management_journal_entries
       where id = $1
       for update`,
@@ -1986,6 +2152,9 @@ export async function reverseManagementEntryWithClient(
   if (orig.status !== "posted") {
     throw new DomainError(`Yalnız 'posted' durumundaki fişlere ters kayıt açılabilir (mevcut: ${orig.status}).`);
   }
+
+  const effDate = reversalDate ?? orig.entry_date;
+  await assertLedgerPeriodUnlockedWithClient(client, [orig.entry_date, effDate]);
 
   const origLines = await client.query<{
     line_no: number;
@@ -2011,24 +2180,6 @@ export async function reverseManagementEntryWithClient(
       order by line_no asc`,
     [entryId],
   );
-
-  let effDate = reversalDate ?? orig.entry_date;
-  if (!reversalDate) {
-    const lockedRes = await client.query<{ locked: boolean }>(
-      `select exists (
-         select 1 from public.cashflow_months cm
-          where cm.month_start = date_trunc('month', $1::date)::date
-            and cm.status = 'locked'
-       ) as locked`,
-      [effDate],
-    );
-    if (lockedRes.rows[0]?.locked) {
-      const todayRes = await client.query<{ today: string }>(
-        `select to_char((now() at time zone 'Europe/Istanbul')::date, 'YYYY-MM-DD') as today`,
-      );
-      effDate = todayRes.rows[0]?.today ?? effDate;
-    }
-  }
 
   const revIns = await client.query<{ id: string; entry_no: string }>(
     `insert into public.management_journal_entries
@@ -2091,6 +2242,8 @@ export async function reverseManagementEntryWithClient(
       status: "reversed",
       reversedByEntryId: reversalEntryId,
       reversalEntryNo,
+      originalSourceType: orig.source_type,
+      originalSourceId: orig.source_id,
       reason: cleanReason,
     },
   });
@@ -2117,7 +2270,7 @@ export async function reverseManagementEntry(
     return out;
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
-    throw e;
+    return translatePeriodLockError(e);
   } finally {
     client.release();
   }

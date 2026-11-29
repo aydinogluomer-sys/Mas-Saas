@@ -1,0 +1,305 @@
+{
+  "schema_version": "mas-f4.3-management-ledger-evidence-v1",
+  "metadata": {
+    "phase": "F4",
+    "feature": "F4.3",
+    "title": "TDHP Çift Taraflı Yönetim Defteri, FIN-03 500.99 Açılış Köprüsü, Eşzamanlı İdempotent Senkronizasyon, Ek B G10 Storno, Geçici FX (646/656), F5.2 Fiili 7xx Maliyet Köprüsü Sözleşmesi, Dönem Kilidi ve FND-08 Mutabakat Dışa Aktarım Sertleştirmesi",
+    "executed_at": "2026-11-29T03:36:49+03:00",
+    "base_sha": "97f8c25be884788fc43fd76d35b895d20eb1af34",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_cluster_5432_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#ek-a",
+      "docs/production-readiness-plan.md#ek-b-bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.md",
+      "tests/fixtures/pr-golden/oracle.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/ledger/posting-engine.ts",
+      "src/lib/ledger/reports.ts",
+      "src/app/api/ledger/reconciliation/[runId]/export/route.ts",
+      "tests/finance/f43-management-ledger-and-g10.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.json",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md"
+    ],
+    "untouched_reserved_paths": [
+      "src/lib/ledger/trial-balance-bridge.ts",
+      "src/app/(dashboard)/finance/ledger/page.tsx",
+      "src/app/(dashboard)/finance/ledger/actions.ts"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_fnd08_reconciliation_export_route_hardening": {
+      "gap_closed": "FND-08 — /api/ledger/reconciliation/[runId]/export GET rotası withApiHandler sarmalına alındı, requireApiSession + RBAC kontrolü korundu ve UUID_RE ön doğrulaması ile bozuk UUID'lerin PostgreSQL 22P02 -> 500 üretmesi 0 DB sorgusuyla kapatıldı.",
+      "file": "src/app/api/ledger/reconciliation/[runId]/export/route.ts",
+      "http_matrix_verified": {
+        "401_unauthenticated": {
+          "status": 401,
+          "code": "UNAUTHENTICATED",
+          "db_queries": 0
+        },
+        "403_password_change_required": {
+          "status": 403,
+          "code": "PASSWORD_CHANGE_REQUIRED",
+          "db_queries": 0
+        },
+        "403_rbac_forbidden": {
+          "status": 403,
+          "code": "FORBIDDEN",
+          "resource": "trial_balance_reconciliation_runs",
+          "action": "select",
+          "db_queries": 0
+        },
+        "400_invalid_run_id": {
+          "status": 400,
+          "code": "INVALID_RUN_ID",
+          "tested_inputs": [
+            "not-a-uuid",
+            "12345",
+            "00000000-0000-0000-0000-00000000000Z"
+          ],
+          "db_queries": 0
+        },
+        "404_not_found": {
+          "status": 404,
+          "code": "NOT_FOUND"
+        },
+        "200_xlsx_package": {
+          "status": 200,
+          "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "cache_control": "private, no-store",
+          "sheets_verified": [
+            "1_Ozet_Mutabakat",
+            "2_Kok_Neden_Detaylari",
+            "3_Duzeltme_Yevmiye_Onerileri"
+          ]
+        }
+      }
+    },
+    "2_tdhp_double_entry_50099_bridge_and_concurrency": {
+      "gap_closed": "TDHP kaynak eşleme, FIN-03 500.99 açılış denkleştirme köprüsü (BLANK != ZERO), kasa (100) / banka (102) ayrımı, pg_advisory_xact_lock ile eşzamanlı idempotent senkronizasyon ve PG16 DEFERRABLE denge + değişmezlik kalkanları doğrulandı.",
+      "files": [
+        "src/lib/ledger/posting-engine.ts",
+        "tests/finance/f43-management-ledger-and-g10.test.ts"
+      ],
+      "opening_bridge_50099": {
+        "cash_100_try": 25000.0,
+        "bank_102_try": 100000.0,
+        "equity_500_99_credit_try": 125000.0,
+        "null_opening_bank_creates_entry": false,
+        "zero_opening_bank_creates_entry": false
+      },
+      "domain_mappings_verified": [
+        "Sales & purchase invoices -> 120 / 320 / 600 / 710 / 720 / 730 / 770 / 191 / 391",
+        "Bank & cash settlements -> 100 / 102 / 120 / 320 / 780 / 646 / 656",
+        "Check & promissory note bordros -> 101.01 / 103 / 121 / 321 + off-balance 900 / 901 endorsement contingent tracking",
+        "Commercial loan disbursement & installment + long-term slice -> 102 / 300 / 400 / 780",
+        "Depreciation draft -> posted workflow -> 770.99 / 257"
+      ],
+      "db_constraints_verified": {
+        "unbalanced_commit_rejected_sqlstate": "23514",
+        "direct_update_on_posted_rejected_sqlstate": "23514",
+        "direct_delete_on_posted_rejected_sqlstate": "23514"
+      },
+      "concurrency_and_lineage": {
+        "concurrent_promise_all_workers": 3,
+        "new_domain_events_synced_once": 3,
+        "subsequent_sequential_runs": 2,
+        "sequential_created_counts": [0, 0],
+        "duplicate_active_source_pairs": 0,
+        "all_source_entities_traceable": true
+      }
+    },
+    "3_g10_storno_and_provisional_fx": {
+      "g10_storno": {
+        "source_invoice_no": "G10-5000-TRY",
+        "original_debit_try": 5000.0,
+        "original_credit_try": 5000.0,
+        "reversal_debit_try": 5000.0,
+        "reversal_credit_try": 5000.0,
+        "combined_gross_debit_try": 10000.0,
+        "combined_gross_credit_try": 10000.0,
+        "net_mizan_effect_try": 0.0,
+        "bidirectional_entry_link_verified": true,
+        "source_entity_link_preserved": true,
+        "audit_actions_verified": [
+          "post_management_journal_entry",
+          "reverse_management_journal_entry"
+        ]
+      },
+      "provisional_fx_and_vuk280": {
+        "missing_rate_initial_status": "provisional_fx",
+        "missing_rate_fx_and_try_columns_null": true,
+        "never_coerced_to_1_0": true,
+        "tcmb_issue_rate_eur_try": 35.0,
+        "auto_revalued_to_posted": true,
+        "realized_settlement_rate_eur_try": 36.2,
+        "realized_gain_646_try": 1200.0,
+        "period_end_vuk280_rate_eur_try": 36.8,
+        "vuk280_unrealized_gain_646_try": 600.0,
+        "vuk280_unrealized_loss_656_try": 900.0,
+        "vuk280_repeat_run_idempotent_zero_delta": true,
+        "remaining_provisional_fx_entries": 0
+      }
+    },
+    "4_independent_bigint_oracle_and_f52_cost_bridge_contract": {
+      "oracle_implementation": "Pure BigInt kuruş oracle (1 TRY = 100 kuruş, zero src/lib/** runtime imports) + tests/fixtures/pr-golden/oracle.ts::oraDoubleEntryAndStorno",
+      "period_tested": "2026-10-01..2026-10-31",
+      "trial_balance_balanced": true,
+      "balance_sheet_balanced": true,
+      "equity_500_99_amount_try": 125000.0,
+      "income_statement_and_ebitda_try": {
+        "gross_sales_600": 295000.0,
+        "sales_discounts_611": 0.0,
+        "net_sales": 295000.0,
+        "cogs_710_730": 90000.0,
+        "gross_profit": 205000.0,
+        "opex_total_770_incl_da": 42500.0,
+        "da_addback_770_99": 10000.0,
+        "opex_cash_excl_da": 32500.0,
+        "ebit": 162500.0,
+        "management_ebitda": 172500.0,
+        "other_net_income_646_minus_656": 900.0,
+        "financing_expense_780": 6540.0,
+        "ebt": 156860.0,
+        "tax_expense_691": 0.0,
+        "net_income_590": 156860.0
+      },
+      "period_closing_7xx_6xx_690_590_verified": true,
+      "f5_2_actual_7xx_cost_bridge_contract": {
+        "consumer_card": "F5.2",
+        "module": "src/lib/production/actual-cost-bridge.ts",
+        "entry_point": "loadActualCostBridge(pool, { asOfDate, lookbackMonths })",
+        "source_tables": [
+          "public.management_journal_entries",
+          "public.management_journal_lines",
+          "public.management_accounts"
+        ],
+        "row_contract": "MonthlyLedger7xxRow",
+        "filter_invariants": [
+          "e.status in ('posted', 'reversed') — reversals net out naturally to 0,00 TRY; draft and provisional_fx are strictly excluded",
+          "a.is_active = true and a.tdhp_root_code like '7%' and a.ebitda_bucket in ('cogs', 'opex', 'da_addback', 'financing')",
+          "having count(distinct e.id) filter (where e.status = 'posted' and e.source_type <> 'reversal') > 0 — BLANK != ZERO: months with zero active posted 7xx entries never emit synthetic 0,00 TL/min"
+        ],
+        "measured_october_2026_output": {
+          "period_month": "2026-10-01",
+          "production710_730Try": 90000.0,
+          "directMaterial710Try": 40000.0,
+          "shopFloor720_730Try": 50000.0,
+          "opex760_770ExclDaTry": 32500.0,
+          "depreciationDaTry": 10000.0,
+          "financing780Try": 6540.0,
+          "effective_monthly_minutes": 6000,
+          "abcShopFloorTlPerMin": 10.0,
+          "actualCashBreakEvenTlPerMin": 20.42,
+          "actualFullBreakEvenTlPerMin": 22.08,
+          "hiddenErosionRateCount": 2
+        }
+      }
+    },
+    "5_period_lock_reopen_and_audit": {
+      "gap_closed": "posting-engine.ts ve reports.ts içinde hem accounting_periods (0116) hem cashflow_months (0100) üzerinde uygulama katmanı fail-closed dönem kilidi kontrolü eklendi; reverseManagementEntry içindeki kilitli dönem P0001 çökmesi temiz DomainError('CONFLICT', PERIOD_LOCKED_USER_MESSAGE) ile kapatıldı.",
+      "files": [
+        "src/lib/ledger/posting-engine.ts",
+        "src/lib/ledger/reports.ts"
+      ],
+      "verified_flow": {
+        "unauthorized_lock_rejected": "FORBIDDEN (finance_operator)",
+        "authorized_lock_succeeded": "finance_manager (24-char lockFingerprint recorded)",
+        "app_layer_post_on_locked_period": "CONFLICT (PERIOD_LOCKED_USER_MESSAGE, 0 SQL mutations)",
+        "app_layer_storno_on_locked_period": "CONFLICT (PERIOD_LOCKED_USER_MESSAGE, 0 SQL mutations)",
+        "schema_42p01_missing_period_table": "CONFLICT (fail-closed, 0 SQL mutations)",
+        "db_trigger_raw_insert_rejected_sqlstate": "P0001",
+        "db_trigger_raw_update_rejected_sqlstate": "P0001",
+        "short_reason_reopen_rejected": true,
+        "unauthorized_reopen_rejected": "FORBIDDEN (finance_operator)",
+        "justified_reopen_succeeded": "finance_manager (>=10 char reason)",
+        "post_reopen_storno_succeeded": true,
+        "audit_logs_verified": [
+          "lock_accounting_period",
+          "reopen_accounting_period"
+        ]
+      }
+    }
+  },
+  "disposable_db_lifecycle": {
+    "postgres_version": "16.14",
+    "cluster_isolation": "Ephemeral loopback-only PostgreSQL 16.14 cluster (127.0.0.1:55433) initialized via C:\\MAS\\pgsql16\\bin\\initdb.exe because host port 5432 postmaster was unresponsive to backend forks; live C:\\MAS\\pgdata16 / mas_radar_dev never connected or restarted.",
+    "database_name": "mas_radar_f43_verify",
+    "migrations_applied": 125,
+    "drop_command": "DROP DATABASE IF EXISTS mas_radar_f43_verify WITH (FORCE);",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_cluster_stopped_and_deleted": true
+  },
+  "verification_commands": [
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f43_verify> node ./node_modules/tsx/dist/cli.mjs scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f43_verify> DATABASE_URL=<swapped:mas_radar_f43_verify> MAS_REQUIRE_DISPOSABLE_DB_TEST=1 node ./node_modules/vitest/vitest.mjs run --fileParallelism=false tests/finance/f43-management-ledger-and-g10.test.ts",
+      "exit": 0,
+      "tests_passed": 9,
+      "tests_failed": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f43_verify> DATABASE_URL=<swapped:mas_radar_f43_verify> MAS_REQUIRE_DISPOSABLE_DB_TEST=1 node ./node_modules/vitest/vitest.mjs run --fileParallelism=false tests/financial/management-ledger-tdhp.test.ts tests/financial/statutory-mizan-bridge.test.ts tests/financial/period-lock.test.ts tests/remediation/v2-period-lock-negative.test.ts src/lib/production/actual-cost-bridge.test.ts src/lib/telegram/assistant-ledger.test.ts tests/unit/wave5a-cfo-unblockers.test.ts",
+      "exit": 0,
+      "tests_passed": 103,
+      "tests_failed": 0
+    },
+    {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "node ./node_modules/eslint/bin/eslint.js src/lib/ledger/posting-engine.ts src/lib/ledger/reports.ts \"src/app/api/ledger/reconciliation/[runId]/export/route.ts\" tests/finance/f43-management-ledger-and-g10.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "F4.3 değişiklikleri yerel izole worktree üzerindedir ve kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F4.4",
+        "summary": "src/lib/ledger/trial-balance-bridge.ts F4.4 sahipliğinde tutulduğundan dokunulmadı; SMMM yasal mizan ile 4 yönlü mutabakat tolerans/çözüm akışı F4.4'te doğrulanacaktır."
+      },
+      {
+        "target_card": "F3.3",
+        "summary": "src/lib/invoices/engine.ts::recordInvoicePayment satır-içi kasa (100) ödemesinde eski journal_entries tablosuna yazarken 0105 management_journal_entries senkronu yalnız bank_transactions (102) üzerinden tetikleniyor; F4.3 write_paths dışında olduğundan F3.3/F3.4 entegrasyonunda hizalanmalıdır."
+      }
+    ]
+  }
+}
