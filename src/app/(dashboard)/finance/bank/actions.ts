@@ -154,11 +154,14 @@ export async function importStatementAction(formData: FormData): Promise<void> {
     const buf = Buffer.from(await file.arrayBuffer());
     const r = await importBankStatement(getPool(), buf, file.name, accountId, session.id);
     if (!r.ok) redirect(`${BASE}?error=${encodeURIComponent(r.error ?? "İçe aktarma başarısız.")}`);
-    const fmtTag = r.format ? `[${r.format.toUpperCase()}] ` : "";
+    const fmtTag = r.format
+      ? `[${r.format.toUpperCase()}${r.currency ? ` · ${r.currency}` : ""}] `
+      : "";
     summary = `${fmtTag}${r.inserted} yeni · ${r.duplicates} yinelenen · ${r.skipped} atlanan` +
       (r.skippedReasons.length ? ` (${r.skippedReasons.join("; ")})` : "");
   } catch (e) { domainRedirect(e); }
   revalidatePath(BASE);
+  revalidateFinancialViews();
   redirect(`${BASE}?result=${encodeURIComponent(summary)}`);
 }
 
@@ -397,6 +400,7 @@ export async function reconcileAction(formData: FormData): Promise<void> {
     await reconcileTransaction(getPool(), String(formData.get("transactionId") ?? ""), session.id);
   } catch (e) { domainRedirect(e); }
   revalidatePath(BASE);
+  revalidatePath("/finance/treasury");
   redirect(`${BASE}?result=mutabakat-alindi`);
 }
 
@@ -412,5 +416,6 @@ export async function reconcileAccountAction(formData: FormData): Promise<void> 
     count = res.reconciledCount;
   } catch (e) { domainRedirect(e); }
   revalidatePath(BASE);
+  revalidatePath("/finance/treasury");
   redirect(`${BASE}?result=${encodeURIComponent(`${count} hareket mutabakata alındı`)}`);
 }

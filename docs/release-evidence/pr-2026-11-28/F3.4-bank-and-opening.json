@@ -1,0 +1,303 @@
+{
+  "schema_version": "mas-f3.4-bank-and-opening-evidence-v1",
+  "metadata": {
+    "phase": "F3",
+    "feature": "F3.4",
+    "title": "Banka ve Açılış (FIN-03 4 Yüzey Paritesi, CSG-02 Döviz Doğrulama ve Cross-Channel Dedupe, CSG-04 Tüzel Kişilik RLS, CSG-05 Mutabakat Görünürlüğü, MT940/CAMT.053/CSV/XLSX Valör ve Manuel Eşleştirme)",
+    "executed_at": "2026-11-29T04:03:00+03:00",
+    "base_sha": "97f8c25be884788fc43fd76d35b895d20eb1af34",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_name": "mas_radar_f34_verify",
+    "post_drop_pg_database_count": 0,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md",
+      "docs/release-evidence/pr-2026-11-28/F2.5-cash-bank-invoice-dimensions.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/bank/rules.ts",
+      "src/lib/bank/rules.test.ts",
+      "src/lib/bank/engine.ts",
+      "src/lib/importers/mt940-camt053-parser.ts",
+      "src/lib/importers/statement-parser.ts",
+      "src/app/(dashboard)/finance/bank/actions.ts",
+      "src/app/(dashboard)/finance/bank/page.tsx",
+      "src/app/(dashboard)/finance/treasury/page.tsx",
+      "tests/finance/f34-bank-opening-and-statements.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.json",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_csg02_bank_statement_currency_and_cross_channel_dedupe": {
+      "gap_closed": "CSG-02",
+      "files": [
+        "src/lib/bank/rules.ts",
+        "src/lib/bank/rules.test.ts",
+        "src/lib/bank/engine.ts",
+        "src/lib/importers/mt940-camt053-parser.ts",
+        "src/lib/importers/statement-parser.ts",
+        "tests/finance/f34-bank-opening-and-statements.test.ts"
+      ],
+      "mechanism": {
+        "currency_validation": "Validates structured statement currency (:60F:/:62F: or CAMT.053 <Acct>/<Ccy> / <Amt Ccy>) and row-level/inline currency (TRY/TL/₺, USD/$, EUR/€, GBP/£) against cash_accounts.currency before any bank_transactions write; rejects mismatched or unsupported currencies with status='failed' and audit action 'import_bank_statement_failed' (0 fabricated 'TRY' rows).",
+        "explicit_columns_written": [
+          "currency",
+          "transaction_kind",
+          "cross_channel_dedupe_hash",
+          "legal_entity_id"
+        ],
+        "cross_channel_dedupe": "Single-CTE deduplication checks both same-channel dedupe_hash and cross_channel_dedupe_hash ('xch:<sha256_40>' via computeCrossChannelDedupeHash) plus legacy null-hash fallback, backfilling missing balance_after / cross_channel_dedupe_hash on matched V2 rows without creating duplicates.",
+        "camt053_nested_bal_date_fix": "Fixed ISO 20022 CAMT.053 nested <Bal><Dt><Dt>YYYY-MM-DD</Dt></Dt></Bal> date extraction so closingBalanceDate is preserved alongside closingBalance."
+      },
+      "verified_pg16_proof": {
+        "four_formats_tested": [
+          "mt940",
+          "camt053",
+          "csv",
+          "xlsx"
+        ],
+        "golden_stated_closing_balance_try": 137000,
+        "golden_running_balances_try": [
+          130000,
+          118000,
+          142000,
+          137000
+        ],
+        "same_format_reupload_inserted": 0,
+        "cross_format_4x3_matrix_inserted": 0,
+        "csv_then_v2_bank_transactions": {
+          "inserted": 0,
+          "updated": 4
+        },
+        "v2_then_all_4_statement_formats": {
+          "inserted": 0,
+          "duplicates_skipped_per_format": 4,
+          "final_row_count": 4,
+          "balance_after_backfilled_count": 4
+        },
+        "usd_statement_on_usd_account": {
+          "currency_stored": "USD",
+          "rows_stored": [
+            "2500.50",
+            "-500.50",
+            "-25.00"
+          ],
+          "stated_closing_usd": 3000,
+          "final_available_usd": 2975
+        },
+        "negative_currency_mismatch_cases_rejected": {
+          "usd_mt940_on_try_account": "REJECTED_0_ROWS",
+          "usd_xlsx_on_try_account": "REJECTED_0_ROWS",
+          "inline_dollar_csv_on_try_account": "REJECTED_0_ROWS",
+          "invalid_altin_currency_csv": "REJECTED_0_ROWS",
+          "try_csv_on_usd_account": "REJECTED_0_ROWS",
+          "leaked_bank_transactions": 0
+        }
+      }
+    },
+    "2_fin03_opening_balance_and_4_surface_parity": {
+      "contracts_verified": [
+        "FIN-03",
+        "G04",
+        "G06"
+      ],
+      "before_opening_completion_when_null": {
+        "unknown_opening_account_count": 1,
+        "surface_1_overview_snapshot": {
+          "freeCashConsolidatedTry": null,
+          "freeCashTryOnly": null,
+          "cashSourceStatus": "PARTIAL_MISSING_OPENING",
+          "canonicalAvailableNowTry": null
+        },
+        "surface_2_treasury_and_bank": {
+          "tryPositionAvailableNow": null,
+          "tryPositionTotalDerived": null,
+          "liquidityGapAvailableCash": null,
+          "nullAccountBankReconDerived": null,
+          "nullAccountBankReconStatedMinusDerived": null
+        },
+        "surface_3_cashflow_13w_and_hybrid": {
+          "rolling13wTryOpeningCash": null,
+          "rolling13wTryWeek1ClosingBalance": null,
+          "rolling13wConsolidatedOpeningCash": null,
+          "liveHybridOpeningBalance": null,
+          "liveHybridEpistemicBasis": "UNKNOWN"
+        },
+        "surface_4_management_ledger_health": {
+          "bank102Status": "unknown_opening_balance",
+          "bank102SubledgerTry": null
+        }
+      },
+      "after_authorized_500_99_opening_and_tcmb_usd_30": {
+        "opening_update_reversal_proof": {
+          "initial_opening_try": 10000,
+          "updated_opening_try": 15000,
+          "prior_500_99_entry_status": "reversed",
+          "current_500_99_entry_status": "posted"
+        },
+        "independent_oracle_pure_try": 152200,
+        "independent_oracle_usd_try_equiv": 3000,
+        "independent_oracle_consolidated_try": 155200,
+        "surface_1_overview_snapshot": {
+          "freeCashTryOnly": 152200,
+          "fxCashTryEquivalent": 3000,
+          "freeCashConsolidatedTry": 155200,
+          "canonicalAvailableNowTry": 152200,
+          "cashSourceStatus": "COMPLETE"
+        },
+        "surface_2_treasury_and_bank": {
+          "tryAvailableNow": 152200,
+          "tryTotalDerived": 152200,
+          "usdAvailableNow": 100,
+          "mainAccountStatedBalance": 137000,
+          "mainAccountDerivedBalance": 137000,
+          "mainAccountStatedMinusDerived": 0
+        },
+        "surface_3_cashflow_13w_and_hybrid": {
+          "rolling13wTryOpeningCash": 152200,
+          "rolling13wConsolidatedOpeningCash": 155200,
+          "liveHybridNov2026ClosingTry": 152200,
+          "liveHybridSourceStatus": "COMPLETE"
+        },
+        "surface_4_management_ledger_gl": {
+          "account100NetTry": 200,
+          "account102NetTry": 155000,
+          "sum100Plus102Try": 155200,
+          "account500_99CreditTry": 118200,
+          "trialBalanceBalanced": true
+        }
+      }
+    },
+    "3_csg05_valor_manual_matching_unmatch_and_period_lock": {
+      "gaps_and_cases_verified": [
+        "CSG-04",
+        "CSG-05",
+        "G03",
+        "G05"
+      ],
+      "valor_vs_txn_date": {
+        "mt940_61_yymmddmmdd": {
+          "txn_date": "2026-11-28",
+          "value_date": "2026-12-01"
+        },
+        "camt053_bookgdt_vs_valdt": {
+          "txn_date": "2026-11-28",
+          "value_date": "2026-12-01"
+        },
+        "csv_t_plus_3_pos": {
+          "txn_date": "2026-11-29",
+          "value_date": "2026-12-02"
+        }
+      },
+      "csg05_reconciliation_visibility": {
+        "stated_minus_derived_gap_detected_try": 2500,
+        "ignore_50_try_fee_gap_shift": -50,
+        "unignore_restores_zero_gap": 0,
+        "reconcile_bank_account_count": 5,
+        "last_reconciled_at_populated": true,
+        "surfaced_in_ui_routes": [
+          "/finance/bank",
+          "/finance/treasury"
+        ]
+      },
+      "manual_match_and_unmatch_targets": {
+        "invoices_single": "matched -> paid -> unmatched -> open (15000.00 remaining)",
+        "invoices_g05_multi_allocation": "24000 TRY -> 20000 (paid, 0.00) + 4000 (partial, 6000.00) -> unmatched -> open (20000.00 + 10000.00)",
+        "payment_instances_g03_partial": "30000 TRY - 12000 TRY -> partial (18000.00 remaining) -> unmatched -> unpaid",
+        "checks": "-45000 TRY -> cleared -> unmatched -> issued_to_vendor",
+        "loan_installments": "-36000 TRY -> paid -> unmatched -> planned",
+        "management_ledger_storno_balanced": true,
+        "reversed_journal_entries_count": 5
+      },
+      "period_lock_enforcement": {
+        "locked_period_2026_11_import": "REJECTED_PERIOD_LOCKED",
+        "locked_period_2026_11_manual_match": "REJECTED_DOMAIN_ERROR",
+        "locked_period_2026_11_ignore": "REJECTED_PERIOD_LOCKED",
+        "open_period_2026_12_import": "ALLOWED_INSERTED_1",
+        "reopen_with_reason_then_2026_11_import": "ALLOWED_INSERTED_1"
+      },
+      "csg04_secondary_legal_entity_rls": {
+        "secondary_entity_code": "MAS-SUB-F34",
+        "hq_role_visible_secondary_bank_txns": 0
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "NODE_PATH=.\\node_modules\\.pnpm\\node_modules node .\\node_modules\\eslint\\bin\\eslint.js src/lib/bank/rules.ts src/lib/bank/rules.test.ts src/lib/bank/engine.ts src/lib/importers/mt940-camt053-parser.ts src/lib/importers/statement-parser.ts 'src/app/(dashboard)/finance/bank/actions.ts' 'src/app/(dashboard)/finance/bank/page.tsx' 'src/app/(dashboard)/finance/treasury/page.tsx' tests/finance/f34-bank-opening-and-statements.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run src/lib/bank/rules.test.ts src/lib/importers/bank-formats/mt940-camt053-parasut.test.ts tests/importers/statement-mt940-camt053-and-financing.test.ts tests/perf/phase04-connection-and-batch.test.ts tests/perf/phase08-server-pagination.test.tsx tests/unit/wave5a-cfo-unblockers.test.ts",
+      "exit": 0,
+      "test_files": 6,
+      "tests_passed": 98
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f34_verify> DATABASE_URL=<swapped:mas_radar_f34_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f34_verify> DATABASE_URL=<swapped:mas_radar_f34_verify> node .\\node_modules\\vitest\\vitest.mjs run --maxWorkers=1 tests/finance/f34-bank-opening-and-statements.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 6,
+      "tests_skipped": 0
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f34_verify> DATABASE_URL=<swapped:mas_radar_f34_verify> node --import tsx scripts/phase20-verify.ts",
+      "exit": 0,
+      "assertions": 31
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F3.4 değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F4.4",
+        "summary": "SMMM yasal mizan köprüsü ile banka/alt defter/yönetim defteri (102/102.99) dört yönlü mutabakat tolerans ve fark kapatma akışlarının F4.4 kartında doğrulanması."
+      },
+      {
+        "target_card": "F4.5",
+        "summary": "Paraşüt v4 canlı/mock senkronizasyon hattında (src/lib/integrations/parasut/sync.ts) resmi ekstre veya V2 ile önceden yazılmış banka hareketlerine karşı ters yönlü CSG-02 cross_channel_dedupe_hash ve CSG-04 legal_entity_id bağlamasının doğrulanması."
+      }
+    ]
+  }
+}

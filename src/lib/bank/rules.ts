@@ -25,7 +25,7 @@ export function parseStatementAmount(raw: unknown): string | null {
   if (s === "") return null;
 
   // Trailing/leading currency noise and the TR thousands space.
-  s = s.replace(/\s/g, "").replace(/(?:TL|TRY|₺|USD|\$|EUR|€)/gi, "");
+  s = s.replace(/\s/g, "").replace(/(?:TL|TRL|TRY|₺|USD|\$|EUR|€|GBP|£)/gi, "");
   // Accounting negatives: (1.234,56) means -1234.56
   let negative = false;
   if (/^\(.*\)$/.test(s)) {
@@ -137,11 +137,49 @@ export function parseStatementDate(raw: unknown): string | null {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
+/* ── currency normalization & inline detection (CSG-02) ───────────────────────────────── */
+
+/**
+ * Normalize an explicit statement currency code/symbol to a 3-letter ISO-4217 code.
+ *
+ * BLANK != ZERO / Never Fabricate:
+ *   - Empty/null returns `null` (caller uses the target bank account's currency).
+ *   - Unrecognized non-ISO text returns `"INVALID:<raw>"` so `importBankStatement` rejects cleanly
+ *     instead of silently coercing unknown text to `'TRY'`.
+ */
+export function normalizeStatementCurrency(raw: unknown): string | null {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (s === "") return null;
+  const up = s.toUpperCase();
+  if (up === "TL" || up === "TRL" || up === "₺" || up === "TRY") return "TRY";
+  if (up === "$" || up === "USD") return "USD";
+  if (up === "€" || up === "EUR") return "EUR";
+  if (up === "£" || up === "GBP") return "GBP";
+  if (/^[A-Z]{3}$/.test(up)) return up;
+  return `INVALID:${s}`;
+}
+
+/**
+ * Detect an inline currency token attached to a raw amount cell (e.g. `"250,00 USD"`, `"$250.00"`),
+ * so even statements lacking a dedicated currency column cannot sneak foreign amounts into a TRY account.
+ */
+export function detectInlineAmountCurrency(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (s === "") return null;
+  if (s.includes("₺") || /\b(?:TRY|TRL|TL)\b/i.test(s)) return "TRY";
+  if (s.includes("$") || /\bUSD\b/i.test(s)) return "USD";
+  if (s.includes("€") || /\bEUR\b/i.test(s)) return "EUR";
+  if (s.includes("£") || /\bGBP\b/i.test(s)) return "GBP";
+  return null;
+}
+
 /* ── column detection ─────────────────────────────────────────────────────────────────── */
 
 export type StatementField =
   | "txn_date" | "value_date" | "description" | "amount" | "debit" | "credit"
-  | "balance" | "counterparty" | "counterparty_iban" | "reference" | "channel" | "direction";
+  | "balance" | "currency" | "counterparty" | "counterparty_iban" | "reference" | "channel" | "direction";
 
 const HEADER_SYNONYMS: Array<[StatementField, string[]]> = [
   ["value_date", ["valör", "valor", "value date", "valör tarihi"]],
@@ -150,6 +188,7 @@ const HEADER_SYNONYMS: Array<[StatementField, string[]]> = [
   ["credit", ["alacak", "credit", "giren"]],
   ["balance", ["bakiye", "balance", "kalan"]],
   ["amount", ["işlem tutarı", "islem tutari", "tutar", "amount", "meblağ", "meblag"]],
+  ["currency", ["para birimi", "para cinsi", "döviz cinsi", "doviz cinsi", "döviz", "doviz", "currency"]],
   ["counterparty_iban", ["karşı iban", "karsi iban", "iban", "hesap no", "counterparty iban"]],
   ["counterparty", ["karşı taraf", "karsi taraf", "alıcı", "alici", "gönderen", "gonderen", "unvan", "counterparty", "payee"]],
   ["reference", ["referans", "dekont", "reference", "fiş no", "fis no", "işlem no", "islem no"]],

@@ -1,4 +1,5 @@
 import { getPool } from "@/lib/db";
+import { loadReconciliationSummary } from "@/lib/bank/engine";
 import {
   loadCashPositions,
   loadDailyCashMovements,
@@ -97,6 +98,7 @@ export default async function TreasuryPage({
     editableAccounts,
     dailyMovements,
     treasuryOps,
+    bankReconSummary,
   ] = await Promise.all([
     loadCashPositions(pool),
     loadPositionSummary(pool),
@@ -108,7 +110,11 @@ export default async function TreasuryPage({
     loadEditableCashAndBankAccounts(pool),
     loadDailyCashMovements(pool, 30),
     loadTreasuryWorkspaceOps(pool),
+    loadReconciliationSummary(pool).catch(() => []),
   ]);
+  const reconciledAtByAccount = new Map(
+    bankReconSummary.map((r) => [r.bankAccountId, r.lastReconciledAt]),
+  );
   const activeLiquidAccounts = editableAccounts.filter((a) => a.isActive);
   const cardAccounts = editableAccounts.filter(
     (a) => a.isActive && (a.accountType === "credit_card" || a.accountType === "loan" || a.accountType === "bank_account"),
@@ -1119,6 +1125,7 @@ export default async function TreasuryPage({
                   <th className="text-right">Hareketlerden</th>
                   <th className="text-right">Fark</th>
                   <th className="text-right">Bloke</th>
+                  <th>Son mutabakat</th>
                 </tr>
               </thead>
               <tbody>
@@ -1161,11 +1168,16 @@ export default async function TreasuryPage({
                           {formatMoney(p.statedMinusDerived, p.currency)}
                         </span>
                       ) : (
-                        "—"
+                        <span className="font-mono" style={{ color: "var(--pos)" }}>
+                          {formatMoney(0, p.currency)}
+                        </span>
                       )}
                     </td>
                     <td className="text-right tabular-nums" style={{ color: "var(--text-2)" }}>
                       {p.blockedBalance == null ? "—" : formatMoney(p.blockedBalance, p.currency)}
+                    </td>
+                    <td className="font-mono text-xs" style={{ color: "var(--text-2)" }}>
+                      {reconciledAtByAccount.get(p.cashAccountId) ?? "—"}
                     </td>
                   </tr>
                 ))}

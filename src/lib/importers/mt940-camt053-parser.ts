@@ -1,14 +1,30 @@
 // Faz 61 (M-29) — SWIFT MT940 (.mt940 / .sta / .940) & ISO 20022 CAMT.053 (.xml) Bank Statement Parser.
 // Outputs normalized AOA rows compatible with `buildWorksheetFromAoa` & `detectStatementColumns`.
 
+import { decimal } from "@/lib/money";
 import { decodeTurkishCsvBuffer } from "./csv-parser";
 
+export interface StructuredStatementMeta {
+  statementCurrency: string | null;
+  accountIban: string | null;
+  openingBalance: string | null;
+  openingBalanceDate: string | null;
+  closingBalance: string | null;
+  closingBalanceDate: string | null;
+}
+
 export type StructuredStatementParseResult =
-  | { ok: true; rows: string[][]; format: "mt940" | "camt053" }
+  | {
+      ok: true;
+      rows: string[][];
+      format: "mt940" | "camt053";
+      statementMeta: StructuredStatementMeta;
+    }
   | { ok: false; error: string };
 
 const MAX_STRUCTURED_STATEMENT_BYTES = 32 * 1024 * 1024;
 
+// Keep indices 0..7 unchanged (`turkish-bank-connector.ts` destructures indices 0..7); append "Bakiye" at index 8.
 const STATEMENT_HEADER = [
   "Tarih",
   "Valör",
@@ -18,6 +34,7 @@ const STATEMENT_HEADER = [
   "Karşı Taraf",
   "Karşı IBAN",
   "Referans",
+  "Bakiye",
 ];
 
 function isValidIsoCalendarDate(year: number, month: number, day: number): boolean {
@@ -113,9 +130,9 @@ export function parseMt940StatementBuffer(buf: Buffer): StructuredStatementParse
     return { ok: false, error: "MT940 dosyasında hareket satırı (:61:) bulunamadı." };
   }
 
-  // Extract account currency from :60F: or :60M: (e.g. :60F:C260501TRY125000,00)
-  const balMatch = text.match(/:60[FM]:[CD]\d{6}([A-Z]{3})/);
-  const defaultCurrency = balMatch?.[1] ?? "TRY";
+  // Extract explicit account currency from :60F: / :60M: / :62F: / :62M: (never fabricate 'TRY' when absent)
+  const balMatch = text.match(/:6[02][FM]:[CD]\d{6}([A-Z]{3})/);
+  const defaultCurrency: string | null = balMatch?.[1] ?? null;
 
   // Tokenize MT940 tags (`:XX:` or `:XXA:`) at start of line
   const tagRegex = /^:(\d{2}[A-Z]?):(.*)$/gm;
@@ -141,14 +158,53 @@ export function parseMt940StatementBuffer(buf: Buffer): StructuredStatementParse
     if (tail) fields[fields.length - 1].value += " " + tail;
   }
 
-  const rows: string[][] = [STATEMENT_HEADER];
-  let currentCurrency = defaultCurrency;
+  let accountIban: string | null = null;
+  let openingBalance: string | null = null;
+  let openingBalanceDate: string | null = null;
+  let closingBalance: string | null = null;
+  let closingBalanceDate: string | null = null;
+  let currentCurrency: string | null = defaultCurrency;
+
+  const stagedLines: Array<{
+    baseCells: [string, string, string, string, string, string, string, string];
+    signedDecStr: string;
+  }> = [];
 
   for (let i = 0; i < fields.length; i++) {
     const f = fields[i];
+    if (f.tag === "25") {
+      const iban = extractIbanFromText(f.value);
+      if (iban) accountIban = iban;
+      continue;
+    }
     if (f.tag === "60F" || f.tag === "60M") {
-      const ccy = f.value.match(/^[CD]\d{6}([A-Z]{3})/)?.[1];
-      if (ccy) currentCurrency = ccy;
+      const m60 = f.value.match(/^([CD])(\d{6})([A-Z]{3})(\d+(?:[.,]\d+)?)/);
+      if (m60) {
+        currentCurrency = m60[3];
+        if (openingBalance === null || f.tag === "60F") {
+          const dt = yymmddToIso(m60[2]);
+          const unsigned = m60[4].replace(",", ".");
+          const signedBal = decimal(unsigned).times(m60[1] === "D" ? -1 : 1).round(2).toFixed(2);
+          if (openingBalance === null) {
+            openingBalance = signedBal;
+            openingBalanceDate = dt;
+          }
+        }
+      }
+      continue;
+    }
+    if (f.tag === "62F" || f.tag === "62M") {
+      const m62 = f.value.match(/^([CD])(\d{6})([A-Z]{3})(\d+(?:[.,]\d+)?)/);
+      if (m62) {
+        currentCurrency = currentCurrency ?? m62[3];
+        const dt = yymmddToIso(m62[2]);
+        const unsigned = m62[4].replace(",", ".");
+        const signedBal = decimal(unsigned).times(m62[1] === "D" ? -1 : 1).round(2).toFixed(2);
+        if (f.tag === "62F" || closingBalance === null) {
+          closingBalance = signedBal;
+          closingBalanceDate = dt;
+        }
+      }
       continue;
     }
     if (f.tag !== "61") continue;
@@ -166,6 +222,9 @@ export function parseMt940StatementBuffer(buf: Buffer): StructuredStatementParse
     // C = Credit (+), D = Debit (-), RC = Reversal Credit (-), RD = Reversal Debit (+)
     const isPositive = dcMark === "C" || dcMark === "RD";
     const signedAmount = formatSignedDecimalForTurkishSheet(lineMatch[5], isPositive);
+    const signedDecStr = decimal(lineMatch[5].replace(",", "."))
+      .times(isPositive ? 1 : -1)
+      .toString();
 
     const refChunk = (lineMatch[6] ?? "").trim();
     const [custRefRaw, bankRefRaw] = refChunk.split("//");
@@ -185,23 +244,65 @@ export function parseMt940StatementBuffer(buf: Buffer): StructuredStatementParse
     const counterpartyIban = extractIbanFromText(narrative);
     const description = narrative || reference || `MT940 ${dcMark} hareketi`;
 
-    rows.push([
-      txDate,
-      valueDate,
-      signedAmount,
-      currentCurrency,
-      description,
-      nameSub,
-      counterpartyIban,
-      reference,
-    ]);
+    stagedLines.push({
+      baseCells: [
+        txDate,
+        valueDate,
+        signedAmount,
+        currentCurrency ?? "",
+        description,
+        nameSub,
+        counterpartyIban,
+        reference,
+      ],
+      signedDecStr,
+    });
   }
 
-  if (rows.length <= 1) {
+  if (stagedLines.length === 0) {
     return { ok: false, error: "MT940 dosyasında geçerli tutar/tarih içeren :61: satırı ayrıştırılamadı." };
   }
 
-  return { ok: true, rows, format: "mt940" };
+  let runningBalances: string[] | null = null;
+  if (openingBalance !== null) {
+    let cur = decimal(openingBalance);
+    const computed: string[] = [];
+    for (const item of stagedLines) {
+      cur = cur.plus(item.signedDecStr).round(2);
+      const isPos = cur.gte(0);
+      computed.push(formatSignedDecimalForTurkishSheet(cur.abs().toFixed(2), isPos));
+    }
+    if (closingBalance === null || cur.eq(decimal(closingBalance).round(2))) {
+      runningBalances = computed;
+    }
+  }
+
+  const rows: string[][] = [STATEMENT_HEADER];
+  for (let idx = 0; idx < stagedLines.length; idx++) {
+    const balCell =
+      runningBalances?.[idx] ??
+      (idx === stagedLines.length - 1 && closingBalance !== null
+        ? formatSignedDecimalForTurkishSheet(
+            decimal(closingBalance).abs().toFixed(2),
+            decimal(closingBalance).gte(0),
+          )
+        : "");
+    rows.push([...stagedLines[idx].baseCells, balCell]);
+  }
+
+  return {
+    ok: true,
+    rows,
+    format: "mt940",
+    statementMeta: {
+      statementCurrency: currentCurrency ?? defaultCurrency,
+      accountIban,
+      openingBalance,
+      openingBalanceDate,
+      closingBalance,
+      closingBalanceDate,
+    },
+  };
 }
 
 /**
@@ -229,13 +330,57 @@ export function parseCamt053StatementBuffer(buf: Buffer): StructuredStatementPar
     };
   }
 
-  const stmtCurrency =
-    xml.match(
-      /<(?:[a-zA-Z0-9_]+:)?Acct[\s\S]*?<(?:[a-zA-Z0-9_]+:)?Ccy>([A-Z]{3})<\/(?:[a-zA-Z0-9_]+:)?Ccy>/i,
-    )?.[1] ?? "TRY";
+  const acctSection =
+    xml.match(/<(?:[a-zA-Z0-9_]+:)?Acct(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?Acct>/i)?.[1] ?? "";
+  const accountIbanRaw = extractXmlTag(acctSection, "IBAN");
+  const accountIban = accountIbanRaw ? accountIbanRaw.replace(/\s+/g, "").toUpperCase() : null;
+  let stmtCurrency: string | null =
+    acctSection.match(/<(?:[a-zA-Z0-9_]+:)?Ccy>\s*([A-Z]{3})\s*<\/(?:[a-zA-Z0-9_]+:)?Ccy>/i)?.[1] ?? null;
+
+  let openingBalance: string | null = null;
+  let openingBalanceDate: string | null = null;
+  let closingBalance: string | null = null;
+  let closingBalanceDate: string | null = null;
+  let hasClbd = false;
+
+  const balRegex = /<(?:[a-zA-Z0-9_]+:)?Bal(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?Bal>/gi;
+  let balMatch: RegExpExecArray | null;
+  while ((balMatch = balRegex.exec(xml)) !== null) {
+    const balBlock = balMatch[1];
+    const tpCode = (extractXmlTag(balBlock, "Cd") ?? extractXmlTag(balBlock, "Prtry") ?? "").toUpperCase();
+    const balAmtMatch = balBlock.match(
+      /<(?:[a-zA-Z0-9_]+:)?Amt(?:\s+[^>]*Ccy=["']([A-Z]{3})["'][^>]*)?>\s*([0-9]+(?:[.,][0-9]+)?)\s*<\/(?:[a-zA-Z0-9_]+:)?Amt>/i,
+    );
+    if (!balAmtMatch) continue;
+    if (!stmtCurrency && balAmtMatch[1]) {
+      stmtCurrency = balAmtMatch[1];
+    }
+    const balCdtDbt = (extractXmlTag(balBlock, "CdtDbtInd") ?? "CRDT").toUpperCase();
+    const isBalCredit = !balCdtDbt.startsWith("DBIT");
+    const signedBal = decimal(balAmtMatch[2].replace(",", "."))
+      .times(isBalCredit ? 1 : -1)
+      .round(2)
+      .toFixed(2);
+    const balDate =
+      balBlock.match(/<(?:[a-zA-Z0-9_]+:)?Dt(?:\s[^>]*)?>\s*(\d{4}-\d{2}-\d{2})\b/i)?.[1] ??
+      balBlock.match(/<(?:[a-zA-Z0-9_]+:)?DtTm(?:\s[^>]*)?>\s*(\d{4}-\d{2}-\d{2})/i)?.[1] ??
+      null;
+
+    if ((tpCode === "OPBD" || tpCode === "PRCD") && openingBalance === null) {
+      openingBalance = signedBal;
+      openingBalanceDate = balDate;
+    } else if (tpCode === "CLBD" || (tpCode === "CLAV" && !hasClbd)) {
+      closingBalance = signedBal;
+      closingBalanceDate = balDate;
+      if (tpCode === "CLBD") hasClbd = true;
+    }
+  }
 
   const entryRegex = /<(?:[a-zA-Z0-9_]+:)?Ntry(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?Ntry>/gi;
-  const rows: string[][] = [STATEMENT_HEADER];
+  const stagedLines: Array<{
+    baseCells: [string, string, string, string, string, string, string, string];
+    signedDecStr: string;
+  }> = [];
   let entryMatch: RegExpExecArray | null;
 
   while ((entryMatch = entryRegex.exec(xml)) !== null) {
@@ -245,11 +390,17 @@ export function parseCamt053StatementBuffer(buf: Buffer): StructuredStatementPar
     );
     if (!amtTagMatch) continue;
 
-    const currency = amtTagMatch[1] || stmtCurrency;
+    const currency = amtTagMatch[1] || stmtCurrency || "";
+    if (!stmtCurrency && amtTagMatch[1]) {
+      stmtCurrency = amtTagMatch[1];
+    }
     const cdtDbt = extractXmlTag(block, "CdtDbtInd")?.toUpperCase() ?? "CRDT";
     const rvsl = extractXmlTag(block, "RvslInd")?.toLowerCase() === "true";
     const isCredit = cdtDbt.startsWith("CRDT") ? !rvsl : rvsl;
     const signedAmount = formatSignedDecimalForTurkishSheet(amtTagMatch[2], isCredit);
+    const signedDecStr = decimal(amtTagMatch[2].replace(",", "."))
+      .times(isCredit ? 1 : -1)
+      .toString();
 
     const bookgBlock =
       block.match(/<(?:[a-zA-Z0-9_]+:)?BookgDt>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?BookgDt>/i)?.[1] ?? "";
@@ -291,21 +442,63 @@ export function parseCamt053StatementBuffer(buf: Buffer): StructuredStatementPar
       ((isCredit ? dbtrIban : cdtrIban) ?? dbtrIban ?? cdtrIban ?? "").replace(/\s+/g, "").toUpperCase();
     const description = ustrd || counterparty || acctSvcrRef || `CAMT.053 ${cdtDbt}`;
 
-    rows.push([
-      txDate,
-      valDate,
-      signedAmount,
-      currency,
-      description,
-      counterparty,
-      counterpartyIban,
-      acctSvcrRef === "NOTPROVIDED" ? "" : acctSvcrRef,
-    ]);
+    stagedLines.push({
+      baseCells: [
+        txDate,
+        valDate,
+        signedAmount,
+        currency,
+        description,
+        counterparty,
+        counterpartyIban,
+        acctSvcrRef === "NOTPROVIDED" ? "" : acctSvcrRef,
+      ],
+      signedDecStr,
+    });
   }
 
-  if (rows.length <= 1) {
+  if (stagedLines.length === 0) {
     return { ok: false, error: "CAMT.053 XML içinde ayrıştırılabilir <Ntry> banka hareketi bulunamadı." };
   }
 
-  return { ok: true, rows, format: "camt053" };
+  let runningBalances: string[] | null = null;
+  if (openingBalance !== null) {
+    let cur = decimal(openingBalance);
+    const computed: string[] = [];
+    for (const item of stagedLines) {
+      cur = cur.plus(item.signedDecStr).round(2);
+      const isPos = cur.gte(0);
+      computed.push(formatSignedDecimalForTurkishSheet(cur.abs().toFixed(2), isPos));
+    }
+    if (closingBalance === null || cur.eq(decimal(closingBalance).round(2))) {
+      runningBalances = computed;
+    }
+  }
+
+  const rows: string[][] = [STATEMENT_HEADER];
+  for (let idx = 0; idx < stagedLines.length; idx++) {
+    const balCell =
+      runningBalances?.[idx] ??
+      (idx === stagedLines.length - 1 && closingBalance !== null
+        ? formatSignedDecimalForTurkishSheet(
+            decimal(closingBalance).abs().toFixed(2),
+            decimal(closingBalance).gte(0),
+          )
+        : "");
+    rows.push([...stagedLines[idx].baseCells, balCell]);
+  }
+
+  return {
+    ok: true,
+    rows,
+    format: "camt053",
+    statementMeta: {
+      statementCurrency: stmtCurrency,
+      accountIban,
+      openingBalance,
+      openingBalanceDate,
+      closingBalance,
+      closingBalanceDate,
+    },
+  };
 }

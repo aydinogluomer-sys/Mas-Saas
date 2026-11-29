@@ -7,7 +7,9 @@ import {
   SUGGESTION_THRESHOLD,
   classifyTransaction,
   dedupeKey,
+  detectInlineAmountCurrency,
   detectStatementColumns,
+  normalizeStatementCurrency,
   parseStatementAmount,
   parseStatementDate,
   rankCandidates,
@@ -162,6 +164,35 @@ describe("detectStatementColumns", () => {
     expect(statementColumnsUsable({ txn_date: "A", debit: "B" })).toBe(true);
     expect(statementColumnsUsable({ txn_date: "A" })).toBe(false);
     expect(statementColumnsUsable({ amount: "B" })).toBe(false);
+  });
+
+  it("maps currency columns without stealing 'Döviz Tutarı' from amount", () => {
+    const cols = detectStatementColumns({
+      A: "İşlem Tarihi",
+      B: "Döviz Tutarı",
+      C: "Para Birimi",
+      D: "Bakiye",
+    });
+    expect(cols.txn_date).toBe("A");
+    expect(cols.amount).toBe("B");
+    expect(cols.currency).toBe("C");
+    expect(cols.balance).toBe("D");
+  });
+
+  it("normalizes statement currencies without fabricating TRY on blank/invalid values", () => {
+    expect(normalizeStatementCurrency(null)).toBeNull();
+    expect(normalizeStatementCurrency("  ")).toBeNull();
+    expect(normalizeStatementCurrency("TL")).toBe("TRY");
+    expect(normalizeStatementCurrency("TRL")).toBe("TRY");
+    expect(normalizeStatementCurrency("usd")).toBe("USD");
+    expect(normalizeStatementCurrency("€")).toBe("EUR");
+    expect(normalizeStatementCurrency("£")).toBe("GBP");
+    expect(normalizeStatementCurrency("ALTIN")).toBe("INVALID:ALTIN");
+    expect(detectInlineAmountCurrency("250,00 USD")).toBe("USD");
+    expect(detectInlineAmountCurrency("$1,250.00")).toBe("USD");
+    expect(detectInlineAmountCurrency("£500.00")).toBe("GBP");
+    expect(detectInlineAmountCurrency("1.250,00")).toBeNull();
+    expect(parseStatementAmount("£1.250,50")).toBe("1250.50");
   });
 });
 

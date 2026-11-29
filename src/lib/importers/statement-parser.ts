@@ -1,7 +1,11 @@
 // Faz 20 / Faz 41 (B1) / Faz 61 (M-29) — bank statement parsing (.xlsx, .csv/.txt/.tsv, SWIFT .mt940/.sta/.940, ISO 20022 CAMT.053 .xml).
 
 import { decodeTurkishCsvBuffer, detectCsvDelimiter, parseCsvStatementBuffer } from "./csv-parser";
-import { parseCamt053StatementBuffer, parseMt940StatementBuffer } from "./mt940-camt053-parser";
+import {
+  parseCamt053StatementBuffer,
+  parseMt940StatementBuffer,
+  type StructuredStatementMeta,
+} from "./mt940-camt053-parser";
 import { buildWorksheetFromAoa, type ParsedWorkbook } from "./row-utils";
 import { safeParseWorkbookBuffer } from "./workbook-parser";
 
@@ -13,6 +17,7 @@ export function detectDelimiter(text: string): string | null {
 }
 
 export type StatementFormat = "xlsx" | "csv" | "mt940" | "camt053";
+export type { StructuredStatementMeta };
 
 export type StatementParseResult =
   | {
@@ -20,6 +25,7 @@ export type StatementParseResult =
       workbook: ParsedWorkbook;
       fileSize: number;
       format: StatementFormat;
+      statementMeta?: StructuredStatementMeta;
     }
   | {
       ok: false;
@@ -77,6 +83,7 @@ export async function safeParseStatementBuffer(
       workbook: { SheetNames: ["Sheet1"], Sheets: { Sheet1: sheet } },
       fileSize: buf.length,
       format: "mt940",
+      statementMeta: mt.statementMeta,
     };
   }
 
@@ -97,6 +104,7 @@ export async function safeParseStatementBuffer(
       workbook: { SheetNames: ["Sheet1"], Sheets: { Sheet1: sheet } },
       fileSize: buf.length,
       format: "camt053",
+      statementMeta: camt.statementMeta,
     };
   }
 

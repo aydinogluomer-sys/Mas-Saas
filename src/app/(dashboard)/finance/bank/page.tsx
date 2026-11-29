@@ -155,14 +155,19 @@ export default async function BankPage({
                   <th className="text-right">Giriş</th>
                   <th className="text-right">Çıkış</th>
                   <th className="text-right">Net</th>
+                  <th className="text-right">Beyan − Türetilen</th>
                   <th>Son ekstre</th>
+                  <th>Son mutabakat</th>
                   <th className="text-right">İşlem</th>
                 </tr>
               </thead>
               <tbody>
                 {summary.map((s) => (
                   <tr key={s.bankAccountId} className="border-t border-line-faint">
-                    <td className="py-2">{s.accountName}</td>
+                    <td className="py-2">
+                      <span>{s.accountName}</span>{" "}
+                      <span className="font-mono text-[11px] text-tone-3">({s.currency})</span>
+                    </td>
                     <td className="font-mono text-[11px] text-tone-3">{s.iban || "—"}</td>
                     <td className="text-right tabular-nums">{s.transactionCount}</td>
                     <td className="text-right tabular-nums">
@@ -172,10 +177,22 @@ export default async function BankPage({
                     </td>
                     <td className="text-right tabular-nums">{s.matchedCount}</td>
                     <td className="text-right tabular-nums text-pos">{s.reconciledCount}</td>
-                    <td className="text-right font-mono tabular-nums text-pos">{fmtTL(s.inflowTotal)}</td>
-                    <td className="text-right font-mono tabular-nums text-neg">{fmtTL(s.outflowTotal)}</td>
-                    <td className="text-right font-mono tabular-nums">{fmtTL(s.netTotal)}</td>
-                    <td className="text-tone-3">{s.lastStatementDate ?? "—"}</td>
+                    <td className="text-right font-mono tabular-nums text-pos">{formatMoney(s.inflowTotal, s.currency)}</td>
+                    <td className="text-right font-mono tabular-nums text-neg">{formatMoney(s.outflowTotal, s.currency)}</td>
+                    <td className="text-right font-mono tabular-nums">{formatMoney(s.netTotal, s.currency)}</td>
+                    <td className="text-right font-mono tabular-nums">
+                      {!s.openingKnown ? (
+                        <span className="font-sans text-xs text-warn">açılış eksik</span>
+                      ) : s.statedMinusDerived == null ? (
+                        <span className="font-sans text-xs text-tone-3">beyan yok</span>
+                      ) : Math.abs(s.statedMinusDerived) > 0.01 ? (
+                        <span className="text-warn">{formatMoney(s.statedMinusDerived, s.currency)}</span>
+                      ) : (
+                        <span className="text-pos">{formatMoney(0, s.currency)}</span>
+                      )}
+                    </td>
+                    <td className="font-mono text-xs text-tone-3">{s.lastStatementDate ?? "—"}</td>
+                    <td className="font-mono text-xs text-tone-3">{s.lastReconciledAt ?? "—"}</td>
                     <td className="text-right">
                       {s.matchedCount > 0 ? (
                         <form action={reconcileAccountAction} className="inline">
@@ -483,6 +500,9 @@ export default async function BankPage({
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="flex flex-wrap items-baseline gap-2">
                       <span className="font-mono text-xs text-tone-3">{t.txnDate}</span>
+                      {t.valueDate && t.valueDate !== t.txnDate && (
+                        <span className="font-mono text-[11px] text-tone-3">(valör: {t.valueDate})</span>
+                      )}
                       <span className="text-xs" style={{ color: "var(--text-2)" }}>
                         [{t.accountName} · {t.currency}]
                       </span>
@@ -669,6 +689,9 @@ export default async function BankPage({
                 <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-tone-3">{r.txnDate}</span>
+                    {r.valueDate && r.valueDate !== r.txnDate && (
+                      <span className="font-mono text-[11px] text-tone-3">(valör: {r.valueDate})</span>
+                    )}
                     <span style={{ color: "var(--text-2)" }}>
                       [{r.accountName} · {r.currency}]
                     </span>
@@ -684,7 +707,7 @@ export default async function BankPage({
                       }
                     >
                       {r.status === "reconciled"
-                        ? "mutabık"
+                        ? `mutabık${r.reconciledAt ? ` · ${r.reconciledAt}` : ""}`
                         : r.status === "matched"
                           ? `eşleşti (${TARGET_TABLE_TR[r.matchedEntityTable ?? ""] ?? r.matchedEntityTable ?? "hedef"})`
                           : `yok sayıldı${r.ignoredReason ? `: ${r.ignoredReason}` : ""}`}

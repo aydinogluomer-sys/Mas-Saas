@@ -15,9 +15,15 @@ import { resolvePromisesForPaidInvoicesWithClient } from "@/lib/receivables/engi
 import { parseOrThrow } from "@/lib/validation";
 import { cellsToRows, decodeRange, sha256, sheetCells, hashRow, type RowJson } from "@/lib/importers/row-utils";
 import {
+  computeCrossChannelDedupeHash,
+  normalizeRefToken,
+} from "@/lib/integrations/parasut/mappers";
+import {
   classifyTransaction,
   dedupeKey,
+  detectInlineAmountCurrency,
   detectStatementColumns,
+  normalizeStatementCurrency,
   parseStatementDate,
   resolveSignedAmount,
   scoreMatch,
@@ -127,6 +133,8 @@ export interface StatementImportResult {
   workbookId: string;
   error?: string;
   format?: "xlsx" | "csv" | "mt940" | "camt053";
+  currency?: string;
+  statedClosingBalance?: number | null;
   rowsSeen: number;
   inserted: number;
   duplicates: number;
@@ -161,11 +169,37 @@ export async function importBankStatement(
   try {
     await client.query("begin");
 
-    const acct = await client.query(
-      `select cash_account_id from public.bank_accounts where cash_account_id=$1`, [bankAccountId]);
+    const acct = await client.query<{
+      cash_account_id: string;
+      account_name: string;
+      account_currency: string;
+      legal_entity_id: string | null;
+      iban: string | null;
+      iban_normalized: string | null;
+    }>(
+      `select ba.cash_account_id::text as cash_account_id,
+              ca.name as account_name,
+              ca.currency as account_currency,
+              ca.legal_entity_id::text as legal_entity_id,
+              ba.iban,
+              ba.iban_normalized
+         from public.bank_accounts ba
+         join public.cash_accounts ca on ca.id = ba.cash_account_id
+        where ba.cash_account_id = $1`,
+      [bankAccountId],
+    );
     if (acct.rowCount === 0) {
       throw new DomainError("Bu kasa hesabı için banka hesabı tanımlı değil — önce IBAN/şube bilgisi girin.");
     }
+    const acctRow = acct.rows[0];
+    const normalizedAccountCurrency = normalizeStatementCurrency(acctRow.account_currency);
+    if (!normalizedAccountCurrency || normalizedAccountCurrency.startsWith("INVALID:")) {
+      throw new DomainError(
+        "VALIDATION",
+        `Banka hesabının (${acctRow.account_name}) para birimi geçersiz (${String(acctRow.account_currency)}).`,
+      );
+    }
+    const accountCurrency = normalizedAccountCurrency;
 
     const wb = await client.query<{ id: string }>(
       `insert into public.source_workbooks (original_filename, file_sha256, status, imported_by)
@@ -259,10 +293,105 @@ export async function importBankStatement(
       return { ok: false, workbookId, error: err, format: parsed.format, rowsSeen: rows.length, inserted: 0, duplicates: 0, skipped: 0, skippedReasons: [] };
     }
 
+    // CSG-02: Validate statement header & row currencies against `cash_accounts.currency` BEFORE
+    // writing any domain rows. Foreign currency statements must never silently default to 'TRY'
+    // or pollute an account of another currency.
+    let currencyFailureMessage: string | null = null;
+    let detectedMismatchCurrency: string | null = null;
+
+    if (parsed.statementMeta?.statementCurrency) {
+      const normMetaCcy = normalizeStatementCurrency(parsed.statementMeta.statementCurrency);
+      if (normMetaCcy && normMetaCcy.startsWith("INVALID:")) {
+        detectedMismatchCurrency = normMetaCcy.slice("INVALID:".length);
+        currencyFailureMessage =
+          `Geçersiz ekstre para birimi (${detectedMismatchCurrency}): varsayılan para birimi uydurulmaz.`;
+      } else if (normMetaCcy && normMetaCcy !== accountCurrency) {
+        detectedMismatchCurrency = normMetaCcy;
+        currencyFailureMessage =
+          `Para birimi uyumsuzluğu: seçilen banka hesabı (${acctRow.account_name}) ${accountCurrency}, ` +
+          `yüklenen ekstre ${normMetaCcy}. Farklı para birimli ekstre kaydedilemez.`;
+      }
+    }
+
+    if (!currencyFailureMessage) {
+      for (const row of rows) {
+        if (row.rowIndex <= headerRowIndex) continue;
+        const rawCcyCell = text(cell(row.cells, columns.currency));
+        const inlineCcy =
+          detectInlineAmountCurrency(cell(row.cells, columns.amount)) ??
+          detectInlineAmountCurrency(cell(row.cells, columns.debit)) ??
+          detectInlineAmountCurrency(cell(row.cells, columns.credit));
+        const explicitCcy = normalizeStatementCurrency(rawCcyCell ?? inlineCcy);
+        if (!explicitCcy) continue;
+        if (explicitCcy.startsWith("INVALID:")) {
+          detectedMismatchCurrency = explicitCcy.slice("INVALID:".length);
+          currencyFailureMessage =
+            `Geçersiz ekstre para birimi (satır ${row.rowIndex}: '${detectedMismatchCurrency}'): ` +
+            `varsayılan para birimi uydurulmaz.`;
+          break;
+        }
+        if (explicitCcy !== accountCurrency) {
+          detectedMismatchCurrency = explicitCcy;
+          currencyFailureMessage =
+            `Para birimi uyumsuzluğu (satır ${row.rowIndex}): seçilen banka hesabı (${acctRow.account_name}) ` +
+            `${accountCurrency}, ekstre satırı ${explicitCcy}. Farklı para birimli ekstre kaydedilemez.`;
+          break;
+        }
+      }
+    }
+
+    if (currencyFailureMessage) {
+      await client.query(
+        `update public.source_workbooks set status='failed', parse_error=$2 where id=$1`,
+        [workbookId, currencyFailureMessage],
+      );
+      await audit(client, {
+        actor: actorId,
+        action: "import_bank_statement_failed",
+        entityTable: "source_workbooks",
+        entityId: workbookId,
+        after: {
+          filename: originalFilename,
+          format: parsed.format,
+          bankAccountId,
+          accountCurrency,
+          detectedStatementCurrency: detectedMismatchCurrency,
+          error: currencyFailureMessage,
+        },
+      });
+      await client.query("commit");
+      return {
+        ok: false,
+        workbookId,
+        error: currencyFailureMessage,
+        format: parsed.format,
+        currency: accountCurrency,
+        rowsSeen: rows.length,
+        inserted: 0,
+        duplicates: 0,
+        skipped: 0,
+        skippedReasons: [currencyFailureMessage],
+      };
+    }
+
+    // Load company IBANs so inter-account transfers are classified consistently as `own_transfer`.
+    const ownIbansRes = await client.query<{ iban: string }>(
+      `select replace(upper(iban), ' ', '') as iban
+         from public.bank_accounts
+        where iban is not null and btrim(iban) <> ''`,
+    );
+    const ownIbans = new Set<string>(ownIbansRes.rows.map((r) => r.iban));
+    const currentAccountIban = (acctRow.iban_normalized ?? acctRow.iban ?? "")
+      .replace(/\s+/g, "")
+      .toUpperCase() || null;
+
     let inserted = 0;
     let duplicates = 0;
     let skipped = 0;
     const skippedReasons: string[] = [];
+    const consumedCrossIds = new Set<string>();
+    let latestRowBalance: string | null = null;
+    let latestRowBalanceDate: string | null = null;
 
     for (const row of rows) {
       if (row.rowIndex <= headerRowIndex) continue;
@@ -289,57 +418,220 @@ export async function importBankStatement(
         [workbookId, sheetId, row.rowIndex, JSON.stringify(row.cells), hashRow(row.cells)],
       );
 
+      const valueDate = parseStatementDate(cell(row.cells, columns.value_date));
       const description = text(cell(row.cells, columns.description)) ?? "";
       const counterparty = text(cell(row.cells, columns.counterparty));
+      const rawCounterpartyIban = text(cell(row.cells, columns.counterparty_iban));
+      const normalizedCounterpartyIban = rawCounterpartyIban
+        ? rawCounterpartyIban.replace(/\s+/g, "").toUpperCase()
+        : null;
       const reference = text(cell(row.cells, columns.reference));
-      const classification = classifyTransaction({ description, counterparty, amount: signed });
-      const hash = dedupeKey({ txnDate, amount: signed, description, reference });
+      const effectiveChannel = text(cell(row.cells, columns.channel)) ?? parsed.format;
+      const balanceAfter = resolveSignedAmount({ amount: cell(row.cells, columns.balance) });
 
-      const ins = await client.query(
-        `insert into public.bank_transactions
-           (bank_account_id, source_workbook_id, source_sheet_id, source_row_id,
-            txn_date, value_date, description, counterparty_name_raw, counterparty_iban_raw,
-            reference_no, channel, amount, balance_after, category, category_rule, dedupe_hash)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::numeric,$13::numeric,$14,$15,$16)
-         on conflict (bank_account_id, dedupe_hash) do nothing`,
+      if (balanceAfter != null && (latestRowBalanceDate === null || txnDate >= latestRowBalanceDate)) {
+        latestRowBalance = balanceAfter;
+        latestRowBalanceDate = txnDate;
+      }
+
+      const classification = classifyTransaction({ description, counterparty, amount: signed });
+      const isOwnTransfer =
+        Boolean(
+          normalizedCounterpartyIban &&
+            ownIbans.has(normalizedCounterpartyIban) &&
+            normalizedCounterpartyIban !== currentAccountIban,
+        ) || classification.category === "own_transfer";
+      const transactionKind = isOwnTransfer
+        ? "own_transfer"
+        : classification.category === "bank_fee"
+          ? "bank_fee"
+          : classification.category === "tax"
+            ? "tax_payment"
+            : classification.category === "salary"
+              ? "payroll"
+              : "standard";
+
+      const hash = dedupeKey({ txnDate, amount: signed, description, reference });
+      const crossHash = computeCrossChannelDedupeHash({
+        bankAccountId,
+        txnDate,
+        amount: signed,
+        currency: accountCurrency,
+        reference,
+      });
+      const normRef = normalizeRefToken(reference);
+
+      const upsertRes = await client.query<{
+        inserted_id: string | null;
+        existing_id: string | null;
+      }>(
+        `with existing_match as (
+           select bt.id
+             from public.bank_transactions bt
+            where bt.bank_account_id = $1
+              and (
+                bt.dedupe_hash = $16
+                or (
+                  not (bt.id = any($19::uuid[]))
+                  and coalesce(bt.channel, '') <> $11
+                  and (
+                    bt.cross_channel_dedupe_hash = $17
+                    or (
+                      bt.cross_channel_dedupe_hash is null
+                      and bt.txn_date = $5::date
+                      and bt.amount = $12::numeric
+                      and bt.currency = $18
+                      and (
+                        bt.channel = 'parasut_api'
+                        or ($20::text <> '' and regexp_replace(upper(coalesce(bt.reference_no, '')), '[^A-Z0-9]', '', 'g') = $20::text)
+                        or ($20::text = '' and coalesce(bt.reference_no, '') = '')
+                      )
+                    )
+                  )
+                )
+              )
+            order by (bt.dedupe_hash = $16) desc, (bt.cross_channel_dedupe_hash = $17) desc, bt.created_at asc
+            limit 1
+         ),
+         backfilled as (
+           update public.bank_transactions bt
+              set cross_channel_dedupe_hash = coalesce(bt.cross_channel_dedupe_hash, $17),
+                  balance_after = coalesce(bt.balance_after, $13::numeric),
+                  value_date = coalesce(bt.value_date, $6::date)
+             from existing_match em
+            where bt.id = em.id
+              and (
+                bt.cross_channel_dedupe_hash is null
+                or (bt.balance_after is null and $13::numeric is not null)
+                or (bt.value_date is null and $6::date is not null)
+              )
+           returning bt.id
+         ),
+         inserted_row as (
+           insert into public.bank_transactions
+             (bank_account_id, source_workbook_id, source_sheet_id, source_row_id,
+              txn_date, value_date, description, counterparty_name_raw, counterparty_iban_raw,
+              reference_no, channel, amount, currency, balance_after,
+              category, category_rule, transaction_kind, dedupe_hash, cross_channel_dedupe_hash, legal_entity_id)
+           select $1, $2, $3, $4,
+                  $5::date, $6::date, $7, $8, $9,
+                  $10, $11, $12::numeric, $18, $13::numeric,
+                  $14, $15, $21, $16, $17, coalesce($22::uuid, public.current_legal_entity_id())
+            where not exists (select 1 from existing_match)
+           on conflict (bank_account_id, dedupe_hash) do nothing
+           returning id
+         )
+         select (select id::text from inserted_row) as inserted_id,
+                (select id::text from existing_match) as existing_id`,
         [
-          bankAccountId, workbookId, sheetId, importRow.rows[0].id,
-          txnDate, parseStatementDate(cell(row.cells, columns.value_date)),
-          description, counterparty, text(cell(row.cells, columns.counterparty_iban)),
-          reference, text(cell(row.cells, columns.channel)),
-          signed, resolveSignedAmount({ amount: cell(row.cells, columns.balance) }),
-          classification.category, classification.rule, hash,
+          bankAccountId,
+          workbookId,
+          sheetId,
+          importRow.rows[0].id,
+          txnDate,
+          valueDate,
+          description,
+          counterparty,
+          rawCounterpartyIban,
+          reference,
+          effectiveChannel,
+          signed,
+          balanceAfter,
+          classification.category,
+          classification.rule,
+          hash,
+          crossHash,
+          accountCurrency,
+          Array.from(consumedCrossIds),
+          normRef,
+          transactionKind,
+          acctRow.legal_entity_id,
         ],
       );
-      if ((ins.rowCount ?? 0) > 0) inserted++;
-      else duplicates++;
+
+      const insRow = upsertRes.rows[0];
+      if (insRow?.inserted_id) {
+        inserted++;
+      } else {
+        if (insRow?.existing_id) {
+          consumedCrossIds.add(insRow.existing_id);
+        }
+        duplicates++;
+      }
     }
+
+    const effectiveClosingBalance =
+      parsed.statementMeta?.closingBalance ?? latestRowBalance;
+    const effectiveClosingDate =
+      parsed.statementMeta?.closingBalanceDate ?? latestRowBalanceDate;
 
     await client.query(
       `update public.source_workbooks set status='parsed', notes=$2 where id=$1`,
-      [workbookId, `bank_statement rows=${rows.length} inserted=${inserted} duplicates=${duplicates} skipped=${skipped}`],
+      [
+        workbookId,
+        `bank_statement(${parsed.format},${accountCurrency}) rows=${rows.length} inserted=${inserted} duplicates=${duplicates} skipped=${skipped}`,
+      ],
     );
     await client.query(
-      `update public.bank_accounts set last_statement_date = greatest(
-         coalesce(last_statement_date, '1900-01-01'::date),
-         coalesce((select max(txn_date) from public.bank_transactions where bank_account_id=$1), '1900-01-01'::date))
-       where cash_account_id=$1`,
-      [bankAccountId],
+      `update public.bank_accounts
+          set last_statement_date = greatest(
+                coalesce(last_statement_date, '1900-01-01'::date),
+                coalesce((select max(txn_date) from public.bank_transactions where bank_account_id = $1), '1900-01-01'::date)
+              ),
+              available_balance = case
+                when $2::numeric is not null
+                     and $3::date is not null
+                     and (balance_as_of is null or $3::date >= balance_as_of)
+                then $2::numeric
+                else available_balance
+              end,
+              balance_as_of = case
+                when $2::numeric is not null
+                     and $3::date is not null
+                     and (balance_as_of is null or $3::date >= balance_as_of)
+                then $3::date
+                else balance_as_of
+              end,
+              updated_at = now()
+        where cash_account_id = $1`,
+      [bankAccountId, effectiveClosingBalance, effectiveClosingDate],
     );
+
+    const statedClosingNum = moneyOrNull(effectiveClosingBalance);
 
     await audit(client, {
       actor: actorId, action: "import_bank_statement", entityTable: "bank_transactions", entityId: null,
       after: {
-        workbookId, bankAccountId, filename: originalFilename, format: parsed.format,
-        rowsSeen: rows.length, inserted, duplicates, skipped,
+        workbookId,
+        bankAccountId,
+        filename: originalFilename,
+        format: parsed.format,
+        currency: accountCurrency,
+        statedClosingBalance: statedClosingNum,
+        statedClosingDate: effectiveClosingDate,
+        rowsSeen: rows.length,
+        inserted,
+        duplicates,
+        skipped,
       },
     });
 
     await client.query("commit");
-    return { ok: true, workbookId, format: parsed.format, rowsSeen: rows.length, inserted, duplicates, skipped, skippedReasons };
+    return {
+      ok: true,
+      workbookId,
+      format: parsed.format,
+      currency: accountCurrency,
+      statedClosingBalance: statedClosingNum,
+      rowsSeen: rows.length,
+      inserted,
+      duplicates,
+      skipped,
+      skippedReasons,
+    };
   } catch (e) {
-    await client.query("rollback");
-    throw e;
+    await client.query("rollback").catch(() => undefined);
+    translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1543,8 +1835,8 @@ export async function reconcileTransaction(pool: Pool, transactionId: string, ac
     });
     await client.query("commit");
   } catch (e) {
-    await client.query("rollback");
-    throw e;
+    await client.query("rollback").catch(() => undefined);
+    translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1554,34 +1846,39 @@ export async function reconcileBankAccount(
   pool: Pool,
   bankAccountId: string,
   actorId: string,
-): Promise<{ reconciledCount: number }> {
+): Promise<{ reconciledCount: number; reconciledAt: string | null }> {
   const parsedAccountId = parseOrThrow(z.uuid(), bankAccountId, "Banka hesabı kimliği");
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const upd = await client.query<{ id: string }>(
+    const upd = await client.query<{
+      id: string;
+      reconciled_at_iso: string;
+    }>(
       `update public.bank_transactions
           set status = 'reconciled', reconciled_at = now()
         where bank_account_id = $1 and status = 'matched'
-        returning id::text as id`,
+        returning id::text as id,
+                  to_char(reconciled_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as reconciled_at_iso`,
       [parsedAccountId],
     );
     const reconciledCount = upd.rowCount ?? 0;
     if (reconciledCount === 0) {
       throw new DomainError("CONFLICT", "Bu hesapta mutabakata alınacak eşleştirilmiş hareket bulunmuyor.");
     }
+    const reconciledAt = upd.rows[0]?.reconciled_at_iso ?? null;
     await audit(client, {
       actor: actorId,
       action: "reconcile_bank_account",
       entityTable: "bank_accounts",
       entityId: parsedAccountId,
-      after: { reconciledCount },
+      after: { reconciledCount, reconciledAt },
     });
     await client.query("commit");
-    return { reconciledCount };
+    return { reconciledCount, reconciledAt };
   } catch (e) {
-    await client.query("rollback");
-    throw e;
+    await client.query("rollback").catch(() => undefined);
+    translatePeriodLockError(e);
   } finally {
     client.release();
   }
@@ -1681,7 +1978,8 @@ async function loadTargetDetailsMap(
 
 export async function loadUnmatchedQueue(pool: Pool, limit = 50, offset = 0) {
   const r = await pool.query(
-    `select q.id::text, q.account_name, to_char(q.txn_date,'YYYY-MM-DD') as txn_date, q.description,
+    `select q.id::text, q.account_name, to_char(q.txn_date,'YYYY-MM-DD') as txn_date,
+            to_char(bt.value_date,'YYYY-MM-DD') as value_date, q.description,
             q.counterparty_name_raw, q.amount, q.direction, q.category, q.category_rule, q.status,
             q.open_candidate_count, q.best_confidence,
             coalesce(bt.currency, ca.currency, 'TRY') as currency
@@ -1695,6 +1993,7 @@ export async function loadUnmatchedQueue(pool: Pool, limit = 50, offset = 0) {
     id: x.id as string,
     accountName: x.account_name as string,
     txnDate: x.txn_date as string,
+    valueDate: (x.value_date as string | null) ?? null,
     description: (x.description as string | null) ?? null,
     counterparty: (x.counterparty_name_raw as string | null) ?? null,
     amount: moneyOrNull(x.amount) ?? 0,
@@ -1971,17 +2270,126 @@ export async function loadCandidatesBatch(
   return grouped;
 }
 
-export async function loadReconciliationSummary(pool: Pool) {
-  const r = await pool.query(
-    `select bank_account_id::text, account_name, iban_normalized, transaction_count,
-            unmatched_count, suggested_count, matched_count, reconciled_count, ignored_count,
-            inflow_total, outflow_total, net_total,
-            to_char(first_txn_date,'YYYY-MM-DD') as first_txn_date,
-            to_char(last_txn_date,'YYYY-MM-DD') as last_txn_date,
-            available_balance, to_char(last_statement_date,'YYYY-MM-DD') as last_statement_date
-     from public.bank_reconciliation_summary order by account_name`);
+export interface BankReconciliationSummaryRow {
+  bankAccountId: string;
+  accountName: string;
+  iban: string | null;
+  currency: string;
+  transactionCount: number;
+  unmatchedCount: number;
+  suggestedCount: number;
+  matchedCount: number;
+  reconciledCount: number;
+  ignoredCount: number;
+  inflowTotal: number;
+  outflowTotal: number;
+  netTotal: number;
+  firstTxnDate: string | null;
+  lastTxnDate: string | null;
+  availableBalance: number | null;
+  balanceAsOf: string | null;
+  derivedBalance: number | null;
+  openingKnown: boolean;
+  statedMinusDerived: number | null;
+  foreignCurrencyCount: number;
+  lastStatementDate: string | null;
+  lastReconciledAt: string | null;
+}
+
+export async function loadReconciliationSummary(
+  pool: Pick<Pool, "query">,
+): Promise<BankReconciliationSummaryRow[]> {
+  const r = await pool
+    .query<{
+      bank_account_id: string;
+      account_name: string;
+      iban_normalized: string | null;
+      account_currency: string | null;
+      transaction_count: string | number | null;
+      unmatched_count: string | number | null;
+      suggested_count: string | number | null;
+      matched_count: string | number | null;
+      reconciled_count: string | number | null;
+      ignored_count: string | number | null;
+      inflow_total: string | number | null;
+      outflow_total: string | number | null;
+      net_total: string | number | null;
+      first_txn_date: string | null;
+      last_txn_date: string | null;
+      available_balance: string | number | null;
+      balance_as_of: string | null;
+      derived_balance: string | number | null;
+      opening_known: boolean | null;
+      stated_minus_derived: string | number | null;
+      foreign_currency_count: string | number | null;
+      last_statement_date: string | null;
+      last_reconciled_at: string | null;
+    }>(
+      `select s.bank_account_id::text,
+              s.account_name,
+              s.iban_normalized,
+              s.account_currency,
+              s.transaction_count,
+              s.unmatched_count,
+              s.suggested_count,
+              s.matched_count,
+              s.reconciled_count,
+              s.ignored_count,
+              s.inflow_total,
+              s.outflow_total,
+              s.net_total,
+              to_char(s.first_txn_date,'YYYY-MM-DD') as first_txn_date,
+              to_char(s.last_txn_date,'YYYY-MM-DD') as last_txn_date,
+              s.available_balance,
+              to_char(p.balance_as_of,'YYYY-MM-DD') as balance_as_of,
+              p.derived_balance,
+              p.opening_known,
+              p.stated_minus_derived,
+              s.foreign_currency_count,
+              to_char(s.last_statement_date,'YYYY-MM-DD') as last_statement_date,
+              to_char(
+                (select max(bt.reconciled_at)
+                   from public.bank_transactions bt
+                  where bt.bank_account_id = s.bank_account_id
+                    and bt.reconciled_at is not null)
+                at time zone 'Europe/Istanbul',
+                'YYYY-MM-DD HH24:MI'
+              ) as last_reconciled_at
+         from public.bank_reconciliation_summary s
+         left join public.bank_cash_position p on p.cash_account_id = s.bank_account_id
+        order by s.account_name`,
+    )
+    .catch((err: unknown) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "42703" || code === "42P01") {
+        return pool.query(
+          `select bank_account_id::text, account_name, iban_normalized,
+                  'TRY'::text as account_currency,
+                  transaction_count, unmatched_count, suggested_count,
+                  matched_count, reconciled_count, ignored_count,
+                  inflow_total, outflow_total, net_total,
+                  to_char(first_txn_date,'YYYY-MM-DD') as first_txn_date,
+                  to_char(last_txn_date,'YYYY-MM-DD') as last_txn_date,
+                  available_balance,
+                  null::text as balance_as_of,
+                  null::numeric as derived_balance,
+                  true as opening_known,
+                  null::numeric as stated_minus_derived,
+                  0::int as foreign_currency_count,
+                  to_char(last_statement_date,'YYYY-MM-DD') as last_statement_date,
+                  null::text as last_reconciled_at
+             from public.bank_reconciliation_summary
+            order by account_name`,
+        );
+      }
+      throw err;
+    });
+
   return r.rows.map((x) => ({
-    bankAccountId: x.bank_account_id, accountName: x.account_name, iban: x.iban_normalized,
+    bankAccountId: x.bank_account_id,
+    accountName: x.account_name,
+    iban: x.iban_normalized ?? null,
+    currency: (x.account_currency ?? "TRY").trim().toUpperCase(),
     transactionCount: intOrNull(x.transaction_count) ?? 0,
     unmatchedCount: intOrNull(x.unmatched_count) ?? 0,
     suggestedCount: intOrNull(x.suggested_count) ?? 0,
@@ -1991,9 +2399,16 @@ export async function loadReconciliationSummary(pool: Pool) {
     inflowTotal: moneyOrNull(x.inflow_total) ?? 0,
     outflowTotal: moneyOrNull(x.outflow_total) ?? 0,
     netTotal: moneyOrNull(x.net_total) ?? 0,
-    firstTxnDate: x.first_txn_date, lastTxnDate: x.last_txn_date,
+    firstTxnDate: x.first_txn_date ?? null,
+    lastTxnDate: x.last_txn_date ?? null,
     availableBalance: moneyOrNull(x.available_balance),
-    lastStatementDate: x.last_statement_date,
+    balanceAsOf: x.balance_as_of ?? null,
+    derivedBalance: moneyOrNull(x.derived_balance),
+    openingKnown: x.opening_known == null ? x.derived_balance != null : Boolean(x.opening_known),
+    statedMinusDerived: moneyOrNull(x.stated_minus_derived),
+    foreignCurrencyCount: intOrNull(x.foreign_currency_count) ?? 0,
+    lastStatementDate: x.last_statement_date ?? null,
+    lastReconciledAt: x.last_reconciled_at ?? null,
   }));
 }
 
@@ -2011,6 +2426,7 @@ export interface ResolvedBankTransactionRow {
   id: string;
   accountName: string;
   txnDate: string;
+  valueDate: string | null;
   description: string | null;
   counterparty: string | null;
   amount: number;
@@ -2020,6 +2436,7 @@ export interface ResolvedBankTransactionRow {
   matchedEntityTable: string | null;
   matchedEntityId: string | null;
   ignoredReason: string | null;
+  reconciledAt: string | null;
 }
 
 export async function loadRecentResolvedBankTransactions(
@@ -2031,6 +2448,7 @@ export async function loadRecentResolvedBankTransactions(
       id: string;
       account_name: string | null;
       txn_date: string;
+      value_date: string | null;
       description: string | null;
       counterparty_name_raw: string | null;
       amount: string | null;
@@ -2039,10 +2457,12 @@ export async function loadRecentResolvedBankTransactions(
       matched_entity_table: string | null;
       matched_entity_id: string | null;
       ignored_reason: string | null;
+      reconciled_at: string | null;
     }>(
       `select bt.id::text,
               ca.name as account_name,
               to_char(bt.txn_date, 'YYYY-MM-DD') as txn_date,
+              to_char(bt.value_date, 'YYYY-MM-DD') as value_date,
               bt.description,
               bt.counterparty_name_raw,
               bt.amount::text as amount,
@@ -2050,7 +2470,8 @@ export async function loadRecentResolvedBankTransactions(
               bt.status,
               bt.matched_entity_table,
               bt.matched_entity_id::text,
-              bt.ignored_reason
+              bt.ignored_reason,
+              to_char(bt.reconciled_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as reconciled_at
          from public.bank_transactions bt
          left join public.cash_accounts ca on ca.id = bt.bank_account_id
         where bt.status in ('matched', 'reconciled', 'ignored')
@@ -2070,6 +2491,7 @@ export async function loadRecentResolvedBankTransactions(
       id: x.id,
       accountName: x.account_name ?? "Banka Hesabı",
       txnDate: x.txn_date,
+      valueDate: x.value_date ?? null,
       description: x.description ?? null,
       counterparty: x.counterparty_name_raw ?? null,
       amount: amt,
@@ -2079,6 +2501,7 @@ export async function loadRecentResolvedBankTransactions(
       matchedEntityTable: x.matched_entity_table ?? null,
       matchedEntityId: x.matched_entity_id ?? null,
       ignoredReason: x.ignored_reason ?? null,
+      reconciledAt: x.reconciled_at ?? null,
     };
   });
 }
