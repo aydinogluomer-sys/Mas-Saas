@@ -20,6 +20,10 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import {
+  PERIOD_LOCKED_USER_MESSAGE,
+  isPgPeriodLockedError,
+} from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
 import { safeSyncDomainEventWithClient } from "@/lib/ledger/posting-engine";
 import { decimal, intOrNull, money, moneyOrNull } from "@/lib/money";
@@ -1029,9 +1033,12 @@ export async function executeCheckBordroTransition(
     };
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     const msg = e instanceof Error ? e.message : "";
     if (!(e instanceof DomainError) && /period_locked/i.test(msg)) {
-      throw new DomainError("CONFLICT", msg);
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
     }
     throw e;
   } finally {
@@ -1299,7 +1306,7 @@ export async function loadCheckBordroTargets(
          left join public.bank_accounts ba on ba.cash_account_id = ca.id
         where ca.is_active = true
           and ca.archived_at is null
-          and ca.account_type in ('bank', 'cash')
+          and ca.account_type in ('bank_account', 'bank', 'cash')
         order by ca.name asc`,
     ).catch(() => ({ rows: [] })),
     () => pool.query(
@@ -1377,7 +1384,12 @@ export async function createCheckWithBordroAndSettlement(
   pool: Pool,
   raw: unknown,
   actorId: string,
-): Promise<{ checkId: string; bordroId: string | null; allocationId: string | null }> {
+): Promise<{
+  checkId: string;
+  bordroId: string | null;
+  allocationId: string | null;
+  duplicateAlertId?: string | null;
+}> {
   const input = parseOrThrow(createCheckWithSettlementSchema, raw, "Çek/senet kaydı");
   const todayISO = istanbulTodayISO();
   const bordroDate = input.issueDate ?? todayISO;
@@ -1486,10 +1498,12 @@ export async function createCheckWithBordroAndSettlement(
       `insert into public.checks
          (instrument_type, maturity_date, issue_date, issue_place, drawer_tax_no,
           serial_no, payer_party_id, payee_party_id, bank_party_id, counterparty_label,
-          amount, signed_amount, currency, direction, status, settled_invoice_id, linked_invoice_id, notes)
+          amount, signed_amount, currency, direction, status, settled_invoice_id, linked_invoice_id, notes,
+          legal_entity_id)
        values ($1, $2::date, $3::date, $4, $5,
                $6, $7, $8, $9, $10,
-               $11::numeric, $12::numeric, $13, $14, $15, $16, $16, $17)
+               $11::numeric, $12::numeric, $13, $14, $15, $16, $16, $17,
+               coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
        returning id::text as id`,
       [
         input.instrumentType,
@@ -1591,6 +1605,27 @@ export async function createCheckWithBordroAndSettlement(
       );
     }
 
+    const duplicateAlertId = await detectAndFlagDuplicateCheckWithClient(
+      client,
+      {
+        checkId,
+        serialNo: input.serialNo ?? null,
+        direction: input.direction,
+        maturityDate: input.maturityDate,
+        amount: amtNum,
+        currency: resolvedCurrency,
+        drawerTaxNo: input.drawerTaxNo ?? null,
+        bankPartyId: input.bankPartyId ?? null,
+        payerPartyId,
+        payeePartyId,
+        counterpartyLabel: resolvedPartyName,
+        sourceWorkbookId: null,
+        sourceSheetId: null,
+        sourceRowId: null,
+      },
+      actorId,
+    );
+
     await audit(client, {
       actor: actorId,
       action: "create_check_with_bordro",
@@ -1605,13 +1640,541 @@ export async function createCheckWithBordroAndSettlement(
         status: initialStatus,
         settledInvoiceId: input.settledInvoiceId ?? null,
         bordroId,
+        duplicateAlertId,
       },
     });
 
     await client.query("commit");
-    return { checkId, bordroId, allocationId };
+    return { checkId, bordroId, allocationId, duplicateAlertId };
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/* ── F3.5: Fiziksel Belge Seri / Vade / Tutar Uyuşmazlığı ve Mükerrer Evrak İncelemesi ──
+ * Kural (Flag, Never Mutate):
+ *   Fiziksel çek/senet incelemesinde seri no, vade tarihi, tutar, döviz, keşideci VKN veya banka
+ *   kayıtlı satırdan farklıysa mevcut finansal evrak satırı ASLA sessizce ezilmez; bunun yerine
+ *   `public.control_alerts` (`physical_check_mismatch` / `duplicate_check`) ve evrak bir Excel
+ *   içe aktarımından geldiyse `public.mapping_reviews` (`status = 'open'`) üzerine açık inceleme
+ *   kaydı düşülür ve denetim izi (`check_events` + `audit`) üretilir.
+ */
+
+export interface DuplicateCheckProbe {
+  checkId: string;
+  serialNo: string | null;
+  direction: string;
+  maturityDate: string;
+  amount: number | null;
+  currency: string;
+  drawerTaxNo?: string | null;
+  bankPartyId?: string | null;
+  payerPartyId?: string | null;
+  payeePartyId?: string | null;
+  counterpartyLabel?: string | null;
+  sourceWorkbookId?: string | null;
+  sourceSheetId?: string | null;
+  sourceRowId?: string | null;
+}
+
+async function upsertCheckControlAlertWithClient(
+  client: PoolClient,
+  params: {
+    checkCode: "physical_check_mismatch" | "duplicate_check";
+    severity: "critical" | "warning";
+    checkId: string;
+    subjectLabel: string;
+    title: string;
+    detail: string;
+    amount: number | null;
+    currency: string;
+    actorId: string;
+  },
+): Promise<string | null> {
+  await client.query("savepoint chk_ctrl_alert_sp");
+  try {
+    const existing = await client.query<{ id: string }>(
+      `select id::text as id
+         from public.control_alerts
+        where check_code = $1
+          and subject_table = 'checks'
+          and subject_id = $2::uuid
+          and status in ('open', 'acknowledged', 'snoozed')
+        for update`,
+      [params.checkCode, params.checkId],
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      const existingId = existing.rows[0].id;
+      await client.query(
+        `update public.control_alerts
+            set last_seen_at = now(),
+                occurrence_count = occurrence_count + 1,
+                detail = $2
+          where id = $1`,
+        [existingId, params.detail],
+      );
+      await client.query("release savepoint chk_ctrl_alert_sp");
+      return existingId;
+    }
+
+    const ins = await client.query<{ id: string }>(
+      `insert into public.control_alerts
+         (check_code, severity, subject_table, subject_id, subject_label, title, detail, rule_codes, amount)
+       values ($1, $2, 'checks', $3::uuid, $4, $5, $6, $7, $8::numeric)
+       returning id::text as id`,
+      [
+        params.checkCode,
+        params.severity,
+        params.checkId,
+        params.subjectLabel,
+        params.title,
+        params.detail,
+        [params.checkCode],
+        params.amount != null ? decimal(params.amount).toFixed(2) : null,
+      ],
+    );
+    const alertId = ins.rows[0]?.id ?? null;
+    if (alertId) {
+      await audit(client, {
+        actor: params.actorId,
+        action: "raise_control_alert",
+        entityTable: "control_alerts",
+        entityId: alertId,
+        after: {
+          checkCode: params.checkCode,
+          severity: params.severity,
+          subjectId: params.checkId,
+          amount: params.amount,
+          currency: params.currency,
+        },
+      });
+    }
+    await client.query("release savepoint chk_ctrl_alert_sp");
+    return alertId;
+  } catch (err) {
+    await client.query("rollback to savepoint chk_ctrl_alert_sp");
+    await client.query("release savepoint chk_ctrl_alert_sp");
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42P01" || code === "42703") return null;
+    throw err;
+  }
+}
+
+async function openCheckMappingReviewIfWorkbookBacked(
+  client: PoolClient,
+  params: {
+    workbookId: string | null | undefined;
+    sheetId: string | null | undefined;
+    importRowId: string | null | undefined;
+    issueType: "physical_check_mismatch" | "duplicate_check";
+    severity: "high" | "medium";
+    message: string;
+  },
+): Promise<string | null> {
+  if (!params.workbookId) return null;
+  await client.query("savepoint chk_map_rev_sp");
+  try {
+    const existing = await client.query<{ id: string }>(
+      `select id::text as id
+         from public.mapping_reviews
+        where workbook_id = $1::uuid
+          and coalesce(import_row_id::text, '') = coalesce($2::text, '')
+          and issue_type = $3
+          and status = 'open'
+        limit 1`,
+      [params.workbookId, params.importRowId ?? null, params.issueType],
+    );
+    if ((existing.rowCount ?? 0) > 0) {
+      await client.query("release savepoint chk_map_rev_sp");
+      return existing.rows[0].id;
+    }
+    const ins = await client.query<{ id: string }>(
+      `insert into public.mapping_reviews
+         (workbook_id, sheet_id, import_row_id, issue_type, severity, message, status)
+       values ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'open')
+       returning id::text as id`,
+      [
+        params.workbookId,
+        params.sheetId ?? null,
+        params.importRowId ?? null,
+        params.issueType,
+        params.severity,
+        params.message,
+      ],
+    );
+    await client.query("release savepoint chk_map_rev_sp");
+    return ins.rows[0]?.id ?? null;
+  } catch (err) {
+    await client.query("rollback to savepoint chk_map_rev_sp");
+    await client.query("release savepoint chk_map_rev_sp");
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42P01" || code === "42703") return null;
+    throw err;
+  }
+}
+
+export async function detectAndFlagDuplicateCheckWithClient(
+  client: PoolClient,
+  probe: DuplicateCheckProbe,
+  actorId: string,
+): Promise<string | null> {
+  const normSerial = probe.serialNo?.trim().toLowerCase() || null;
+  const normTax = probe.drawerTaxNo?.replace(/\D/g, "") || null;
+  const normLabel = probe.counterpartyLabel?.trim().toLowerCase() || null;
+
+  await client.query("savepoint chk_dup_probe_sp");
+  let dupRows: Array<{ id: string; serial_no: string | null; maturity_date: string; amount: string | null }> = [];
+  try {
+    const dupRes = await client.query<{
+      id: string;
+      serial_no: string | null;
+      maturity_date: string;
+      amount: string | null;
+    }>(
+      `select c.id::text as id,
+              c.serial_no,
+              to_char(c.maturity_date, 'YYYY-MM-DD') as maturity_date,
+              c.amount::text as amount
+         from public.checks c
+        where c.id <> $1::uuid
+          and c.archived_at is null
+          and c.status not in ('cancelled', 'returned')
+          and c.direction = $2
+          and (
+            (
+              $3::text is not null
+              and lower(btrim(coalesce(c.serial_no, ''))) = $3::text
+              and (
+                ($4::uuid is not null and c.bank_party_id = $4::uuid)
+                or ($5::text is not null and regexp_replace(coalesce(c.drawer_tax_no, ''), '\\D', '', 'g') = $5::text)
+                or ($6::uuid is not null and c.payer_party_id = $6::uuid)
+                or ($7::uuid is not null and c.payee_party_id = $7::uuid)
+                or ($8::text is not null and lower(btrim(coalesce(c.counterparty_label, ''))) = $8::text)
+                or ($4::uuid is null and $5::text is null and $6::uuid is null and $7::uuid is null and $8::text is null)
+              )
+            )
+            or (
+              $9::numeric is not null
+              and c.amount = $9::numeric
+              and coalesce(c.currency, 'TRY') = $10
+              and abs(c.maturity_date - $11::date) <= 3
+              and (
+                ($6::uuid is not null and c.payer_party_id = $6::uuid)
+                or ($7::uuid is not null and c.payee_party_id = $7::uuid)
+                or ($8::text is not null and lower(btrim(coalesce(c.counterparty_label, ''))) = $8::text)
+              )
+              and (
+                $3::text is null
+                or nullif(btrim(coalesce(c.serial_no, '')), '') is null
+                or lower(btrim(c.serial_no)) = $3::text
+              )
+            )
+          )
+        order by c.created_at asc
+        limit 5`,
+      [
+        probe.checkId,
+        probe.direction,
+        normSerial,
+        probe.bankPartyId ?? null,
+        normTax,
+        probe.payerPartyId ?? null,
+        probe.payeePartyId ?? null,
+        normLabel,
+        probe.amount != null ? decimal(probe.amount).toFixed(2) : null,
+        probe.currency,
+        probe.maturityDate,
+      ],
+    );
+    dupRows = dupRes.rows;
+    await client.query("release savepoint chk_dup_probe_sp");
+  } catch (err) {
+    await client.query("rollback to savepoint chk_dup_probe_sp");
+    await client.query("release savepoint chk_dup_probe_sp");
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42P01" || code === "42703") return null;
+    throw err;
+  }
+
+  if (dupRows.length === 0) return null;
+
+  const firstDup = dupRows[0];
+  const label = probe.serialNo ? `Çek/Senet ${probe.serialNo}` : `Çek/Senet ${probe.checkId.slice(0, 8)}`;
+  const detail = `Mükerrer çek/senet şüphesi: ${label} (${probe.amount ?? "?"} ${probe.currency}, vade ${probe.maturityDate}) mevcut aktif kayıt (${firstDup.serial_no ?? firstDup.id.slice(0, 8)}, vade ${firstDup.maturity_date}) ile seri/keşideci/tutar açısından çakışıyor.`;
+
+  await openCheckMappingReviewIfWorkbookBacked(client, {
+    workbookId: probe.sourceWorkbookId,
+    sheetId: probe.sourceSheetId,
+    importRowId: probe.sourceRowId,
+    issueType: "duplicate_check",
+    severity: "high",
+    message: detail,
+  });
+
+  return upsertCheckControlAlertWithClient(client, {
+    checkCode: "duplicate_check",
+    severity: "warning",
+    checkId: probe.checkId,
+    subjectLabel: label,
+    title: `Olası mükerrer çek/senet kaydı inceleme bekliyor (${label})`,
+    detail,
+    amount: probe.amount,
+    currency: probe.currency,
+    actorId,
+  });
+}
+
+export const inspectCheckPhysicalDocumentSchema = z.object({
+  checkId: z.uuid("İncelenecek çek/senet kimliği geçerli bir UUID olmalıdır."),
+  physicalSerialNo: z.string().trim().max(80).nullable().optional(),
+  physicalMaturityDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Fiziksel vade tarihi YYYY-AA-GG biçiminde olmalıdır.")
+    .nullable()
+    .optional(),
+  physicalAmount: z.coerce.number().positive().nullable().optional(),
+  physicalCurrency: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/)
+    .nullable()
+    .optional(),
+  physicalDrawerTaxNo: z.string().trim().max(24).nullable().optional(),
+  physicalBankPartyId: z.uuid().nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+});
+
+export interface CheckPhysicalInspectionDiscrepancy {
+  field: "serialNo" | "maturityDate" | "amount" | "currency" | "drawerTaxNo" | "bankPartyId";
+  recorded: string | number | null;
+  physical: string | number | null;
+}
+
+export interface CheckPhysicalInspectionResult {
+  checkId: string;
+  matched: boolean;
+  discrepancies: CheckPhysicalInspectionDiscrepancy[];
+  duplicateCheckAlertId: string | null;
+  mismatchAlertId: string | null;
+  mappingReviewId: string | null;
+}
+
+export async function inspectCheckPhysicalDocument(
+  pool: Pool,
+  raw: unknown,
+  actorId: string,
+): Promise<CheckPhysicalInspectionResult> {
+  const input = parseOrThrow(inspectCheckPhysicalDocumentSchema, raw, "Fiziksel çek/senet belge incelemesi");
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const chkRes = await client.query<{
+      id: string;
+      serial_no: string | null;
+      maturity_date: string;
+      amount: string | null;
+      currency: string;
+      direction: string;
+      drawer_tax_no: string | null;
+      bank_party_id: string | null;
+      payer_party_id: string | null;
+      payee_party_id: string | null;
+      counterparty_label: string | null;
+      source_workbook_id: string | null;
+      source_sheet_id: string | null;
+      source_row_id: string | null;
+    }>(
+      `select id::text as id,
+              serial_no,
+              to_char(maturity_date, 'YYYY-MM-DD') as maturity_date,
+              amount::text as amount,
+              coalesce(currency, 'TRY') as currency,
+              direction,
+              drawer_tax_no,
+              bank_party_id::text as bank_party_id,
+              payer_party_id::text as payer_party_id,
+              payee_party_id::text as payee_party_id,
+              counterparty_label,
+              source_workbook_id::text as source_workbook_id,
+              source_sheet_id::text as source_sheet_id,
+              source_row_id::text as source_row_id
+         from public.checks
+        where id = $1::uuid
+          and archived_at is null
+        for update`,
+      [input.checkId],
+    );
+    if (chkRes.rowCount !== 1) {
+      throw new DomainError("NOT_FOUND", "İncelenecek çek/senet kaydı bulunamadı.");
+    }
+    const stored = chkRes.rows[0];
+    const discrepancies: CheckPhysicalInspectionDiscrepancy[] = [];
+
+    if (input.physicalSerialNo !== undefined && input.physicalSerialNo !== null) {
+      const recSerial = stored.serial_no?.trim() ?? null;
+      const phySerial = input.physicalSerialNo.trim() || null;
+      if ((recSerial ?? "").toLowerCase() !== (phySerial ?? "").toLowerCase()) {
+        discrepancies.push({ field: "serialNo", recorded: recSerial, physical: phySerial });
+      }
+    }
+
+    if (input.physicalMaturityDate !== undefined && input.physicalMaturityDate !== null) {
+      if (stored.maturity_date !== input.physicalMaturityDate) {
+        discrepancies.push({
+          field: "maturityDate",
+          recorded: stored.maturity_date,
+          physical: input.physicalMaturityDate,
+        });
+      }
+    }
+
+    if (input.physicalAmount !== undefined && input.physicalAmount !== null) {
+      const recAmt = moneyOrNull(stored.amount);
+      const phyAmt = money(decimal(input.physicalAmount));
+      if (recAmt === null || !decimal(recAmt).eq(decimal(phyAmt))) {
+        discrepancies.push({ field: "amount", recorded: recAmt, physical: phyAmt });
+      }
+    }
+
+    if (input.physicalCurrency !== undefined && input.physicalCurrency !== null) {
+      if (stored.currency.toUpperCase() !== input.physicalCurrency.toUpperCase()) {
+        discrepancies.push({
+          field: "currency",
+          recorded: stored.currency,
+          physical: input.physicalCurrency,
+        });
+      }
+    }
+
+    if (input.physicalDrawerTaxNo !== undefined && input.physicalDrawerTaxNo !== null) {
+      const recTax = stored.drawer_tax_no?.replace(/\D/g, "") || null;
+      const phyTax = input.physicalDrawerTaxNo.replace(/\D/g, "") || null;
+      if ((recTax ?? "") !== (phyTax ?? "")) {
+        discrepancies.push({
+          field: "drawerTaxNo",
+          recorded: stored.drawer_tax_no ?? null,
+          physical: input.physicalDrawerTaxNo,
+        });
+      }
+    }
+
+    if (input.physicalBankPartyId !== undefined && input.physicalBankPartyId !== null) {
+      if ((stored.bank_party_id ?? null) !== input.physicalBankPartyId) {
+        discrepancies.push({
+          field: "bankPartyId",
+          recorded: stored.bank_party_id ?? null,
+          physical: input.physicalBankPartyId,
+        });
+      }
+    }
+
+    const effectiveSerialForDup =
+      input.physicalSerialNo !== undefined && input.physicalSerialNo !== null
+        ? input.physicalSerialNo
+        : stored.serial_no;
+    const duplicateCheckAlertId = await detectAndFlagDuplicateCheckWithClient(
+      client,
+      {
+        checkId: stored.id,
+        serialNo: effectiveSerialForDup,
+        direction: stored.direction,
+        maturityDate: input.physicalMaturityDate ?? stored.maturity_date,
+        amount:
+          input.physicalAmount != null
+            ? money(decimal(input.physicalAmount))
+            : moneyOrNull(stored.amount),
+        currency: input.physicalCurrency ?? stored.currency,
+        drawerTaxNo: input.physicalDrawerTaxNo ?? stored.drawer_tax_no,
+        bankPartyId: input.physicalBankPartyId ?? stored.bank_party_id,
+        payerPartyId: stored.payer_party_id,
+        payeePartyId: stored.payee_party_id,
+        counterpartyLabel: stored.counterparty_label,
+        sourceWorkbookId: stored.source_workbook_id,
+        sourceSheetId: stored.source_sheet_id,
+        sourceRowId: stored.source_row_id,
+      },
+      actorId,
+    );
+
+    let mismatchAlertId: string | null = null;
+    let mappingReviewId: string | null = null;
+    const label = stored.serial_no ? `Çek/Senet ${stored.serial_no}` : `Çek/Senet ${stored.id.slice(0, 8)}`;
+
+    if (discrepancies.length > 0) {
+      const diffSummary = discrepancies
+        .map((d) => `${d.field}: kayıtlı=${String(d.recorded ?? "boş")} ≠ fiziksel=${String(d.physical ?? "boş")}`)
+        .join("; ");
+      const detail = `Fiziksel belge seri/tutar/vade incelemesinde uyuşmazlık saptandı (${diffSummary}). Kayıtlı evrak sessizce değiştirilmedi; operatör/yönetici incelemesi bekliyor.`;
+
+      mappingReviewId = await openCheckMappingReviewIfWorkbookBacked(client, {
+        workbookId: stored.source_workbook_id,
+        sheetId: stored.source_sheet_id,
+        importRowId: stored.source_row_id,
+        issueType: "physical_check_mismatch",
+        severity: "high",
+        message: detail,
+      });
+
+      mismatchAlertId = await upsertCheckControlAlertWithClient(client, {
+        checkCode: "physical_check_mismatch",
+        severity: "critical",
+        checkId: stored.id,
+        subjectLabel: label,
+        title: `Fiziksel çek/senet belge uyuşmazlığı incelemeye düştü (${label})`,
+        detail,
+        amount: moneyOrNull(stored.amount),
+        currency: stored.currency,
+        actorId,
+      });
+    }
+
+    const matched = discrepancies.length === 0 && duplicateCheckAlertId === null;
+    const noteText = matched
+      ? `Fiziksel belge kontrolü doğrulandı${input.notes ? `: ${input.notes}` : ""}`
+      : `Fiziksel belge incelemeye düştü (${discrepancies.length} uyuşmazlık${duplicateCheckAlertId ? ", mükerrer seri uyarısı" : ""})${input.notes ? `: ${input.notes}` : ""}`;
+
+    await client.query(
+      `insert into public.check_events (check_id, event_type, event_note, created_by)
+       values ($1::uuid, 'note', $2, $3)`,
+      [stored.id, noteText, actorId],
+    );
+
+    await audit(client, {
+      actor: actorId,
+      action: matched ? "verify_check_physical_document" : "flag_check_physical_mismatch",
+      entityTable: "checks",
+      entityId: stored.id,
+      after: {
+        matched,
+        discrepancies,
+        mismatchAlertId,
+        duplicateCheckAlertId,
+        mappingReviewId,
+      },
+    });
+
+    await client.query("commit");
+    return {
+      checkId: stored.id,
+      matched,
+      discrepancies,
+      duplicateCheckAlertId,
+      mismatchAlertId,
+      mappingReviewId,
+    };
+  } catch (e) {
+    await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();

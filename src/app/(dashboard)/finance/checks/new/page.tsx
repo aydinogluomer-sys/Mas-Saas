@@ -2,6 +2,8 @@ import Link from "@/components/ui/app-link";
 import { createCheckAction } from "../../actions";
 import { Panel } from "@/components/ui/panel";
 import { PageHeader } from "@/components/ui/shell";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { formatMoney } from "@/lib/money-format";
@@ -14,6 +16,30 @@ const field = "field-control mt-1 w-full p-2 text-xs";
 export default async function NewCheck() {
   const denied = await requireRouteAccess("/finance/checks/new");
   if (denied) return denied;
+
+  const session = await getRequestUser();
+  const canCreateCheck = session ? can(session.role, "checks", "insert") : false;
+  if (!canCreateCheck) {
+    return (
+      <div className="space-y-4">
+        <PageHeader
+          title="Yeni Çek / Senet (TTK m.780 & Cari Fatura Bağlantılı)"
+          subtitle="Bu ekran yalnızca finans operatörü, finans yöneticisi veya yönetici yetkisiyle çek/senet kaydı oluşturabilir."
+          actions={
+            <Link href="/finance/checks" className="button-ghost px-3 py-1.5 text-xs">
+              ← Çek / Senet Portföyü
+            </Link>
+          }
+        />
+        <Panel title="Salt Okunur Erişim">
+          <p className="text-xs text-tone-3">
+            Rolünüz yeni çek veya senet kaydı oluşturmaya yetkili değildir. Mevcut portföyü Çek &amp; Senet
+            listesinden inceleyebilirsiniz.
+          </p>
+        </Panel>
+      </div>
+    );
+  }
 
   const pool = getPool();
   const todayISO = istanbulDateISO();

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   FACILITY_STATUSES, FACILITY_STATUS_LABEL, FACILITY_TRANSITIONS, FACILITY_TYPES,
-  FACILITY_TYPE_LABEL, MATURITY_BUCKETS, bucketExposure, canTransition, maturityBucket,
-  signedMovement, utilization,
+  FACILITY_TYPE_LABEL, MATURITY_BUCKETS, bucketExposure, calculateFacilityAdatAccrual,
+  calculateGuaranteeQuarterlyCommission, canTransition, evaluateCovenantComparison,
+  evaluateFacilityHeadroomAndCollateral, maturityBucket, signedMovement, utilization,
 } from "./facilities";
 
 describe("facility transitions mirror the database guard", () => {
@@ -137,5 +138,75 @@ describe("labels", () => {
   it("names every status and type in Turkish", () => {
     for (const s of FACILITY_STATUSES) expect(FACILITY_STATUS_LABEL[s].length).toBeGreaterThan(0);
     for (const t of FACILITY_TYPES) expect(FACILITY_TYPE_LABEL[t].length).toBeGreaterThan(0);
+  });
+});
+
+describe("F3.5 · DEC-F04-02 currency isolation, headroom alerts, LTV/margin-call & BLANK != ZERO", () => {
+  it("isolates foreign-currency movements from TRY facility utilization (DEC-F04-02)", () => {
+    const u = utilization(
+      1_000_000,
+      [
+        { amount: 400_000, currency: "TRY" },
+        { amount: 25_000, currency: "USD" },
+        { amount: 15_000, currency: "EUR" },
+      ],
+      "TRY",
+    );
+    expect(u.drawnAmount).toBe(400_000);
+    expect(u.availableAmount).toBe(600_000);
+    expect(u.foreignMovementCount).toBe(2);
+    expect(u.overLimit).toBe(false);
+  });
+
+  it("evaluates near-limit (>=85%), over-limit, LTV borrowing base, margin-call shortfall & null unvalued collateral", () => {
+    const unvalued = evaluateFacilityHeadroomAndCollateral({
+      limitAmount: 1_000_000,
+      movements: [860_000],
+      facilityCurrency: "TRY",
+      collaterals: [{ valueAmount: null, currency: "TRY" }],
+    });
+    expect(unvalued.headroomState).toBe("near_limit");
+    expect(unvalued.pledgedCollateralNominal).toBeNull();
+    expect(unvalued.borrowingBaseLtvAmount).toBeNull();
+    expect(unvalued.currentLtvRatio).toBeNull();
+    expect(unvalued.unvaluedCollateralCount).toBe(1);
+    expect(unvalued.marginCallRequired).toBe(false);
+
+    const marginCall = evaluateFacilityHeadroomAndCollateral({
+      limitAmount: 1_000_000,
+      movements: [750_000],
+      facilityCurrency: "TRY",
+      collaterals: [
+        { valueAmount: 800_000, currency: "TRY", ltvRatio: 0.8 },
+        { valueAmount: 500_000, currency: "TRY", ltvRatio: 0.8, releasedAt: "2026-11-15" },
+        { valueAmount: 50_000, currency: "EUR", ltvRatio: 0.8 },
+      ],
+    });
+    expect(marginCall.pledgedCollateralNominal).toBe(800_000);
+    expect(marginCall.borrowingBaseLtvAmount).toBe(640_000);
+    expect(marginCall.currentLtvRatio).toBe(0.9375);
+    expect(marginCall.foreignCollateralCount).toBe(1);
+    expect(marginCall.marginCallRequired).toBe(true);
+    expect(marginCall.collateralShortfallAmount).toBe(110_000);
+  });
+
+  it("computes BCH 360-day adat accrual, 910/911 quarterly commission & covenant comparison deterministically", () => {
+    const adat = calculateFacilityAdatAccrual({
+      averageUtilizedBalance: 1_200_000,
+      daysInPeriod: 30,
+      annualRatePct: 54,
+      bsmvRate: 0.05,
+      kkdfRate: 0,
+    });
+    expect(adat).toEqual({
+      interestAmount: 54_000,
+      bsmvAmount: 2_700,
+      kkdfAmount: 0,
+      totalCharge: 56_700,
+    });
+    expect(calculateGuaranteeQuarterlyCommission(800_000, 0.02)).toBe(4_000);
+    expect(evaluateCovenantComparison("gte", 1.2, 1.2)).toBe("compliant");
+    expect(evaluateCovenantComparison("gte", 1.2, 1.19)).toBe("breached");
+    expect(evaluateCovenantComparison("lte", 3.5, 3.51)).toBe("breached");
   });
 });

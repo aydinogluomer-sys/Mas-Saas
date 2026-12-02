@@ -14,10 +14,26 @@ import {
 import type { RowJson, SheetRow } from "@/lib/importers/row-utils";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
 import { DomainError } from "@/lib/domain-error";
-import { safeSyncDomainEventWithClient } from "@/lib/ledger/posting-engine";
+import {
+  PERIOD_LOCKED_USER_MESSAGE,
+  isPgPeriodLockedError,
+} from "@/lib/cashflow/period-lock";
+import { isMissingSchemaError } from "@/lib/ledger/accounts";
+import {
+  postJournalEntryWithClient,
+  reverseManagementEntryWithClient,
+  safeSyncDomainEventWithClient,
+} from "@/lib/ledger/posting-engine";
 import { decimal, money, moneyOrNull, rateOrNull } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { executeCheckBordroTransition } from "./check-bordro";
+
+export const FINANCING_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidFinancingUuid(value: string | null | undefined): boolean {
+  return typeof value === "string" && FINANCING_UUID_RE.test(value.trim());
+}
 import {
   consolidateCurrencyAmounts,
   loadLatestTryFxRateMap,
@@ -144,21 +160,47 @@ export async function mapAcceptedChecks(pool: Pool, workbookId: string, actorId:
         const payeeId = await partyIdByName(client, c.payee);
         const payerId = await partyIdByName(client, c.payer);
         const counterpartyLabel = c.payee ?? c.payer ?? null; // raw name preserved
-        const ins = await client.query(
-          `insert into public.checks
-             (source_workbook_id, source_sheet_id, source_row_id, maturity_date, serial_no,
-              payee_party_id, payer_party_id, bank_party_id, counterparty_label,
-              amount, signed_amount, direction, status, notes)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'planned',$13)
-           on conflict (source_row_id) where source_row_id is not null do nothing
-           returning id`,
-          [
-            workbookId, sheet.id, row.id, c.maturityDate, c.serial,
-            payeeId, payerId, bankId, counterpartyLabel,
-            amount, c.signedAmount, c.direction,
-            c.flags.length ? `flags: ${c.flags.join(",")}` : null,
-          ],
-        );
+        let ins: { rows: Array<{ id: string }>; rowCount: number | null };
+        await client.query("savepoint map_chk_le_sp");
+        try {
+          ins = await client.query<{ id: string }>(
+            `insert into public.checks
+               (source_workbook_id, source_sheet_id, source_row_id, maturity_date, serial_no,
+                payee_party_id, payer_party_id, bank_party_id, counterparty_label,
+                amount, signed_amount, direction, status, notes, legal_entity_id)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'planned',$13,
+                     coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
+             on conflict (source_row_id) where source_row_id is not null do nothing
+             returning id`,
+            [
+              workbookId, sheet.id, row.id, c.maturityDate, c.serial,
+              payeeId, payerId, bankId, counterpartyLabel,
+              amount, c.signedAmount, c.direction,
+              c.flags.length ? `flags: ${c.flags.join(",")}` : null,
+            ],
+          );
+          await client.query("release savepoint map_chk_le_sp");
+        } catch (leErr) {
+          await client.query("rollback to savepoint map_chk_le_sp");
+          await client.query("release savepoint map_chk_le_sp");
+          const code = (leErr as { code?: string } | null)?.code;
+          if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
+          ins = await client.query<{ id: string }>(
+            `insert into public.checks
+               (source_workbook_id, source_sheet_id, source_row_id, maturity_date, serial_no,
+                payee_party_id, payer_party_id, bank_party_id, counterparty_label,
+                amount, signed_amount, direction, status, notes)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'planned',$13)
+             on conflict (source_row_id) where source_row_id is not null do nothing
+             returning id`,
+            [
+              workbookId, sheet.id, row.id, c.maturityDate, c.serial,
+              payeeId, payerId, bankId, counterpartyLabel,
+              amount, c.signedAmount, c.direction,
+              c.flags.length ? `flags: ${c.flags.join(",")}` : null,
+            ],
+          );
+        }
         if (ins.rowCount === 0) {
           result.skippedAlreadyMapped++;
           continue;
@@ -241,22 +283,50 @@ export async function mapLoans(pool: Pool, workbookId: string, actorId: string):
       }
 
       const lenderId = await partyIdByName(client, sheet.sheet_name, "bank"); // best-effort; usually null
-      const ins = await client.query(
-        `insert into public.loans
-           (name, lender_party_id, source_workbook_id, source_sheet_id,
-            principal, term_months, installment_count, first_payment_date,
-            simple_interest_rate, applied_interest_rate, monthly_cost_rate, annual_cost_rate,
-            bsmv_rate, kkdf_rate, installment_amount, total_payment, total_finance_cost, status)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'active')
-         on conflict (source_sheet_id) where source_sheet_id is not null and source_row_id is null do nothing
-         returning id`,
-        [
-          `Kredi — ${sheet.sheet_name}`, lenderId, workbookId, sheet.id,
-          loan.principal, loan.termMonths, loan.installments.length, loan.firstPaymentDate,
-          loan.simpleRate, loan.appliedRate, loan.monthlyCostRate, loan.annualCostRate,
-          loan.bsmvRate, loan.kkdfRate, loan.installmentAmount, loan.totalPayment, loan.totalFinanceCost,
-        ],
-      );
+      let ins: { rows: Array<{ id: string }>; rowCount: number | null };
+      await client.query("savepoint map_loan_le_sp");
+      try {
+        ins = await client.query<{ id: string }>(
+          `insert into public.loans
+             (name, lender_party_id, source_workbook_id, source_sheet_id,
+              principal, term_months, installment_count, first_payment_date,
+              simple_interest_rate, applied_interest_rate, monthly_cost_rate, annual_cost_rate,
+              bsmv_rate, kkdf_rate, installment_amount, total_payment, total_finance_cost, status,
+              legal_entity_id)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'active',
+                   coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
+           on conflict (source_sheet_id) where source_sheet_id is not null and source_row_id is null do nothing
+           returning id`,
+          [
+            `Kredi — ${sheet.sheet_name}`, lenderId, workbookId, sheet.id,
+            loan.principal, loan.termMonths, loan.installments.length, loan.firstPaymentDate,
+            loan.simpleRate, loan.appliedRate, loan.monthlyCostRate, loan.annualCostRate,
+            loan.bsmvRate, loan.kkdfRate, loan.installmentAmount, loan.totalPayment, loan.totalFinanceCost,
+          ],
+        );
+        await client.query("release savepoint map_loan_le_sp");
+      } catch (leErr) {
+        await client.query("rollback to savepoint map_loan_le_sp");
+        await client.query("release savepoint map_loan_le_sp");
+        const code = (leErr as { code?: string } | null)?.code;
+        if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
+        ins = await client.query<{ id: string }>(
+          `insert into public.loans
+             (name, lender_party_id, source_workbook_id, source_sheet_id,
+              principal, term_months, installment_count, first_payment_date,
+              simple_interest_rate, applied_interest_rate, monthly_cost_rate, annual_cost_rate,
+              bsmv_rate, kkdf_rate, installment_amount, total_payment, total_finance_cost, status)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'active')
+           on conflict (source_sheet_id) where source_sheet_id is not null and source_row_id is null do nothing
+           returning id`,
+          [
+            `Kredi — ${sheet.sheet_name}`, lenderId, workbookId, sheet.id,
+            loan.principal, loan.termMonths, loan.installments.length, loan.firstPaymentDate,
+            loan.simpleRate, loan.appliedRate, loan.monthlyCostRate, loan.annualCostRate,
+            loan.bsmvRate, loan.kkdfRate, loan.installmentAmount, loan.totalPayment, loan.totalFinanceCost,
+          ],
+        );
+      }
       if (ins.rowCount === 0) {
         result.skippedExisting++;
         continue;
@@ -533,10 +603,91 @@ export async function loadLoans(pool: Pool | PoolClient): Promise<LoanRow[]> {
   }));
 }
 
+export async function loadLoanById(
+  pool: Pool | PoolClient,
+  loanId: string,
+): Promise<LoanRow | null> {
+  if (!isValidFinancingUuid(loanId)) {
+    return null;
+  }
+  let r;
+  try {
+    r = await pool.query(
+      `select l.id, l.name, l.principal, l.currency, l.loan_kind, l.interest_type,
+              l.bsmv_rate, l.kkdf_rate, l.term_months, l.installment_count,
+              to_char(l.first_payment_date,'YYYY-MM-DD') as first_payment_date,
+              l.installment_amount,
+              l.total_payment, l.total_finance_cost,
+              l.applied_interest_rate as applied_rate, l.monthly_cost_rate,
+              l.source_workbook_id, l.source_sheet_id,
+              count(li.id)::int as installments_loaded,
+              count(li.id) filter (where li.status='paid')::int as paid_count,
+              count(li.id) filter (where li.status not in ('paid','cancelled'))::int as remaining_count,
+              coalesce(sum(greatest(li.amount - coalesce(li.paid_amount, 0), 0)) filter (where li.status not in ('paid','cancelled')),0) as remaining_amount
+         from public.loans l
+         left join public.loan_installments li on li.loan_id=l.id
+        where l.id = $1::uuid and l.archived_at is null
+        group by l.id`,
+      [loanId.trim()],
+    );
+  } catch (err) {
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode !== "42703") throw err;
+    r = await pool.query(
+      `select l.id, l.name, l.principal, 'TRY'::text as currency, 'installment'::text as loan_kind,
+              'fixed'::text as interest_type, null::numeric as bsmv_rate, null::numeric as kkdf_rate,
+              l.term_months, l.installment_count,
+              to_char(l.first_payment_date,'YYYY-MM-DD') as first_payment_date,
+              l.installment_amount,
+              l.total_payment, l.total_finance_cost,
+              l.applied_interest_rate as applied_rate, l.monthly_cost_rate,
+              l.source_workbook_id, l.source_sheet_id,
+              count(li.id)::int as installments_loaded,
+              count(li.id) filter (where li.status='paid')::int as paid_count,
+              count(li.id) filter (where li.status not in ('paid','cancelled'))::int as remaining_count,
+              coalesce(sum(li.amount) filter (where li.status not in ('paid','cancelled')),0) as remaining_amount
+         from public.loans l
+         left join public.loan_installments li on li.loan_id=l.id
+        where l.id = $1::uuid and l.archived_at is null
+        group by l.id`,
+      [loanId.trim()],
+    );
+  }
+  const x = r.rows[0];
+  if (!x) return null;
+  return {
+    id: x.id,
+    name: x.name,
+    principal: moneyOrNull(x.principal),
+    currency: String(x.currency ?? "TRY"),
+    loanKind: String(x.loan_kind ?? "installment"),
+    interestType: String(x.interest_type ?? "fixed"),
+    bsmvRate: rateOrNull(x.bsmv_rate),
+    kkdfRate: rateOrNull(x.kkdf_rate),
+    termMonths: x.term_months,
+    installmentCount: x.installment_count,
+    firstPaymentDate: x.first_payment_date,
+    installmentAmount: moneyOrNull(x.installment_amount),
+    totalPayment: moneyOrNull(x.total_payment),
+    totalFinanceCost: moneyOrNull(x.total_finance_cost),
+    appliedRate: rateOrNull(x.applied_rate),
+    monthlyCostRate: rateOrNull(x.monthly_cost_rate),
+    installmentsLoaded: x.installments_loaded,
+    paidCount: x.paid_count,
+    remainingCount: x.remaining_count,
+    remainingAmount: moneyOrNull(x.remaining_amount),
+    sourceWorkbookId: x.source_workbook_id,
+    sourceSheetId: x.source_sheet_id,
+  };
+}
+
 export async function loadLoanInstallments(pool: Pool, loanId: string): Promise<Array<{
   id: string; no: number | null; dueDate: string; amount: number; principal: number | null;
   interest: number | null; tax: number | null; bsmv?: number | null; kkdf?: number | null; status: string;
 }>> {
+  if (!isValidFinancingUuid(loanId)) {
+    return [];
+  }
   let r;
   try {
     r = await pool.query(
@@ -842,11 +993,14 @@ export async function markInstallmentPaid(
       id: string;
       status: string;
       amount: string;
+      paid_amount: string;
       installment_no: number | null;
       loan_name: string;
       currency: string;
     }>(
-      `select li.id, li.status, li.amount::text as amount, li.installment_no,
+      `select li.id, li.status, li.amount::text as amount,
+              coalesce(li.paid_amount, 0)::text as paid_amount,
+              li.installment_no,
               l.name as loan_name, coalesce(l.currency, 'TRY') as currency
          from public.loan_installments li
          join public.loans l on l.id = li.loan_id
@@ -860,19 +1014,25 @@ export async function markInstallmentPaid(
     if (!LOAN_INSTALLMENT_PAYABLE_FROM.has(currentStatus)) {
       throw new DomainError(`loan_installments ${installmentId}: '${currentStatus}' durumundan ödendi işaretlenemez`);
     }
+    const priorPaidDec = currentStatus === "partial" ? decimal(row.paid_amount ?? 0).round(2) : decimal(0);
+    const totalAmountDec = decimal(row.amount).abs().round(2);
+    const cashDeltaDec = totalAmountDec.gt(priorPaidDec)
+      ? totalAmountDec.minus(priorPaidDec).round(2)
+      : totalAmountDec;
+
     const result = await client.query<{ paid_at: string }>(
       `update public.loan_installments
           set status='paid',
               paid_at=coalesce($2::timestamptz, now()),
-              paid_amount=coalesce(paid_amount, amount)
+              paid_amount=amount
         where id=$1
-       returning to_char(paid_at,'YYYY-MM-DD') as paid_at`,
+       returning to_char((paid_at at time zone 'Europe/Istanbul')::date,'YYYY-MM-DD') as paid_at`,
       [installmentId, normalizedPaidAt],
     );
     const paidDateISO = result.rows[0].paid_at;
 
     let bankTxnId: string | null = null;
-    if (options?.cashAccountId) {
+    if (options?.cashAccountId && cashDeltaDec.gt(0)) {
       const caRes = await client.query<{ id: string; currency: string; is_active: boolean }>(
         `select id::text as id, currency, is_active from public.cash_accounts where id = $1`,
         [options.cashAccountId],
@@ -890,7 +1050,7 @@ export async function markInstallmentPaid(
         `insert into public.bank_accounts (cash_account_id) values ($1) on conflict (cash_account_id) do nothing`,
         [options.cashAccountId],
       );
-      const signedOutflow = decimal(row.amount).abs().times(-1).toFixed(2);
+      const signedOutflow = cashDeltaDec.times(-1).toFixed(2);
       const txIns = await client.query<{ id: string }>(
         `insert into public.bank_transactions
            (bank_account_id, txn_date, value_date, amount, currency, description,
@@ -912,6 +1072,40 @@ export async function markInstallmentPaid(
       bankTxnId = txIns.rows[0]?.id ?? null;
     }
 
+    if (currentStatus === "partial") {
+      await client.query("savepoint rev_partial_inst_je_sp");
+      try {
+        const priorJe = await client.query<{ id: string; status: string }>(
+          `select id::text as id, status
+             from public.management_journal_entries
+            where source_type = 'loan_installment'
+              and source_id = $1::uuid
+              and idempotency_key like ('loan_inst_partial:' || $1::text || ':%')
+              and status in ('posted', 'provisional_fx', 'draft')
+            for update`,
+          [installmentId],
+        );
+        for (const je of priorJe.rows) {
+          if (je.status === "posted") {
+            await reverseManagementEntryWithClient(
+              client,
+              je.id,
+              "Kısmi kredi taksiti tam ödendi durumuna yükseltildiği için ara fiş kapatıldı",
+              actorId,
+              paidDateISO,
+            );
+          } else {
+            await client.query(`delete from public.management_journal_entries where id = $1::uuid`, [je.id]);
+          }
+        }
+        await client.query("release savepoint rev_partial_inst_je_sp");
+      } catch (jeErr) {
+        await client.query("rollback to savepoint rev_partial_inst_je_sp");
+        await client.query("release savepoint rev_partial_inst_je_sp");
+        if (!isMissingSchemaError(jeErr)) throw jeErr;
+      }
+    }
+
     await safeSyncDomainEventWithClient(
       client,
       { kind: "loan_installment", installmentId },
@@ -922,15 +1116,224 @@ export async function markInstallmentPaid(
       action: "mark_installment_paid",
       entityTable: "loan_installments",
       entityId: installmentId,
-      before: { status: currentStatus },
-      after: { status: "paid", paid_at: paidDateISO, cashAccountId: options?.cashAccountId ?? null, bankTxnId },
+      before: { status: currentStatus, paid_amount: moneyOrNull(row.paid_amount) },
+      after: {
+        status: "paid",
+        paid_at: paidDateISO,
+        paid_amount: money(totalAmountDec.toString()),
+        cashAccountId: options?.cashAccountId ?? null,
+        bankTxnId,
+      },
     });
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();
+  }
+}
+
+export async function recordPartialLoanInstallment(
+  pool: Pool,
+  installmentId: string,
+  partialAmount: number,
+  paidAt: string | null,
+  actorId: string,
+  options?: { cashAccountId?: string | null },
+): Promise<{ paidAmount: number; remainingAmount: number; status: "partial" | "paid" }> {
+  const deltaDec = decimal(partialAmount ?? 0).round(2);
+  if (deltaDec.lte(0)) {
+    throw new DomainError("VALIDATION", "Kısmi taksit ödemesi sıfırdan büyük olmalıdır.");
+  }
+  const normalizedPaidAt = paidAt && paidAt.trim() !== "" ? paidAt.trim() : null;
+  if (normalizedPaidAt && Number.isNaN(Date.parse(normalizedPaidAt))) {
+    throw new DomainError("VALIDATION", "Geçersiz ödeme tarihi biçimi.");
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const before = await client.query<{
+      id: string;
+      status: string;
+      amount: string;
+      paid_amount: string;
+      interest_component: string | null;
+      tax_component: string | null;
+      installment_no: number | null;
+      loan_name: string;
+      loan_kind: string;
+      currency: string;
+    }>(
+      `select li.id, li.status, li.amount::text as amount,
+              coalesce(li.paid_amount, 0)::text as paid_amount,
+              li.interest_component::text as interest_component,
+              li.tax_component::text as tax_component,
+              li.installment_no,
+              l.name as loan_name,
+              coalesce(l.loan_kind, 'installment') as loan_kind,
+              coalesce(l.currency, 'TRY') as currency
+         from public.loan_installments li
+         join public.loans l on l.id = li.loan_id
+        where li.id = $1
+        for update of li`,
+      [installmentId],
+    );
+    if (before.rowCount !== 1) throw new DomainError("NOT_FOUND", "Kredi taksiti bulunamadı.");
+    const row = before.rows[0];
+    if (!LOAN_INSTALLMENT_PAYABLE_FROM.has(row.status)) {
+      throw new DomainError(
+        "CONFLICT",
+        `loan_installments ${installmentId}: '${row.status}' durumundaki taksite kısmi ödeme işlenemez.`,
+      );
+    }
+
+    const totalDec = decimal(row.amount).abs().round(2);
+    const prevPaidDec = row.status === "partial" ? decimal(row.paid_amount ?? 0).round(2) : decimal(0);
+    const nextPaidDec = prevPaidDec.plus(deltaDec).round(2);
+    if (nextPaidDec.gt(totalDec)) {
+      throw new DomainError(
+        "CONFLICT",
+        `Kısmi ödeme toplamı (${nextPaidDec.toFixed(2)} ${row.currency}) taksit tutarını (${totalDec.toFixed(2)} ${row.currency}) aşamaz.`,
+      );
+    }
+
+    if (nextPaidDec.eq(totalDec)) {
+      await client.query("rollback");
+      client.release();
+      await markInstallmentPaid(pool, installmentId, normalizedPaidAt, actorId, options);
+      return { paidAmount: money(totalDec.toString()), remainingAmount: 0, status: "paid" };
+    }
+
+    const upd = await client.query<{ paid_at: string }>(
+      `update public.loan_installments
+          set status = 'partial',
+              paid_at = coalesce($2::timestamptz, now()),
+              paid_amount = $3::numeric
+        where id = $1
+       returning to_char((paid_at at time zone 'Europe/Istanbul')::date, 'YYYY-MM-DD') as paid_at`,
+      [installmentId, normalizedPaidAt, nextPaidDec.toFixed(2)],
+    );
+    const paidDateISO = upd.rows[0].paid_at;
+    const remDec = totalDec.minus(nextPaidDec).round(2);
+
+    let bankTxnId: string | null = null;
+    if (options?.cashAccountId) {
+      const caRes = await client.query<{ id: string; currency: string; is_active: boolean }>(
+        `select id::text as id, currency, is_active from public.cash_accounts where id = $1`,
+        [options.cashAccountId],
+      );
+      if (caRes.rowCount !== 1 || !caRes.rows[0].is_active) {
+        throw new DomainError("NOT_FOUND", "Seçilen ödeme kasa/banka hesabı bulunamadı veya pasif.");
+      }
+      if (caRes.rows[0].currency !== row.currency) {
+        throw new DomainError(
+          "CONFLICT",
+          `Taksit para birimi (${row.currency}) ile banka hesabı para birimi (${caRes.rows[0].currency}) eşleşmelidir.`,
+        );
+      }
+      await client.query(
+        `insert into public.bank_accounts (cash_account_id) values ($1) on conflict (cash_account_id) do nothing`,
+        [options.cashAccountId],
+      );
+      const txIns = await client.query<{ id: string }>(
+        `insert into public.bank_transactions
+           (bank_account_id, txn_date, value_date, amount, currency, description,
+            category_rule, status, matched_entity_table, matched_entity_id, matched_at, dedupe_hash)
+         values ($1, $2::date, $2::date, $3::numeric, $4, $5,
+                 'system_internal_settlement', 'matched', 'loan_installments', $6, now(), $7)
+         on conflict (bank_account_id, dedupe_hash) do nothing
+         returning id::text as id`,
+        [
+          options.cashAccountId,
+          paidDateISO,
+          deltaDec.times(-1).toFixed(2),
+          row.currency,
+          `Kısmi kredi taksit ödemesi: ${row.loan_name} #${row.installment_no ?? "-"}`,
+          installmentId,
+          `loan_inst_partial:${installmentId}:${nextPaidDec.toFixed(2)}`,
+        ],
+      );
+      bankTxnId = txIns.rows[0]?.id ?? null;
+    }
+
+    await client.query("savepoint partial_inst_je_sp");
+    try {
+      const ratio = deltaDec.div(totalDec);
+      const finCostFull = decimal(row.interest_component ?? 0).plus(decimal(row.tax_component ?? 0));
+      const finCostSlice = finCostFull.times(ratio).round(2);
+      const prinSlice = deltaDec.minus(finCostSlice).round(2);
+      const liabCode = row.loan_kind === "leasing" ? "301" : "300";
+      const lines = [
+        ...(prinSlice.gt(0)
+          ? [{ accountCode: liabCode, debitNative: Number(prinSlice.toFixed(2)), memo: `Kısmi taksit anapara (${row.loan_name})` }]
+          : []),
+        ...(finCostSlice.gt(0)
+          ? [{ accountCode: "780", debitNative: Number(finCostSlice.toFixed(2)), memo: `Kısmi taksit faiz/BSMV (${row.loan_name})` }]
+          : []),
+        { accountCode: "102", creditNative: Number(deltaDec.toFixed(2)), memo: `Kısmi taksit banka çıkışı (${row.loan_name})` },
+      ];
+      await postJournalEntryWithClient(
+        client,
+        {
+          entryDate: paidDateISO,
+          sourceType: "loan_installment",
+          sourceId: installmentId,
+          idempotencyKey: `loan_inst_partial:${installmentId}:${nextPaidDec.toFixed(2)}`,
+          description: `Kısmi Kredi Taksit Ödemesi (${row.loan_name} #${row.installment_no ?? "-"})`,
+          currency: row.currency,
+          lines,
+        },
+        actorId,
+      );
+      await client.query("release savepoint partial_inst_je_sp");
+    } catch (jeErr) {
+      await client.query("rollback to savepoint partial_inst_je_sp");
+      await client.query("release savepoint partial_inst_je_sp");
+      if (!isMissingSchemaError(jeErr)) throw jeErr;
+    }
+
+    await audit(client, {
+      actor: actorId,
+      action: "record_partial_loan_installment",
+      entityTable: "loan_installments",
+      entityId: installmentId,
+      before: { status: row.status, paid_amount: moneyOrNull(row.paid_amount) },
+      after: {
+        status: "partial",
+        paid_at: paidDateISO,
+        partial_delta: money(deltaDec.toString()),
+        paid_amount: money(nextPaidDec.toString()),
+        remaining_amount: money(remDec.toString()),
+        bankTxnId,
+      },
+    });
+    await client.query("commit");
+    return {
+      paidAmount: money(nextPaidDec.toString()),
+      remainingAmount: money(remDec.toString()),
+      status: "partial",
+    };
+  } catch (e) {
+    try {
+      await client.query("rollback");
+    } catch {
+      // client may already have rolled back
+    }
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
+    throw e;
+  } finally {
+    try {
+      client.release();
+    } catch {
+      // already released on full-payment delegation path
+    }
   }
 }
 
@@ -1003,9 +1406,12 @@ export async function classifyUnknownCheck(
       before: row,
       after: { status: targetStatus, direction: nextDirection, signed_amount: signedAmt },
     });
-    await client.query("commit");
+      await client.query("commit");
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();
@@ -1020,23 +1426,144 @@ export async function cancelCheck(pool: Pool, checkId: string, reason: string, a
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const before = await client.query(`select id, status from public.checks where id=$1 for update`, [checkId]);
+    const before = await client.query<{
+      id: string;
+      status: string;
+      maturity_date: string;
+      collateral_record_id: string | null;
+      last_bordro_id: string | null;
+    }>(
+      `select id::text as id,
+              status,
+              to_char(maturity_date, 'YYYY-MM-DD') as maturity_date,
+              collateral_record_id::text as collateral_record_id,
+              last_bordro_id::text as last_bordro_id
+         from public.checks
+        where id = $1
+        for update`,
+      [checkId],
+    );
     if (before.rowCount !== 1) throw new DomainError("check not found");
-    const currentStatus = before.rows[0].status as string;
+    const row = before.rows[0];
+    const currentStatus = row.status;
     if (!CHECK_CANCELLABLE_FROM.has(currentStatus)) {
       throw new DomainError(`checks ${checkId}: '${currentStatus}' durumundan iptal edilemez`);
     }
+
+    let reversedAllocationIds: string[] = [];
+    await client.query("savepoint cancel_chk_alloc_sp");
+    try {
+      const revAlloc = await client.query<{ id: string }>(
+        `update public.invoice_allocations
+            set reversed_at = now(),
+                reversed_by = $2,
+                reversed_reason = $3
+          where source_table = 'checks'
+            and source_id = $1::uuid
+            and reversed_at is null
+          returning id::text as id`,
+        [checkId, actorId, `Çek/senet iptali: ${trimmedReason}`],
+      );
+      reversedAllocationIds = revAlloc.rows.map((r) => r.id);
+      await client.query(
+        `update public.invoices
+            set settled_by_check_id = null
+          where settled_by_check_id = $1::uuid`,
+        [checkId],
+      );
+      if (row.collateral_record_id) {
+        await client.query(
+          `update public.collateral_records
+              set released_at = now(),
+                  release_reason = $2
+            where id = $1::uuid
+              and released_at is null`,
+          [row.collateral_record_id, `Çek/senet iptali: ${trimmedReason}`],
+        );
+      }
+      await client.query("release savepoint cancel_chk_alloc_sp");
+    } catch (subErr) {
+      await client.query("rollback to savepoint cancel_chk_alloc_sp");
+      await client.query("release savepoint cancel_chk_alloc_sp");
+      if (!isMissingSchemaError(subErr)) throw subErr;
+    }
+
     await client.query(
-      `update public.checks set status='cancelled', cancelled_at=now(), cancel_reason=$2 where id=$1`,
+      `update public.checks
+          set status = 'cancelled',
+              cancelled_at = now(),
+              cancel_reason = $2,
+              collateral_facility_id = null,
+              collateral_record_id = null,
+              collateral_ltv_ratio = null
+        where id = $1`,
       [checkId, trimmedReason],
     );
+
+    await client.query(
+      `insert into public.check_events (check_id, event_type, event_note, created_by)
+       values ($1::uuid, 'cancelled', $2, $3)`,
+      [checkId, trimmedReason, actorId],
+    );
+
+    await client.query("savepoint cancel_chk_je_sp");
+    try {
+      const jeRes = await client.query<{ id: string; status: string; entry_date: string }>(
+        `select je.id::text as id,
+                je.status,
+                to_char(je.entry_date, 'YYYY-MM-DD') as entry_date
+           from public.management_journal_entries je
+          where je.source_type = 'check_bordro'
+            and je.status in ('posted', 'provisional_fx', 'draft')
+            and (
+              je.source_id = $1::uuid
+              or (
+                $2::uuid is not null
+                and je.source_id = $2::uuid
+                and (select count(*)::int from public.check_events ce where ce.bordro_id = $2::uuid) <= 1
+              )
+            )
+          for update`,
+        [checkId, row.last_bordro_id],
+      );
+      for (const je of jeRes.rows) {
+        if (je.status === "posted") {
+          await reverseManagementEntryWithClient(
+            client,
+            je.id,
+            `Çek/senet iptali: ${trimmedReason}`,
+            actorId,
+            je.entry_date,
+          );
+        } else {
+          await client.query(`delete from public.management_journal_entries where id = $1::uuid`, [je.id]);
+        }
+      }
+      await client.query("release savepoint cancel_chk_je_sp");
+    } catch (jeErr) {
+      await client.query("rollback to savepoint cancel_chk_je_sp");
+      await client.query("release savepoint cancel_chk_je_sp");
+      if (!isMissingSchemaError(jeErr)) throw jeErr;
+    }
+
     await audit(client, {
-      actor: actorId, action: "cancel_check", entityTable: "checks", entityId: checkId,
-      after: { status: "cancelled", cancel_reason: trimmedReason },
+      actor: actorId,
+      action: "cancel_check",
+      entityTable: "checks",
+      entityId: checkId,
+      before: { status: currentStatus },
+      after: {
+        status: "cancelled",
+        cancel_reason: trimmedReason,
+        reversed_allocations: reversedAllocationIds.length,
+      },
     });
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();
@@ -1069,11 +1596,15 @@ export async function cancelLoanInstallment(pool: Pool, installmentId: string, r
     await audit(client, {
       actor: actorId, action: "cancel_loan_installment", entityTable: "loan_installments",
       entityId: installmentId,
+      before: { status: currentStatus },
       after: { status: "cancelled", cancel_reason: trimmedReason },
     });
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();

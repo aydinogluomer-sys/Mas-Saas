@@ -1,0 +1,205 @@
+{
+  "schema_version": "mas-f3.5-checks-and-financing-evidence-v1",
+  "metadata": {
+    "phase": "F3",
+    "feature": "F3.5",
+    "title": "Çek/Senet Bordro Yaşam Döngüsü, Karşılıksız Rücu, Fiziksel Belge Seri İncelemesi, Kredi/Leasing Amortismanı, Kredi Limitleri (17_KREDI_LIMITLERI), Teminat LTV / Margin-Call, Banka & Karşı Taraf Yoğunlaşması (/finance/exposure >%40, G06, DEC-F04-02), Nakit DSCR & Kovenant Radarı (BLANK != ZERO) ve FND-08 Dinamik Rota Muhafızı",
+    "executed_at": "2026-12-02T21:00:07+03:00",
+    "base_sha": "b8e25d2f040f3026e5f0788a0626ffe88b428f51",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_name": "mas_radar_f35_verify",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_pg16_cluster_deleted": true,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.json",
+      "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.md",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/financing/check-bordro.ts",
+      "src/lib/financing/covenants-and-dscr.ts",
+      "src/lib/financing/engine.ts",
+      "src/lib/financing/facilities.ts",
+      "src/lib/financing/facilities.test.ts",
+      "src/lib/financing/loans-amortization.ts",
+      "src/lib/financing/rules.ts",
+      "src/lib/financing/rules.test.ts",
+      "src/lib/financing/treasury-ops.ts",
+      "src/app/(dashboard)/finance/actions.ts",
+      "src/app/(dashboard)/finance/checks/**",
+      "src/app/(dashboard)/finance/loans/**",
+      "src/app/(dashboard)/finance/facilities/**",
+      "src/app/(dashboard)/finance/exposure/**",
+      "src/app/(dashboard)/finance/maturities/**",
+      "tests/finance/f35-checks-loans-facilities-dscr.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.json",
+      "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_fnd08_dynamic_route_uuid_guard_and_rbac_surface_gating": {
+      "contracts_verified": [
+        "FND-08",
+        "RBAC-5-TIER",
+        "UI-MANIFEST-PRESERVED"
+      ],
+      "files": [
+        "src/app/(dashboard)/finance/loans/[loanId]/page.tsx",
+        "src/app/(dashboard)/finance/loans/page.tsx",
+        "src/app/(dashboard)/finance/loans/new/page.tsx",
+        "src/app/(dashboard)/finance/checks/new/page.tsx",
+        "src/lib/financing/engine.ts",
+        "tests/finance/f35-checks-loans-facilities-dscr.test.ts"
+      ],
+      "mechanism": {
+        "pre_db_uuid_validation": "LoanDetailPage validates loanId with isValidFinancingUuid BEFORE getPool(), throwing Next.js notFound() with 0 SQL queries on malformed inputs ('not-a-uuid', '12345', '../new'). loadLoanById and loadLoanInstallments also short-circuit invalid UUIDs with 0 SQL queries while preserving requireRouteAccess before getPool() (route-access.test.ts 500/500).",
+        "rbac_write_form_gating": "Gated markInstallmentPaidAction form on /finance/loans/[loanId] by can(role, 'loan_installments', 'update'), 'Yeni kredi' action on /finance/loans by can(role, 'loans', 'insert'), and creation forms on /finance/loans/new and /finance/checks/new so viewer and finance_approver see read-only views while finance_operator, finance_manager, and admin keep exact manifest labels ('ödendi', 'Yeni kredi', 'Krediyi ve Amortisman Planını Oluştur', 'Çeki / Senedi Kaydet')."
+      }
+    },
+    "2_check_bordro_lifecycle_recourse_physical_inspection_and_cancellation": {
+      "contracts_verified": [
+        "02_CEKLER",
+        "FAZ-44-DEDUP",
+        "FLAG-NEVER-MUTATE",
+        "TDHP-101-103-120-320-780-900-901",
+        "CSG-04"
+      ],
+      "files": [
+        "src/lib/financing/check-bordro.ts",
+        "src/lib/financing/engine.ts",
+        "src/app/(dashboard)/finance/actions.ts",
+        "tests/finance/f35-checks-loans-facilities-dscr.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "bordro_and_recourse": "Verified customer check receipt (101.01/120, sales invoice closed, open promise auto-kept, Faz 44 liquidity_forecast_daily single-counted) -> vendor endorsement (320/101.01 + 900/901 memo accounts, contingent_recourse_amount = 30.000 TRY, dropped from own inflow forecast) -> bounced recourse (invoice_allocations reversed, vendor AP and customer AR re-opened to 'open', 120/320 + 901/900 posted, critical control_alert 'endorsed_check_bounced_recourse' raised).",
+        "collateral_collection_and_factoring": "Verified pledge_to_bank_collateral (80% LTV -> 32.000 TRY collateral_records) -> send_to_bank_collection (collateral auto-released) -> factor_checks (1.500 TRY discount fee -> 38.500 TRY bank inflow + 780 financing cost), plus loadCheckBordroTargets fix including canonical 'bank_account' cash_accounts.",
+        "physical_document_mismatch_and_duplicate_check": "Implemented inspectCheckPhysicalDocument and detectAndFlagDuplicateCheckWithClient: physical serial, maturity date, amount, currency, drawer VKN, or bank discrepancies open 'physical_check_mismatch' in public.control_alerts (and public.mapping_reviews when workbook-backed) + check_events + audit_logs with 0 silent mutations to the stored check row; duplicate serial/drawer/amount active checks raise 'duplicate_check' alerts.",
+        "symmetric_check_cancellation": "Hardened cancelCheck to reverse active invoice_allocations, clear invoices.settled_by_check_id, release collateral_records, append check_events('cancelled'), and reverse single-check management_journal_entries to 0.00 TRY net."
+      }
+    },
+    "3_loans_amortization_partial_full_settlement_and_cross_surface_parity": {
+      "contracts_verified": [
+        "03_KREDILER",
+        "04_KREDI_TAKSITLERI",
+        "DEC-F04-01",
+        "DEC-F04-02",
+        "G06",
+        "TDHP-102-253-300-301-302-780"
+      ],
+      "files": [
+        "src/lib/financing/loans-amortization.ts",
+        "src/lib/financing/engine.ts",
+        "tests/finance/f35-checks-loans-facilities-dscr.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "amortization_and_partial_installment": "Verified fixed annuity, equal principal, spot, leasing (253+302/301, BSMV=0), and floating TLREF/SOFR/EURIBOR + spread schedules with BSMV %5 & KKDF split against an independent pure BigInt kuruş oracle (0.00 drift). Added recordPartialLoanInstallment and hardened markInstallmentPaid to pay remaining delta and set paid_amount = amount while reversing interim partial GL entries.",
+        "four_surface_kurus_parity": "Proved exact BigInt kuruş parity across (1) /finance/loans (loadLoans remainingAmount), (2) /finance/maturities (loadMaturityItems, groupMaturities, debtServiceByMonth), (3) monthly cashflow (loadHybridCashMonths & loadFinanceDashboard), and (4) 13-week rolling forecast (buildAutoSeeded13WeekForecast loan_installment + check_maturity buckets) for both TRY and USD (with and without TCMB fx_rate_snapshots)."
+      }
+    },
+    "4_facilities_collateral_exposure_dscr_covenants_period_lock_and_rls": {
+      "contracts_verified": [
+        "17_KREDI_LIMITLERI",
+        "BLANK-NOT-ZERO",
+        "FIN-03",
+        "DEC-F04-02",
+        "G06",
+        "CSG-04"
+      ],
+      "files": [
+        "src/lib/financing/facilities.ts",
+        "src/lib/financing/facilities.test.ts",
+        "src/lib/financing/covenants-and-dscr.ts",
+        "tests/finance/f35-checks-loans-facilities-dscr.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "facilities_adat_guarantees_and_ltv": "Verified cash/non-cash credit facilities (TRY & EUR isolated per DEC-F04-02), drawdown/repayment (102/300), BCH 360-day adat accrual (780/300), 910/911 guarantee letter issue & return, and evaluateFacilityHeadroomAndCollateral (>=85% near-limit, over-limit, LTV borrowing base, margin-call shortfall, null LTV on unvalued collateral).",
+        "exposure_concentration": "Verified /finance/exposure (loadExposureMatrixWorkspace & exposureBy) flags >40% counterparty concentration (75% share) and over-credit-limit counterparties while keeping FX exposures isolated from TRY unless converted via canonical TCMB fx_rate_snapshots.",
+        "dscr_and_covenant_radar": "Hardened loadCovenantAndDscrRadar to deduct partial payments from remaining principal and forward installment windows, preserve BLANK != ZERO (totalDebtService = 0 -> dscr = null, unknown bank opening -> availableCash = null & netDebt = null, EBITDA <= 0 -> netDebtToEbitda = null), enforce %10 early-warning buffer, and prevent 1:1 foreign-currency division against TRY management EBITDA.",
+        "concurrency_period_lock_and_rls": "Verified concurrent Promise.allSettled double-payment race (1 fulfilled, 1 rejected via FOR UPDATE), closed-period lock (0 committed SQL writes and PERIOD_LOCKED_USER_MESSAGE across check, bordro, installment, facility, adat, and guarantee mutations; reopen with >=10-char reason restores access), 5-role RLS (42501 / 0-row guard), and CSG-04 secondary legal entity ('MAS-SUB-F35') isolation with 0 leaked rows to HQ."
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": ".\\node_modules\\.bin\\tsc.cmd --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "NODE_PATH=.\\node_modules\\.pnpm\\node_modules node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 src/lib/financing/check-bordro.ts src/lib/financing/covenants-and-dscr.ts src/lib/financing/engine.ts src/lib/financing/facilities.ts src/lib/financing/facilities.test.ts src/lib/financing/loans-amortization.ts src/lib/financing/rules.test.ts 'src/app/(dashboard)/finance/actions.ts' 'src/app/(dashboard)/finance/loans/[loanId]/page.tsx' 'src/app/(dashboard)/finance/loans/page.tsx' 'src/app/(dashboard)/finance/loans/new/page.tsx' 'src/app/(dashboard)/finance/checks/new/page.tsx' tests/finance/f35-checks-loans-facilities-dscr.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false src/lib/authz/route-access.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 500
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55436/mas_radar_f35_verify> DATABASE_URL=<ephemeral:127.0.0.1:55436/mas_radar_f35_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55436/mas_radar_f35_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase27-verify.ts",
+      "exit": 0,
+      "assertions": 53
+    },
+    {
+      "command": "MAS_REQUIRE_DISPOSABLE_DB_TEST=1 MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55436/mas_radar_f35_verify> DATABASE_URL=<ephemeral:127.0.0.1:55436/mas_radar_f35_verify> node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/finance/f35-checks-loans-facilities-dscr.test.ts tests/financial/turkish-check-bordro.test.ts tests/importers/f24-payments-checks-loans-oracle.test.ts tests/importers/statement-mt940-camt053-and-financing.test.ts src/lib/financing/facilities.test.ts src/lib/financing/rules.test.ts",
+      "exit": 0,
+      "test_files": 6,
+      "tests_passed": 70,
+      "tests_skipped": 0
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_preflight": {
+      "cli_version": "0.3.0",
+      "auth_status": "authenticated (key_7f6a6f1b4d37)",
+      "config_json_present": true
+    },
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F3.5 değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel ortam harici test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F3.6",
+        "summary": "Döviz kredi/çek/teminat mektubu pozisyonlarının TCMB kur değerlemesi, forward/swap hedge kontratları ve 646/656 dönem sonu kur farkı tahakkuklarının F3.6 (Döviz, kur riski ve konsolidasyon) kartında uçtan uca doğrulanması."
+      },
+      {
+        "target_card": "F4.4",
+        "summary": "101/103 Çekler, 300/400 Banka Kredileri, 301/302 Finansal Kiralama ve 900/901-910/911 Nazım hesap bakiyelerinin SMMM yasal mizan mutabakat köprüsüyle F4.4 kartında doğrulanması."
+      }
+    ]
+  }
+}

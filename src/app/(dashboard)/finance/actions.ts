@@ -15,9 +15,12 @@ import { decimal, money } from "@/lib/money";
 import {
   CHECK_BORDRO_OPERATIONS,
   CHECK_STATUS_LABELS_TR,
+  detectAndFlagDuplicateCheckWithClient,
   executeCheckBordroTransition,
+  inspectCheckPhysicalDocument,
   type CheckBordroOperation,
 } from "@/lib/financing/check-bordro";
+import { resolvePromisesForPaidInvoicesWithClient } from "@/lib/receivables/engine";
 import {
   cancelCheck,
   cancelLoanInstallment,
@@ -129,6 +132,7 @@ export async function createCheckAction(formData: FormData) {
         currency: string;
         party_id: string | null;
         open_amount: string;
+        approval_status: string | null;
       }>(
         `select id::text as id,
                 coalesce(invoice_no, left(id::text, 8)) as invoice_no,
@@ -139,7 +143,8 @@ export async function createCheckAction(formData: FormData) {
                   0,
                   coalesce(payable_amount, gross_amount) -
                   greatest(coalesce(paid_amount, 0), coalesce(allocated_amount, 0))
-                )::numeric(14,2)::text as open_amount
+                )::numeric(14,2)::text as open_amount,
+                approval_status
            from public.invoices
           where id = $1
             and status in ('open', 'partial')
@@ -151,6 +156,16 @@ export async function createCheckAction(formData: FormData) {
         throw new DomainError("NOT_FOUND", "Seçilen açık fatura bulunamadı veya kapanmış.");
       }
       lockedInvoice = invRes.rows[0];
+      if (
+        lockedInvoice.direction === "purchase" &&
+        invRes.rows[0].approval_status &&
+        ["pending_approval", "rejected"].includes(invRes.rows[0].approval_status)
+      ) {
+        throw new DomainError(
+          "FORBIDDEN",
+          `Alış faturası (${lockedInvoice.invoice_no}) onaylanmadan çek/senet ile kapatılamaz.`,
+        );
+      }
       if (lockedInvoice.currency !== currency) {
         throw new DomainError(
           "CONFLICT",
@@ -186,9 +201,11 @@ export async function createCheckAction(formData: FormData) {
       result = await client.query<{ id: string }>(
         `insert into public.checks
            (maturity_date, serial_no, counterparty_label, payer_party_id, payee_party_id,
-            settled_invoice_id, issue_date, issue_place, drawer_tax_no,
-            amount, signed_amount, currency, instrument_type, direction, status, notes)
-         values ($1::date, $2, $3, $4, $5, $6, $7::date, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            settled_invoice_id, linked_invoice_id, issue_date, issue_place, drawer_tax_no,
+            amount, signed_amount, currency, instrument_type, direction, status, notes,
+            legal_entity_id)
+         values ($1::date, $2, $3, $4, $5, $6, $6, $7::date, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                 coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
          returning id::text as id`,
         [
           date,
@@ -214,7 +231,7 @@ export async function createCheckAction(formData: FormData) {
       await client.query("rollback to savepoint chk_insert_v6_sp");
       await client.query("release savepoint chk_insert_v6_sp");
       const pgCode = (insErr as { code?: string })?.code;
-      if (pgCode !== "42703") throw insErr;
+      if (pgCode !== "42703" && pgCode !== "42883") throw insErr;
       result = await client.query<{ id: string }>(
         `insert into public.checks
            (maturity_date, serial_no, counterparty_label, amount, signed_amount,
@@ -246,6 +263,28 @@ export async function createCheckAction(formData: FormData) {
           `Evrak kaydı ile fatura mahsubu (${serial ?? createdId.slice(0, 8)})`,
           session.id,
         ],
+      );
+      if (lockedInvoice.direction === "sales") {
+        await resolvePromisesForPaidInvoicesWithClient(client, [lockedInvoice.id], session.id);
+      }
+    }
+
+    if (direction === "inflow" || direction === "outflow") {
+      await detectAndFlagDuplicateCheckWithClient(
+        client,
+        {
+          checkId: createdId,
+          serialNo: serial,
+          direction,
+          maturityDate: date,
+          amount,
+          currency,
+          drawerTaxNo,
+          payerPartyId,
+          payeePartyId,
+          counterpartyLabel: resolvedPartyName,
+        },
+        session.id,
       );
     }
 
@@ -488,7 +527,11 @@ export async function createLoanAction(formData: FormData) {
     const total = money(decimal(installment).times(decimal(count)));
     const financeCost = money(decimal(total).minus(decimal(principal)));
     const loan = await client.query(
-      `insert into public.loans(name,principal,installment_count,first_payment_date,installment_amount,total_payment,total_finance_cost,status) values($1,$2,$3,$4,$5,$6,$7,'active') returning id`,
+      `insert into public.loans
+         (name,principal,installment_count,first_payment_date,installment_amount,total_payment,total_finance_cost,status,legal_entity_id)
+       values
+         ($1,$2,$3,$4,$5,$6,$7,'active',coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
+       returning id`,
       [name, principal, count, first, installment, total, financeCost],
     );
     for (let i = 0; i < count; i++) {
@@ -664,4 +707,51 @@ export async function cancelLoanInstallmentAction(formData: FormData): Promise<v
   }
   revalidatePath("/finance");
   revalidatePath("/finance/loans");
+}
+
+export async function inspectCheckPhysicalDocumentAction(formData: FormData): Promise<void> {
+  const session = await requireActionPermission("checks", "update", "/finance/checks");
+  const backTo = backOf(formData, "/finance/checks");
+  const checkId = String(formData.get("checkId") ?? "").trim();
+  if (!checkId) {
+    errorRedirect(backTo, "İncelenecek çek/senet kimliği gerekli.");
+  }
+  const physicalSerialNo = String(formData.get("physicalSerialNo") ?? "").trim() || null;
+  const physicalMaturityDate = String(formData.get("physicalMaturityDate") ?? "").trim() || null;
+  const physicalAmount = number(formData.get("physicalAmount"));
+  const rawCurrency = String(formData.get("physicalCurrency") ?? "").trim().toUpperCase();
+  const physicalCurrency = ALLOWED_CURRENCIES.has(rawCurrency) ? rawCurrency : null;
+  const physicalDrawerTaxNo = String(formData.get("physicalDrawerTaxNo") ?? "").trim() || null;
+  const physicalBankPartyId = String(formData.get("physicalBankPartyId") ?? "").trim() || null;
+  const notes = String(formData.get("notes") ?? "").trim() || null;
+
+  let res;
+  try {
+    res = await inspectCheckPhysicalDocument(
+      getPool(),
+      {
+        checkId,
+        physicalSerialNo,
+        physicalMaturityDate,
+        physicalAmount,
+        physicalCurrency,
+        physicalDrawerTaxNo,
+        physicalBankPartyId,
+        notes,
+      },
+      session.id,
+    );
+  } catch (e) {
+    if (isPgPeriodLockedError(e) || isHandledActionError(e)) {
+      errorRedirect(backTo, toUserActionErrorMessage(e, "Fiziksel belge incelemesi tamamlanamadı."));
+    }
+    throw e;
+  }
+
+  revalidatePath("/finance/checks");
+  revalidateFinancialViews();
+  const msg = res.matched
+    ? "Fiziksel belge kontrolü doğrulandı."
+    : `Fiziksel belge uyuşmazlığı incelemeye alındı (${res.discrepancies.length} fark).`;
+  redirect(`${backTo}${backTo.includes("?") ? "&" : "?"}result=${encodeURIComponent(msg)}`);
 }

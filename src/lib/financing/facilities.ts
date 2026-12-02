@@ -146,13 +146,149 @@ export const FACILITY_TYPE_LABEL: Record<FacilityType, string> = {
 
 /* ── Faz 50 (D4): Audited DB write helpers (keeps module free of @/lib/env for phase27:verify) ── */
 
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import {
+  PERIOD_LOCKED_USER_MESSAGE,
+  isPgPeriodLockedError,
+} from "@/lib/cashflow/period-lock";
 import { DomainError } from "@/lib/domain-error";
 import { postJournalEntryWithClient } from "@/lib/ledger/posting-engine";
 import { money, rateOrNull, roundMoney as round2 } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
+
+async function assertFacilityDateNotInLockedPeriod(
+  client: PoolClient,
+  dateIso: string,
+  tableName: string,
+): Promise<void> {
+  await client.query("savepoint fac_period_lock_sp");
+  try {
+    await client.query(`select public.assert_date_not_in_locked_period($1::date, $2)`, [
+      dateIso,
+      tableName,
+    ]);
+    await client.query("release savepoint fac_period_lock_sp");
+  } catch (err) {
+    await client.query("rollback to savepoint fac_period_lock_sp");
+    await client.query("release savepoint fac_period_lock_sp");
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42883" || code === "42P01") return;
+    throw err;
+  }
+}
+
+export interface CollateralCoverageInputItem {
+  valueAmount: NumericInput | null | undefined;
+  currency?: string | null;
+  ltvRatio?: NumericInput | null;
+  releasedAt?: string | Date | null;
+}
+
+export interface FacilityHeadroomAndCollateralEvaluation {
+  currency: string;
+  limitAmount: number;
+  drawnAmount: number;
+  availableAmount: number;
+  utilizationRatio: number | null;
+  headroomState: "healthy" | "near_limit" | "over_limit";
+  overLimitAmount: number;
+  foreignMovementCount: number;
+  pledgedCollateralNominal: number | null;
+  borrowingBaseLtvAmount: number | null;
+  /** BLANK != ZERO: değerlenmemiş veya 0 teminat varsa LTV oranı null döner */
+  currentLtvRatio: number | null;
+  unvaluedCollateralCount: number;
+  foreignCollateralCount: number;
+  marginCallRequired: boolean;
+  collateralShortfallAmount: number;
+}
+
+export function evaluateFacilityHeadroomAndCollateral(input: {
+  limitAmount: NumericInput;
+  movements: FacilityMovement[];
+  facilityCurrency?: string;
+  nearLimitThresholdRatio?: NumericInput;
+  collaterals?: ReadonlyArray<CollateralCoverageInputItem>;
+  requireCollateralCoverage?: boolean;
+}): FacilityHeadroomAndCollateralEvaluation {
+  const currency = (input.facilityCurrency ?? "TRY").trim().toUpperCase();
+  const nearThresholdDec = decimal(input.nearLimitThresholdRatio ?? "0.85");
+  const util = utilization(input.limitAmount, input.movements, currency);
+  const overLimitAmount = util.overLimit
+    ? Number(decimal(util.drawnAmount).minus(decimal(util.limitAmount)).round(2).toFixed(2))
+    : 0;
+
+  let headroomState: "healthy" | "near_limit" | "over_limit" = "healthy";
+  if (util.overLimit) {
+    headroomState = "over_limit";
+  } else if (util.utilizationRatio !== null && decimal(util.utilizationRatio).gte(nearThresholdDec)) {
+    headroomState = "near_limit";
+  }
+
+  let nominalDec = decimal(0);
+  let ltvBaseDec = decimal(0);
+  let valuedCount = 0;
+  let unvaluedCollateralCount = 0;
+  let foreignCollateralCount = 0;
+
+  for (const col of input.collaterals ?? []) {
+    if (col.releasedAt != null) continue;
+    const colCcy = col.currency ? col.currency.trim().toUpperCase() : currency;
+    if (colCcy !== currency) {
+      foreignCollateralCount += 1;
+      continue;
+    }
+    const val = moneyOrNull(col.valueAmount ?? null);
+    if (val === null) {
+      unvaluedCollateralCount += 1;
+      continue;
+    }
+    if (val <= 0) {
+      unvaluedCollateralCount += 1;
+      continue;
+    }
+    valuedCount += 1;
+    const valDec = decimal(val);
+    const ltvDec = col.ltvRatio != null ? decimal(col.ltvRatio) : decimal(1);
+    const clampedLtv = ltvDec.gt(1) ? ltvDec.div(100) : ltvDec;
+    nominalDec = nominalDec.plus(valDec);
+    ltvBaseDec = ltvBaseDec.plus(round2(valDec.times(clampedLtv)));
+  }
+
+  const pledgedCollateralNominal = valuedCount === 0 ? null : money(nominalDec);
+  const borrowingBaseLtvAmount = valuedCount === 0 ? null : money(ltvBaseDec);
+  const currentLtvRatio =
+    pledgedCollateralNominal === null || nominalDec.lte(0)
+      ? null
+      : Number(decimal(util.drawnAmount).div(nominalDec).toFixed(4));
+
+  const mustCover = Boolean(input.requireCollateralCoverage) || valuedCount > 0;
+  const effectiveCapDec = valuedCount > 0 ? ltvBaseDec : decimal(0);
+  const shortfallDec =
+    mustCover && decimal(util.drawnAmount).gt(effectiveCapDec)
+      ? round2(decimal(util.drawnAmount).minus(effectiveCapDec))
+      : decimal(0);
+
+  return {
+    currency,
+    limitAmount: util.limitAmount,
+    drawnAmount: util.drawnAmount,
+    availableAmount: util.availableAmount,
+    utilizationRatio: util.utilizationRatio,
+    headroomState,
+    overLimitAmount,
+    foreignMovementCount: util.foreignMovementCount,
+    pledgedCollateralNominal,
+    borrowingBaseLtvAmount,
+    currentLtvRatio,
+    unvaluedCollateralCount,
+    foreignCollateralCount,
+    marginCallRequired: shortfallDec.gt(0),
+    collateralShortfallAmount: money(shortfallDec),
+  };
+}
 
 export const COLLATERAL_TYPES = [
   "mortgage",
@@ -269,27 +405,60 @@ export async function createFacility(pool: Pool, raw: unknown, actorId: string):
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const res = await client.query<{ id: string }>(
-      `insert into public.credit_facilities
-         (name, lender_party_id, facility_type, limit_amount, currency,
-          interest_rate, commission_rate, start_date, expiry_date, review_date, status, notes)
-       values ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::date, $11, $12)
-       returning id`,
-      [
-        input.name,
-        input.lenderPartyId ?? null,
-        input.facilityType,
-        input.limitAmount,
-        input.currency,
-        input.interestRate ?? null,
-        input.commissionRate ?? null,
-        input.startDate ?? null,
-        input.expiryDate ?? null,
-        input.reviewDate ?? null,
-        input.status,
-        input.notes ?? null,
-      ],
-    );
+    let res: { rows: Array<{ id: string }> };
+    await client.query("savepoint cf_ins_le_sp");
+    try {
+      res = await client.query<{ id: string }>(
+        `insert into public.credit_facilities
+           (name, lender_party_id, facility_type, limit_amount, currency,
+            interest_rate, commission_rate, start_date, expiry_date, review_date, status, notes,
+            legal_entity_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::date, $11, $12,
+                 coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
+         returning id`,
+        [
+          input.name,
+          input.lenderPartyId ?? null,
+          input.facilityType,
+          input.limitAmount,
+          input.currency,
+          input.interestRate ?? null,
+          input.commissionRate ?? null,
+          input.startDate ?? null,
+          input.expiryDate ?? null,
+          input.reviewDate ?? null,
+          input.status,
+          input.notes ?? null,
+        ],
+      );
+      await client.query("release savepoint cf_ins_le_sp");
+    } catch (leErr) {
+      await client.query("rollback to savepoint cf_ins_le_sp");
+      await client.query("release savepoint cf_ins_le_sp");
+      const code = (leErr as { code?: string } | null)?.code;
+      if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
+      res = await client.query<{ id: string }>(
+        `insert into public.credit_facilities
+           (name, lender_party_id, facility_type, limit_amount, currency,
+            interest_rate, commission_rate, start_date, expiry_date, review_date, status, notes)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, $10::date, $11, $12)
+         returning id`,
+        [
+          input.name,
+          input.lenderPartyId ?? null,
+          input.facilityType,
+          input.limitAmount,
+          input.currency,
+          input.interestRate ?? null,
+          input.commissionRate ?? null,
+          input.startDate ?? null,
+          input.expiryDate ?? null,
+          input.reviewDate ?? null,
+          input.status,
+          input.notes ?? null,
+        ],
+      );
+    }
     const id = res.rows[0].id;
     await audit(client, {
       actor: actorId,
@@ -323,6 +492,7 @@ export async function recordFacilityMovement(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await assertFacilityDateNotInLockedPeriod(client, input.movementDate, "facility_movements");
     const facBefore = await client.query<{
       id: string;
       name: string;
@@ -469,6 +639,9 @@ export async function recordFacilityMovement(
     return { movementId: ins.rows[0].id, drawnAmount, limitAmount };
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     const err = e as { code?: string; message?: string };
     if (err.code === "23514" || err.code === "P0001") {
       throw new DomainError("VALIDATION", err.message ?? "Kredi hareketi kısıt kontrolüne takıldı.");
@@ -719,6 +892,7 @@ export async function accrueFacilityInterest(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await assertFacilityDateNotInLockedPeriod(client, monthStart, "facility_interest_accruals");
     const facRes = await client.query<{ id: string; name: string; currency: string; lender_party_id: string | null }>(
       `select id::text as id, name, currency, lender_party_id::text as lender_party_id
          from public.credit_facilities
@@ -814,6 +988,9 @@ export async function accrueFacilityInterest(
     return { accrualId, breakdown, journalEntryId };
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();
@@ -868,6 +1045,7 @@ export async function createLetterOfGuarantee(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await assertFacilityDateNotInLockedPeriod(client, input.issueDate, "letter_of_guarantees");
     const lgId = globalThis.crypto.randomUUID();
     const amtStr = round2(decimal(input.amount)).toFixed(2);
 
@@ -945,6 +1123,9 @@ export async function createLetterOfGuarantee(
     return { id: lgId, quarterlyCommissionAmount: quarterlyComm, journalEntryId: je.entryId };
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();
@@ -989,6 +1170,7 @@ export async function returnLetterOfGuarantee(
       returnedDate && /^\d{4}-\d{2}-\d{2}$/.test(returnedDate)
         ? returnedDate
         : new Date().toISOString().slice(0, 10);
+    await assertFacilityDateNotInLockedPeriod(client, effDate, "letter_of_guarantees");
 
     const upd = await client.query(
       `update public.letter_of_guarantees
@@ -1042,6 +1224,9 @@ export async function returnLetterOfGuarantee(
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();

@@ -5,6 +5,10 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import {
+  PERIOD_LOCKED_USER_MESSAGE,
+  isPgPeriodLockedError,
+} from "@/lib/cashflow/period-lock";
 import { sha256 } from "@/lib/importers/row-utils";
 import { DomainError } from "@/lib/domain-error";
 import { postJournalEntryWithClient } from "@/lib/ledger/posting-engine";
@@ -285,13 +289,14 @@ export async function createLoanWithAmortization(
           principal, term_months, installment_count, first_payment_date,
           simple_interest_rate, applied_interest_rate, monthly_cost_rate, annual_cost_rate,
           bsmv_rate, kkdf_rate, installment_amount, total_payment, total_finance_cost,
-          disbursement_account_id, status, notes)
+          disbursement_account_id, status, notes, legal_entity_id)
        values ($1, $2, $3, $4, $5,
                $6, $7,
                $8::numeric, $9, $10, $11::date,
                $12::numeric, $13::numeric, $14::numeric, $15::numeric,
                $16::numeric, $17::numeric, $18::numeric, $19::numeric, $20::numeric,
-               $21, 'active', $22)
+               $21, 'active', $22,
+               coalesce(public.current_legal_entity_id(), (select id from public.legal_entities where is_default = true limit 1)))
        returning id::text`,
       [
         input.name,
@@ -478,6 +483,9 @@ export async function createLoanWithAmortization(
     };
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
+    if (isPgPeriodLockedError(e)) {
+      throw new DomainError("CONFLICT", PERIOD_LOCKED_USER_MESSAGE);
+    }
     throw e;
   } finally {
     client.release();

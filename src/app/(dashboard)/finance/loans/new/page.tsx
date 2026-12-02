@@ -2,6 +2,8 @@ import Link from "@/components/ui/app-link";
 import { createLoanAction } from "../../actions";
 import { Panel } from "@/components/ui/panel";
 import { PageHeader } from "@/components/ui/shell";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { istanbulDateISO } from "@/lib/reports/rules";
@@ -17,6 +19,30 @@ export default async function NewLoan({
 }) {
   const denied = await requireRouteAccess("/finance/loans/new");
   if (denied) return denied;
+
+  const session = await getRequestUser();
+  const canCreateLoan = session ? can(session.role, "loans", "insert") : false;
+  if (!canCreateLoan) {
+    return (
+      <div className="space-y-4">
+        <PageHeader
+          title="Yeni Ticari Kredi / Finansal Kiralama (Leasing) Planı"
+          subtitle="Bu ekran yalnızca finans operatörü, finans yöneticisi veya yönetici yetkisiyle kredi kaydı oluşturabilir."
+          actions={
+            <Link href="/finance/loans" className="button-ghost px-3 py-1.5 text-xs">
+              ← Krediler Listesi
+            </Link>
+          }
+        />
+        <Panel title="Salt Okunur Erişim">
+          <p className="text-xs text-tone-3">
+            Rolünüz yeni kredi veya amortisman planı oluşturmaya yetkili değildir. Mevcut kredi ve taksit
+            planlarını Krediler listesinden inceleyebilirsiniz.
+          </p>
+        </Panel>
+      </div>
+    );
+  }
 
   const sp = (await searchParams) ?? {};
   const pool = getPool();

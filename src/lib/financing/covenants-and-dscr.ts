@@ -395,12 +395,30 @@ export async function loadCovenantAndDscrRadar(
           }
           throw err;
         }),
-    // 2A. Kalan kredi anapara bakiyesi
+    // 2A. Kalan kredi anapara bakiyesi (kısmi ödenmiş taksitlerde kalan anapara esas alınır)
     () =>
       client
         .query<{ rem_principal: string }>(
           `select
-             coalesce(sum(coalesce(li.principal_component, li.amount)), 0)::numeric(14,2) as rem_principal
+             coalesce(
+               sum(
+                 case
+                   when li.status = 'partial' and coalesce(li.paid_amount, 0) > 0 then
+                     greatest(
+                       0,
+                       coalesce(li.principal_component, li.amount) -
+                       greatest(
+                         0,
+                         coalesce(li.paid_amount, 0) -
+                         coalesce(li.interest_component, 0) -
+                         coalesce(li.tax_component, 0)
+                       )
+                     )
+                   else coalesce(li.principal_component, li.amount)
+                 end
+               ),
+               0
+             )::numeric(14,2) as rem_principal
            from public.loan_installments li
            join public.loans l on l.id = li.loan_id
            where l.archived_at is null
@@ -530,6 +548,7 @@ export async function loadCovenantAndDscrRadar(
         .query<{
           due_date: string;
           amount: string;
+          paid_amount: string | null;
           principal_component: string | null;
           interest_component: string | null;
           tax_component: string | null;
@@ -538,6 +557,7 @@ export async function loadCovenantAndDscrRadar(
           `select
              to_char(li.due_date, 'YYYY-MM-DD') as due_date,
              li.amount::text,
+             li.paid_amount::text,
              li.principal_component::text,
              li.interest_component::text,
              li.tax_component::text,
@@ -560,6 +580,7 @@ export async function loadCovenantAndDscrRadar(
               .query<{
                 due_date: string;
                 amount: string;
+                paid_amount: string | null;
                 principal_component: string | null;
                 interest_component: string | null;
                 tax_component: string | null;
@@ -568,6 +589,7 @@ export async function loadCovenantAndDscrRadar(
                 `select
                    to_char(li.due_date, 'YYYY-MM-DD') as due_date,
                    li.amount::text,
+                   null::text as paid_amount,
                    null::text as principal_component,
                    null::text as interest_component,
                    null::text as tax_component,
@@ -678,16 +700,53 @@ export async function loadCovenantAndDscrRadar(
           }),
     ]);
 
-    if ((directIsRes.rowCount ?? 0) > 0 && directIsRes.rows[0]?.ebit_try != null) {
+    let fxToCurrencyDivisor: ReturnType<typeof decimal> | null = currency === "TRY" ? decimal(1) : null;
+    if (currency !== "TRY") {
+      const fxSnapRes = await client
+        .query<{ rate: string }>(
+          `select s.rate::text as rate
+             from public.fx_rate_snapshots s
+            where s.base_currency = $1
+              and s.quote_currency = 'TRY'
+              and s.rate_date <= $2::date
+            order by s.rate_date desc, s.created_at desc
+            limit 1`,
+          [currency, asOfDate],
+        )
+        .catch((err: unknown) => {
+          if (isMissingSchemaError(err)) return { rows: [] as Array<{ rate: string }>, rowCount: 0 };
+          throw err;
+        });
+      const rawFx = fxSnapRes.rows[0]?.rate;
+      if (rawFx != null) {
+        const parsedRate = decimal(rawFx);
+        if (parsedRate.gt(0)) {
+          fxToCurrencyDivisor = parsedRate;
+        }
+      }
+    }
+
+    if (
+      fxToCurrencyDivisor !== null &&
+      (directIsRes.rowCount ?? 0) > 0 &&
+      directIsRes.rows[0]?.ebit_try != null
+    ) {
       const ebitDec = decimal(directIsRes.rows[0].ebit_try);
       const daAddbackDec = decimal(directIsRes.rows[0].da_addback_try ?? 0);
       const depAccumDec = decimal(tbMetaRes.rows[0]?.dep_credit ?? 0);
       const effectiveDaDec = depAccumDec.gt(daAddbackDec) ? depAccumDec : daAddbackDec;
-      managementEbitda = money(ebitDec.plus(effectiveDaDec).toString());
+      const ebitdaTryDec = ebitDec.plus(effectiveDaDec);
+      managementEbitda = money(ebitdaTryDec.div(fxToCurrencyDivisor).round(2).toString());
     }
 
-    if ((equityRes.rowCount ?? 0) > 0 && Number(equityRes.rows[0]?.row_cnt ?? 0) > 0) {
-      totalEquity = moneyOrNull(equityRes.rows[0]?.total_equity);
+    if (
+      fxToCurrencyDivisor !== null &&
+      (equityRes.rowCount ?? 0) > 0 &&
+      Number(equityRes.rows[0]?.row_cnt ?? 0) > 0 &&
+      equityRes.rows[0]?.total_equity != null
+    ) {
+      const eqTryDec = decimal(equityRes.rows[0].total_equity);
+      totalEquity = money(eqTryDec.div(fxToCurrencyDivisor).round(2).toString());
     }
   }
 
@@ -712,7 +771,7 @@ export async function loadCovenantAndDscrRadar(
     }
   }
 
-  const mapInst = (r: {
+  const mapTrailingInst = (r: {
     amount: string;
     principal_component: string | null;
     interest_component: string | null;
@@ -724,15 +783,57 @@ export async function loadCovenantAndDscrRadar(
     taxComponentBsmvKkdf: moneyOrNull(r.tax_component),
   });
 
+  const mapForwardInst = (r: {
+    amount: string;
+    paid_amount: string | null;
+    principal_component: string | null;
+    interest_component: string | null;
+    tax_component: string | null;
+    status: string;
+  }) => {
+    const grossDec = decimal(r.amount ?? 0);
+    const paidDec = r.status === "partial" ? decimal(r.paid_amount ?? 0) : decimal(0);
+    const remDec = grossDec.gt(paidDec) ? grossDec.minus(paidDec) : decimal(0);
+    if (paidDec.lte(0) || grossDec.lte(0)) {
+      return {
+        amount: money(remDec.toString()),
+        principalComponent: moneyOrNull(r.principal_component),
+        interestComponent: moneyOrNull(r.interest_component),
+        taxComponentBsmvKkdf: moneyOrNull(r.tax_component),
+      };
+    }
+    const ratio = remDec.div(grossDec);
+    const iComp = r.interest_component != null ? money(decimal(r.interest_component).times(ratio).round(2).toString()) : null;
+    const tComp = r.tax_component != null ? money(decimal(r.tax_component).times(ratio).round(2).toString()) : null;
+    const pComp =
+      r.principal_component != null
+        ? money(
+            remDec
+              .minus(decimal(iComp ?? 0))
+              .minus(decimal(tComp ?? 0))
+              .round(2)
+              .toString(),
+          )
+        : null;
+    return {
+      amount: money(remDec.toString()),
+      principalComponent: pComp != null ? Math.max(0, pComp) : null,
+      interestComponent: iComp,
+      taxComponentBsmvKkdf: tComp,
+    };
+  };
+
   const trailInst = allInstallmentsRes.rows
     .filter((r) => r.due_date >= trail3Start && r.due_date <= asOfDate)
-    .map(mapInst);
+    .map(mapTrailingInst);
   const fwd3Inst = allInstallmentsRes.rows
-    .filter((r) => r.due_date > asOfDate && r.due_date <= fwd3End)
-    .map(mapInst);
+    .filter((r) => r.due_date > asOfDate && r.due_date <= fwd3End && r.status !== "paid")
+    .map(mapForwardInst)
+    .filter((r) => r.amount > 0);
   const fwd12Inst = allInstallmentsRes.rows
-    .filter((r) => r.due_date > asOfDate && r.due_date <= fwd12End)
-    .map(mapInst);
+    .filter((r) => r.due_date > asOfDate && r.due_date <= fwd12End && r.status !== "paid")
+    .map(mapForwardInst)
+    .filter((r) => r.amount > 0);
 
   const fwd3Months = fwdMonthsRes.rows.slice(0, 3);
   const fwd12Months = fwdMonthsRes.rows.slice(0, 12);

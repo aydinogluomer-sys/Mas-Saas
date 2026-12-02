@@ -1,11 +1,17 @@
 import Link from "@/components/ui/app-link";
 import { notFound } from "next/navigation";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
+import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
-import { loadLoanInstallments, loadLoans } from "@/lib/financing/engine";
+import {
+  isValidFinancingUuid,
+  loadLoanById,
+  loadLoanInstallments,
+} from "@/lib/financing/engine";
 import { Badge, STATUS_TONE } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
 import { markInstallmentPaidAction } from "@/app/(dashboard)/finance/actions";
-import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { formatMoney } from "@/lib/money-format";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
@@ -35,9 +41,14 @@ export default async function LoanDetailPage({
   const denied = await requireRouteAccess("/finance/loans/[loanId]");
   if (denied) return denied;
   const { loanId } = await params;
+  if (!isValidFinancingUuid(loanId)) {
+    notFound();
+  }
+  const session = await getRequestUser();
+  const canUpdateInstallments = session ? can(session.role, "loan_installments", "update") : false;
+
   const pool = getPool();
-  const loans = await loadLoans(pool);
-  const loan = loans.find((l) => l.id === loanId);
+  const loan = await loadLoanById(pool, loanId);
   if (!loan) notFound();
   const installments = await loadLoanInstallments(pool, loanId);
 
@@ -142,7 +153,7 @@ export default async function LoanDetailPage({
                       <Badge tone={STATUS_TONE[i.status] ?? "neutral"}>{overdue ? "gecikmiş" : i.status}</Badge>
                     </td>
                     <td className="py-1 pl-2">
-                      {PAYABLE_FROM.has(i.status) && (
+                      {canUpdateInstallments && PAYABLE_FROM.has(i.status) && (
                         <form action={markInstallmentPaidAction} className="flex items-center gap-1">
                           <input type="hidden" name="id" value={i.id} />
                           <input type="hidden" name="backTo" value={`/finance/loans/${loanId}`} />
