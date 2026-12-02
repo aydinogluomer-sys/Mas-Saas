@@ -48,12 +48,12 @@ export default async function CashflowControls(props: {
           status: string;
           detected_at: string;
         }>(
-          `select id::text, rule_code, severity, title, summary, status,
-                  to_char(detected_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as detected_at
+          `select id::text, check_code as rule_code, severity, title, detail as summary, status,
+                  to_char(first_seen_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as detected_at
              from public.control_alerts
             where status in ('open', 'acknowledged', 'snoozed')
-            order by case severity when 'critical' then 1 when 'high' then 2 when 'medium' then 3 else 4 end,
-                     detected_at desc
+            order by case severity when 'critical' then 1 when 'warning' then 2 else 3 end,
+                     first_seen_at desc
             limit 40`,
         )
         .then((r) => ({ ok: true as const, rows: r.rows }))
@@ -66,9 +66,8 @@ export default async function CashflowControls(props: {
           `select count(*)::text as cnt,
                   count(*) filter (where txn_date <= current_date - interval '7 days')::text as aged_cnt
              from public.bank_transactions
-            where match_status = 'unmatched'
-              and status <> 'ignored'
-              and coalesce(classification, '') <> 'own_transfer'`,
+            where status = 'unmatched'
+              and coalesce(transaction_kind, 'standard') <> 'own_transfer'`,
         )
         .then((r) => ({ ok: true as const, row: r.rows[0] ?? { cnt: "0", aged_cnt: "0" } }))
         .catch(() => {
@@ -78,19 +77,19 @@ export default async function CashflowControls(props: {
       pool
         .query<{ cnt: string }>(
           `select count(*)::text as cnt
-             from public.promises_to_pay
-            where status in ('open', 'broken')
+             from public.promise_to_pay
+            where status in ('pending', 'broken')
               and promised_date < current_date`,
         )
         .then((r) => ({ ok: true as const, row: r.rows[0] ?? { cnt: "0" } }))
         .catch(() => {
-          queryErrors.push("promises_to_pay");
+          queryErrors.push("promise_to_pay");
           return { ok: false as const, row: null };
         }),
       pool
         .query<{ locked_cnt: string; open_cnt: string }>(
           `select count(*) filter (where status = 'locked')::text as locked_cnt,
-                  count(*) filter (where status in ('open', 'closing'))::text as open_cnt
+                  count(*) filter (where status in ('open', 'reviewed'))::text as open_cnt
              from public.accounting_periods`,
         )
         .then((r) => ({ ok: true as const, row: r.rows[0] ?? { locked_cnt: "0", open_cnt: "0" } }))

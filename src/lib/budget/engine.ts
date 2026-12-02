@@ -46,7 +46,7 @@ export const createBudgetLineSchema = z.object({
   periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Dönem başlangıcı YYYY-AA-GG olmalı"),
   direction: z.enum(["income", "expense"]),
   amount: z.number().nonnegative("Bütçe tutarı negatif olamaz"),
-  currency: z.string().trim().length(3).default("TRY"),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default("TRY"),
   costCenterId: z.uuid().nullable().optional(),
   departmentId: z.uuid().nullable().optional(),
   projectId: z.uuid().nullable().optional(),
@@ -83,12 +83,28 @@ export async function createBudget(pool: Pool, raw: unknown, actorId: string): P
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const res = await client.query<{ id: string }>(
-      `insert into public.budgets (name, fiscal_year, period_kind, currency, notes, created_by)
-       values ($1, $2, $3, $4, $5, $6)
-       returning id`,
-      [input.name, input.fiscalYear, input.periodKind, input.currency, input.notes ?? null, actorId],
+    const leReg = await client.query<{ le: string | null }>(
+      `select to_regclass('public.legal_entities')::text as le`,
     );
+    const res = leReg.rows[0]?.le
+      ? await client.query<{ id: string }>(
+          `insert into public.budgets (name, fiscal_year, period_kind, currency, notes, created_by, legal_entity_id)
+           values (
+             $1, $2, $3, $4, $5, $6,
+             coalesce(
+               public.current_legal_entity_id(),
+               (select id from public.legal_entities where is_default = true limit 1)
+             )
+           )
+           returning id`,
+          [input.name, input.fiscalYear, input.periodKind, input.currency, input.notes ?? null, actorId],
+        )
+      : await client.query<{ id: string }>(
+          `insert into public.budgets (name, fiscal_year, period_kind, currency, notes, created_by)
+           values ($1, $2, $3, $4, $5, $6)
+           returning id`,
+          [input.name, input.fiscalYear, input.periodKind, input.currency, input.notes ?? null, actorId],
+        );
     const id = res.rows[0].id;
     await audit(client, {
       actor: actorId,
@@ -156,13 +172,26 @@ export async function createBudgetLine(pool: Pool, raw: unknown, actorId: string
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const bRes = await client.query<{ period_kind: string; fiscal_year: number }>(
+      `select period_kind, fiscal_year from public.budgets where id = $1`,
+      [input.budgetId],
+    );
+    if (bRes.rowCount === 0) {
+      throw new DomainError("NOT_FOUND", "Bütçe kabı bulunamadı.");
+    }
+    const parentBudget = bRes.rows[0];
+    const normalizedPeriodStart =
+      parentBudget.period_kind === "annual"
+        ? `${parentBudget.fiscal_year}-01-01`
+        : `${input.periodStart.slice(0, 7)}-01`;
+
     const res = await client.query(
       `insert into public.budget_lines
          (budget_id, period_start, direction, amount, currency,
           cost_center_id, department_id, project_id, category_id, notes, created_by)
        values ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        returning id`,
-      [input.budgetId, input.periodStart, input.direction, input.amount, input.currency,
+      [input.budgetId, normalizedPeriodStart, input.direction, input.amount, input.currency,
        input.costCenterId ?? null, input.departmentId ?? null, input.projectId ?? null,
        input.categoryId ?? null, input.notes ?? null, actorId]);
     const id = res.rows[0].id;
@@ -170,8 +199,8 @@ export async function createBudgetLine(pool: Pool, raw: unknown, actorId: string
       actor: actorId, action: "create_budget_line",
       entityTable: "budget_lines", entityId: id,
       after: {
-        budgetId: input.budgetId, periodStart: input.periodStart, direction: input.direction,
-        amount: input.amount, versionStatus: "draft", automated: false,
+        budgetId: input.budgetId, periodStart: normalizedPeriodStart, direction: input.direction,
+        amount: input.amount, currency: input.currency, versionStatus: "draft", automated: false,
       },
     });
     await client.query("commit");
@@ -255,21 +284,30 @@ export async function createForecastLine(pool: Pool, raw: unknown, actorId: stri
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const parentForecast = await client.query<{ currency: string }>(
+      `select currency from public.forecasts where id = $1`,
+      [input.forecastId],
+    );
+    if (parentForecast.rowCount === 0) {
+      throw new DomainError("NOT_FOUND", "Nakit tahmini kabı bulunamadı.");
+    }
+    const resolvedCurrency = (parentForecast.rows[0].currency ?? "TRY").trim().toUpperCase() || "TRY";
+
     const res = await client.query(
       `insert into public.forecast_lines
-         (forecast_id, period_start, period_end, direction, amount, source_kind, confidence,
+         (forecast_id, period_start, period_end, direction, amount, currency, source_kind, confidence,
           notes, created_by)
-       values ($1,$2::date,$3::date,$4,$5,$6,$7,$8,$9)
+       values ($1,$2::date,$3::date,$4,$5,$6,$7,$8,$9,$10)
        returning id`,
       [input.forecastId, input.periodStart, input.periodEnd, input.direction, input.amount,
-       input.sourceKind, confidence, input.notes ?? null, actorId]);
+       resolvedCurrency, input.sourceKind, confidence, input.notes ?? null, actorId]);
     const id = res.rows[0].id;
     await audit(client, {
       actor: actorId, action: "create_forecast_line",
       entityTable: "forecast_lines", entityId: id,
       after: {
         forecastId: input.forecastId, periodStart: input.periodStart, direction: input.direction,
-        amount: input.amount, sourceKind: input.sourceKind, confidence, automated: false,
+        amount: input.amount, currency: resolvedCurrency, sourceKind: input.sourceKind, confidence, automated: false,
       },
     });
     await client.query("commit");
@@ -401,15 +439,19 @@ export async function loadCashForecast13w(pool: Pool, forecastId?: string) {
 
 export async function loadForecastAccuracy(pool: Pool) {
   const res = await pool.query(
-    `select forecast_id, forecast_name, horizon_kind, source_kind, measured_line_count,
-            forecast_total, actual_total, bias_total, absolute_error_total, mape,
-            zero_forecast_lines
-     from public.forecast_accuracy order by forecast_name, source_kind`);
+    `select fa.forecast_id, fa.forecast_name, fa.horizon_kind, fa.source_kind, fa.measured_line_count,
+            fa.forecast_total, fa.actual_total, fa.bias_total, fa.absolute_error_total, fa.mape,
+            fa.zero_forecast_lines,
+            coalesce(f.currency, 'TRY') as currency
+       from public.forecast_accuracy fa
+       left join public.forecasts f on f.id = fa.forecast_id
+      order by fa.forecast_name, fa.source_kind`);
   return res.rows.map((r) => ({
     forecastId: r.forecast_id,
     forecastName: r.forecast_name,
     horizonKind: r.horizon_kind,
     sourceKind: r.source_kind as SourceKind,
+    currency: (r.currency as string) ?? "TRY",
     measuredLineCount: Number(r.measured_line_count),
     forecastTotal: moneyOrNull(r.forecast_total),
     actualTotal: moneyOrNull(r.actual_total),

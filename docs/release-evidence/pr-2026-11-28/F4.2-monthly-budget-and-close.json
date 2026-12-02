@@ -1,0 +1,323 @@
+{
+  "schema_version": "mas-f4.2-monthly-budget-and-close-evidence-v1",
+  "metadata": {
+    "phase": "F4",
+    "feature": "F4.2",
+    "title": "36 Aylık Hibrit Nakit Ufku ve Sürekliliği, FND-08 /cashflow/[monthId] Ön-Koruması, Aylık ↔ 13 Haftalık Ortak Gün Tekil Sayım Mutabakatı, 12_BUTCE & /cashflow/budget Sapma, /cashflow/concentration G06 Kur Kalkanı ve Deterministik Dönem Kapanışı (G07)",
+    "executed_at": "2026-12-02T21:20:07+03:00",
+    "base_sha": "1034713f3464adfac94f9d7cc1b9b80364dc2b39",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_name": "mas_radar_f42_verify",
+    "post_drop_pg_database_count": 0,
+    "scratch_cluster_deleted": true,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md",
+      "docs/release-evidence/pr-2026-11-28/F4.1-rolling-13-week.md",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md",
+      "tests/perf/phase03-readonly-get-pages.test.ts",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/cashflow/engine.ts",
+      "src/lib/cashflow/live-hybrid.ts",
+      "src/lib/cashflow/period-lock.ts",
+      "src/lib/budget/**",
+      "src/app/(dashboard)/cashflow/actions.ts",
+      "src/app/(dashboard)/cashflow/page.tsx",
+      "src/app/(dashboard)/cashflow/monthly/**",
+      "src/app/(dashboard)/cashflow/[monthId]/**",
+      "src/app/(dashboard)/cashflow/budget/**",
+      "src/app/(dashboard)/cashflow/close/**",
+      "src/app/(dashboard)/cashflow/concentration/**",
+      "src/app/(dashboard)/cashflow/controls/**",
+      "tests/finance/f42-monthly-budget-and-close.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.json",
+      "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.md"
+    ],
+    "touched_files": [
+      "src/lib/cashflow/live-hybrid.ts",
+      "src/lib/cashflow/period-lock.ts",
+      "src/lib/budget/engine.ts",
+      "src/app/(dashboard)/cashflow/page.tsx",
+      "src/app/(dashboard)/cashflow/monthly/page.tsx",
+      "src/app/(dashboard)/cashflow/[monthId]/page.tsx",
+      "src/app/(dashboard)/cashflow/budget/page.tsx",
+      "src/app/(dashboard)/cashflow/concentration/page.tsx",
+      "src/app/(dashboard)/cashflow/controls/page.tsx",
+      "tests/finance/f42-monthly-budget-and-close.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.json",
+      "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_horizon_36m_continuity_fin03_and_fnd08_route_guard": {
+      "contracts_verified": [
+        "FND-08",
+        "FIN-03",
+        "CSG-04",
+        "05_NAKIT_AKISI-Continuity"
+      ],
+      "files": [
+        "src/lib/cashflow/live-hybrid.ts",
+        "src/app/(dashboard)/cashflow/[monthId]/page.tsx",
+        "src/app/(dashboard)/cashflow/page.tsx",
+        "src/app/(dashboard)/cashflow/monthly/page.tsx",
+        "tests/finance/f42-monthly-budget-and-close.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "fnd08_malformed_slugs_zero_sql": {
+          "testedSlugs": [
+            "not-a-month",
+            "2026-13",
+            "2026-00",
+            "1999-12",
+            "../close",
+            "invalid-uuid",
+            "2026-11-02",
+            "2026-11'; DROP TABLE cashflow_months;--"
+          ],
+          "sqlCallsExecuted": 0,
+          "postgres22P02Errors": 0,
+          "nextNotFoundTriggered": true,
+          "nonExistentValidUuidTriggersNotFound": true
+        },
+        "csg04_entity_isolation": {
+          "hqCanReadSubEntityLockedMonthDetail": false,
+          "subEntityScopedReadSucceeds": true
+        },
+        "fin03_null_opening_lock": {
+          "unknownOpeningCount": 1,
+          "openingCashTry": null,
+          "allForwardMonthsOpeningAndClosingNull": true,
+          "uiWarningBannerRendered": true
+        },
+        "horizon_36m_and_continuity": {
+          "ensureWindowHorizonMonths": 36,
+          "hybridForwardMonthsCount": 36,
+          "horizonCardsWindows": [3, 6, 12, 24, 36],
+          "anyHorizonCardTruncated": false,
+          "continuityBreaksCount": 0,
+          "continuityGapsCount": 0,
+          "v2_05_nakit_akisi_headerless_shell_continuity": true,
+          "legacy_mapCashflowMonths_and_writeSnapshots_oracle_match": true
+        }
+      }
+    },
+    "2_shared_month_single_count_cross_check_monthly_vs_13w": {
+      "contracts_verified": [
+        "F4.1-F4.2-Single-Count",
+        "Faz-44-Check-Invoice-Dedup",
+        "09_SIPARISLER-Shield",
+        "0051-Bad-Debt-Shield",
+        "G02",
+        "G03"
+      ],
+      "files": [
+        "src/lib/cashflow/live-hybrid.ts",
+        "tests/finance/f42-monthly-budget-and-close.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "asOfDate": "2026-11-30",
+        "sharedFullMonth": "2026-12",
+        "novemberNetAfterOwnTransferAndIgnoredExclusionTry": 18000,
+        "decemberOpeningTry": 118000,
+        "oracleInflowTry": 60751,
+        "oracleOutflowTry": 50900.5,
+        "oracleNetTry": 9850.5,
+        "oracleClosingTry": 127850.5,
+        "unknownAmountItemCount": 1,
+        "rolling13wDecMatchExactKurus": true,
+        "hybridCashMonthsDecMatchExactKurus": true,
+        "hybridMonthDetailLiveLinesMatchExactKurus": true,
+        "hybridMonthDetailDailyChartSeriesMatchExactKurus": true,
+        "doubleCountedPromiseToPayOrLinkedCheckTry": 0,
+        "doubleCountedWithholdingTry": 0,
+        "ordersAndBadDebtAndArchivedIncludedTry": 0
+      }
+    },
+    "3_budget_12_butce_controls_and_concentration_g06": {
+      "contracts_verified": [
+        "12_BUTCE",
+        "G02",
+        "G06",
+        "DEC-F04-02",
+        "Phase03-ReadOnly-GET"
+      ],
+      "files": [
+        "src/lib/budget/engine.ts",
+        "src/app/(dashboard)/cashflow/budget/page.tsx",
+        "src/app/(dashboard)/cashflow/concentration/page.tsx",
+        "src/app/(dashboard)/cashflow/controls/page.tsx",
+        "tests/finance/f42-monthly-budget-and-close.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "v2_12_butce_and_maker_checker": {
+          "selfApprovalRejected": true,
+          "distinctApproverAccepted": true,
+          "enerjiBudget50000Actual54250_40VarianceTry": 4250.4,
+          "enerjiVerdict": "over_budget",
+          "pazarlamaZeroBudgetZeroActualVerdict": "within_budget",
+          "argeFutureUnmeasuredActual": null,
+          "argeFutureUnmeasuredVerdict": "not_measured",
+          "budgetPageTryTotalExcludes2000Usd": "80.000 TL",
+          "forbiddenOneToOne82000Prevented": true,
+          "usdForecastInheritsParentCurrency": "USD"
+        },
+        "concentration_g06_multicurrency_shield": {
+          "withoutCurrentSpotRate_200TryPlus100Usd": {
+            "futureRate2099_99Ignored": true,
+            "reportedTryTotal": "200 TL",
+            "forbiddenOneToOne300Prevented": true,
+            "scopeComplete": false,
+            "unconvertedBucketRendered": "100,00 USD"
+          },
+          "withApprovedSpotRate_Usd30": {
+            "reportedTryTotal": "3.200 TL",
+            "scopeComplete": true
+          },
+          "fallbackCashflowLines_500TryPlus100EurWithoutRate": {
+            "reportedTryTotal": "500 TL",
+            "forbiddenOneToOne600Prevented": true,
+            "unconvertedBucketRendered": "100,00 EUR"
+          }
+        },
+        "controls_readonly_get_contract": {
+          "dbWritesOnGet": 0,
+          "cashflowControlsSelectQueryCount": 7,
+          "schemaMismatchQueryErrors": 0
+        }
+      }
+    },
+    "4_period_close_deterministic_frozen_month_and_g07_istanbul": {
+      "contracts_verified": [
+        "G07",
+        "Lock-Fingerprint-Determinism",
+        "RBAC-5-Tier",
+        "Audit-Trail"
+      ],
+      "files": [
+        "src/lib/cashflow/period-lock.ts",
+        "src/lib/cashflow/live-hybrid.ts",
+        "tests/finance/f42-monthly-budget-and-close.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "draftInvoiceBlocksClose": {
+          "draftInvoiceCount": 1,
+          "readyToLock": false
+        },
+        "rbacDeniedRoles": [
+          "viewer",
+          "finance_operator",
+          "finance_approver"
+        ],
+        "rbacAllowedRoles": [
+          "finance_manager",
+          "admin"
+        ],
+        "shortReopenReasonUnder10CharsRejected": true,
+        "frozenPeriod2026_10DeterminismAfterNov92kArrivals": {
+          "openingTry": 100000,
+          "incomeTry": 40000,
+          "expenseTry": 15000,
+          "closingTry": 125000,
+          "lockFingerprintIdenticalAcrossRecomputations": true,
+          "tms7Identical": true
+        },
+        "g07_istanbul_midnight_trigger_boundary": {
+          "utc_2026_10_31T20_30_00Z_istanbul_2026_10_31": "REJECTED_P0001_PERIOD_LOCKED",
+          "utc_2026_10_31T21_30_00Z_istanbul_2026_11_01": "ALLOWED_OPEN_2026_11"
+        },
+        "reopenAdjust5000AndRelock": {
+          "updatedClosingTry": 130000,
+          "lockFingerprintUpdated": true,
+          "auditTrailActions": [
+            "lock_accounting_period",
+            "reopen_accounting_period",
+            "lock_accounting_period"
+          ]
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0,
+      "duration_ms": 23973
+    },
+    {
+      "command": "NODE_PATH=.\\node_modules\\.pnpm\\node_modules node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 src/lib/cashflow/live-hybrid.ts src/lib/cashflow/period-lock.ts src/lib/budget/engine.ts 'src/app/(dashboard)/cashflow/page.tsx' 'src/app/(dashboard)/cashflow/monthly/page.tsx' 'src/app/(dashboard)/cashflow/[monthId]/page.tsx' 'src/app/(dashboard)/cashflow/budget/page.tsx' 'src/app/(dashboard)/cashflow/concentration/page.tsx' 'src/app/(dashboard)/cashflow/controls/page.tsx' tests/finance/f42-monthly-budget-and-close.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0,
+      "duration_ms": 16086
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9,
+      "duration_ms": 6587
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13,
+      "duration_ms": 8382
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8,
+      "duration_ms": 2592
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f42_verify> DATABASE_URL=<swapped:mas_radar_f42_verify> node --import tsx scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125,
+      "duration_ms": 6934
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f42_verify> DATABASE_URL=<swapped:mas_radar_f42_verify> MAS_REQUIRE_DISPOSABLE_DB_TEST=1 node .\\node_modules\\vitest\\vitest.mjs run --maxWorkers=1 --fileParallelism=false tests/finance/f42-monthly-budget-and-close.test.ts tests/perf/phase03-readonly-get-pages.test.ts tests/unit/wave4b-views-and-locks.test.ts tests/financial/unknown-zero-source-integrity.test.ts tests/financial/period-lock.test.ts tests/analytics-null-cash-bridge.test.ts",
+      "exit": 0,
+      "test_files": 6,
+      "tests_passed": 41,
+      "tests_skipped": 0,
+      "duration_ms": 23650
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<swapped:mas_radar_f42_verify> DATABASE_URL=<swapped:mas_radar_f42_verify> node --import tsx scripts/phase28-verify.ts",
+      "exit": 0,
+      "assertions": 46,
+      "duration_ms": 1284
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F4.2 değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F7.5",
+        "summary": "Aylık nakit, bütçe, yoğunlaşma, kontroller ve dönem kapanışı ekranlarının (/cashflow*) tarayıcı etkileşim ve duyarlı ekran QA'sının F7.5 ekran paketinde yürütülmesi."
+      },
+      {
+        "target_card": "F8.1",
+        "summary": "Şema 0125'te dondurulmuş olduğundan public.forecasts tablosu doğrudan legal_entity_id kolonu taşımamaktadır (public.budgets üzerinde legal_entity_id CSG-04 izolasyonu bağlanmıştır); çoklu tüzel kişilikte ayrı tahmin kabı gereksinimi F8.1/F8.2 entegrasyon diliminde değerlendirilmelidir."
+      }
+    ]
+  }
+}

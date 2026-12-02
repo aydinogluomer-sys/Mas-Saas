@@ -23,6 +23,54 @@ export interface HybridCashflowLoadOptions {
   failClosedOnSchemaError?: boolean;
   /** Alias for `failClosedOnSchemaError` (`F-14`). */
   failOnSchemaDrift?: boolean;
+  /** Internal flag used when computing the snapshot to freeze during `lockCashflowPeriod`. */
+  ignoreFrozenSnapshot?: boolean;
+}
+
+export interface FrozenMonthCashflowSnapshot {
+  ym: string;
+  monthStart: string;
+  opening: number | null;
+  income: number | null;
+  expense: number | null;
+  delta: number | null;
+  closing: number | null;
+  sourceKind: "live" | "hybrid" | "imported";
+  sourceLabel: string;
+  confidence: string;
+  epistemicBasis: MonetaryEpistemicBasis;
+  hasUnknownOpeningBalances: boolean;
+  actualInflow: number;
+  actualOutflow: number;
+  forecastInflow: number;
+  forecastOutflow: number;
+  tms7: Tms7Summary;
+}
+
+const UUID_SLUG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const YM_OR_FIRST_OF_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])(?:-01)?$/;
+
+export type ParsedMonthSlug =
+  | { kind: "uuid"; uuid: string }
+  | { kind: "ym"; ym: string; monthStart: string };
+
+/**
+ * Validates a `/cashflow/[monthId]` route slug BEFORE any database query executes (`FND-08`).
+ * Accepts only a canonical UUID or a valid `YYYY-MM` / `YYYY-MM-01` within `2000..2100`.
+ */
+export function parseValidMonthIdOrYm(raw: string | null | undefined): ParsedMonthSlug | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (UUID_SLUG_RE.test(trimmed)) {
+    return { kind: "uuid", uuid: trimmed.toLowerCase() };
+  }
+  const ymMatch = YM_OR_FIRST_OF_MONTH_RE.exec(trimmed);
+  if (!ymMatch) return null;
+  const year = Number(ymMatch[1]);
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+  const ym = `${ymMatch[1]}-${ymMatch[2]}`;
+  return { kind: "ym", ym, monthStart: `${ym}-01` };
 }
 
 export interface Tms7Summary {
@@ -72,6 +120,7 @@ export interface ImportedCashLine {
   direction: string;
   label: string;
   amount: number | null;
+  currency: string;
   amount_status: string;
   party: string | null;
   row_index: number | null;
@@ -221,15 +270,26 @@ export async function loadHybridCashMonths(
   hasUnknownOpeningBalances: boolean;
   knownOpeningCount: number;
   unknownOpeningCount: number;
+  foreignAccountCount: number;
+  foreignCurrencies: string[];
 }> {
   const strictSchema = Boolean(opts?.failClosedOnSchemaError || opts?.failOnSchemaDrift);
+  const ignoreFrozenSnapshot = Boolean(opts?.ignoreFrozenSnapshot);
   const incompatibleSet = new Set<string>();
   const anchorMonth = `${todayISO.slice(0, 7)}-01`;
   const defaultStartMonth = addMonths(anchorMonth, -6);
-  const defaultEndMonth = addMonths(anchorMonth, 12);
-  const horizonExclusive = addMonths(defaultEndMonth, 1);
+  // DEC-F04-11 & F4.2: Full 36-month forward horizon [anchorMonth, anchorMonth + 36)
+  const defaultEndMonth = addMonths(anchorMonth, 35);
+  const horizonExclusive = addMonths(anchorMonth, 48);
 
-  const [importedMonths, openingRes, bankRes, forecastRes, apRes] = await Promise.all([
+  type AccountingPeriodHybridRow = {
+    id: string;
+    month_start: string;
+    status: string;
+    checklist_json?: unknown;
+  };
+
+  const [rawImportedMonths, openingRes, bankRes, forecastRes, apRes, entityScopeRes] = await Promise.all([
     loadCashMonths(pool).catch((err: unknown) => {
       if (isMissingSchema(err)) {
         recordSchemaError(incompatibleSet, "cashflow_months", err);
@@ -238,19 +298,38 @@ export async function loadHybridCashMonths(
       throw err;
     }),
     pool
-      .query<{ total_opening: string | null; known_count: number; unknown_count: number }>(
-        `select sum(opening_balance) filter (where opening_balance is not null)::text as total_opening,
-                count(*) filter (where opening_balance is not null)::int as known_count,
-                count(*) filter (where opening_balance is null)::int as unknown_count
+      .query<{
+        total_opening: string | null;
+        known_count: number;
+        unknown_count: number;
+        foreign_count?: number;
+        foreign_currencies?: string[] | null;
+      }>(
+        `select sum(opening_balance) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is not null)::text as total_opening,
+                count(*) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is not null)::int as known_count,
+                count(*) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is null)::int as unknown_count,
+                count(*) filter (where coalesce(currency, 'TRY') <> 'TRY')::int as foreign_count,
+                coalesce(
+                  array_agg(distinct currency order by currency)
+                    filter (where currency is not null and currency <> 'TRY'),
+                  '{}'::text[]
+                ) as foreign_currencies
            from public.cash_accounts
           where is_active = true
-            and archived_at is null
-            and coalesce(currency, 'TRY') = 'TRY'`,
+            and archived_at is null`,
       )
       .catch((err: unknown) => {
         if (isMissingSchema(err)) {
           recordSchemaError(incompatibleSet, "cash_accounts", err);
-          return { rows: [] as Array<{ total_opening: string | null; known_count: number; unknown_count: number }> };
+          return {
+            rows: [] as Array<{
+              total_opening: string | null;
+              known_count: number;
+              unknown_count: number;
+              foreign_count?: number;
+              foreign_currencies?: string[] | null;
+            }>,
+          };
         }
         throw err;
       }),
@@ -289,13 +368,22 @@ export async function loadHybridCashMonths(
         source_kind: string;
         amount_signed: string;
       }>(
-        `select to_char(date_trunc('month', flow_date), 'YYYY-MM-DD') as ym,
-                source_kind,
-                amount_signed::text as amount_signed
-           from public.liquidity_forecast_daily
-          where currency = 'TRY'
-            and flow_date >= $1::date
-            and flow_date < $2::date`,
+        `select to_char(date_trunc('month', lfd.flow_date), 'YYYY-MM-DD') as ym,
+                lfd.source_kind,
+                lfd.amount_signed::text as amount_signed
+           from public.liquidity_forecast_daily lfd
+          where lfd.currency = 'TRY'
+            and lfd.flow_date >= $1::date
+            and lfd.flow_date < $2::date
+            and not (
+              lfd.source_kind = 'invoice'
+              and exists (
+                select 1
+                  from public.invoices inv_ex
+                 where inv_ex.id = lfd.source_id
+                   and (inv_ex.archived_at is not null or inv_ex.bad_debt_at is not null)
+              )
+            )`,
         [todayISO, horizonExclusive],
       )
       .catch((err: unknown) => {
@@ -306,19 +394,44 @@ export async function loadHybridCashMonths(
         throw err;
       }),
     pool
-      .query<{ id: string; month_start: string; status: string }>(
-        `select id::text as id,
-                to_char(period_month, 'YYYY-MM-DD') as month_start,
-                status
-           from public.accounting_periods`,
+      .query<AccountingPeriodHybridRow>(
+        `select ap.id::text as id,
+                to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
+                ap.status,
+                ap.checklist_json
+           from public.accounting_periods ap
+          where public.matches_active_legal_entity(ap.legal_entity_id)
+          order by ap.period_month asc, (ap.status = 'locked') desc, ap.updated_at desc`,
       )
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        const code = (err as { code?: string })?.code;
+        if (code === "42883" || code === "42703") {
+          return pool
+            .query<AccountingPeriodHybridRow>(
+              `select id::text as id,
+                      to_char(period_month, 'YYYY-MM-DD') as month_start,
+                      status
+                 from public.accounting_periods`,
+            )
+            .catch((fallbackErr: unknown) => {
+              if (isMissingSchema(fallbackErr)) {
+                recordSchemaError(incompatibleSet, "accounting_periods", fallbackErr);
+                return { rows: [] as AccountingPeriodHybridRow[] };
+              }
+              throw fallbackErr;
+            });
+        }
         if (isMissingSchema(err)) {
           recordSchemaError(incompatibleSet, "accounting_periods", err);
-          return { rows: [] };
+          return { rows: [] as AccountingPeriodHybridRow[] };
         }
         throw err;
       }),
+    pool
+      .query<{ allow_legacy: boolean }>(
+        `select coalesce(public.matches_active_legal_entity(null::uuid), false) as allow_legacy`,
+      )
+      .catch(() => ({ rows: [{ allow_legacy: true }] })),
   ]);
 
   const schemaIncompatibleSources = [...incompatibleSet];
@@ -330,8 +443,23 @@ export async function loadHybridCashMonths(
     );
   }
 
+  const allowLegacyUnscoped = entityScopeRes.rows[0]?.allow_legacy ?? true;
+  const importedMonths = allowLegacyUnscoped ? rawImportedMonths : [];
   const importedByMonth = new Map(importedMonths.map((m) => [m.monthStart, m]));
-  const apByMonth = new Map(apRes.rows.map((a) => [a.month_start, a]));
+
+  const apByMonth = new Map<string, AccountingPeriodHybridRow>();
+  const frozenByMonth = new Map<string, FrozenMonthCashflowSnapshot>();
+  for (const a of apRes.rows) {
+    if (!apByMonth.has(a.month_start)) {
+      apByMonth.set(a.month_start, a);
+    }
+    if (!ignoreFrozenSnapshot && a.status === "locked" && a.checklist_json && typeof a.checklist_json === "object") {
+      const maybeFrozen = (a.checklist_json as { frozenMonth?: unknown }).frozenMonth;
+      if (maybeFrozen && typeof maybeFrozen === "object" && !frozenByMonth.has(a.month_start)) {
+        frozenByMonth.set(a.month_start, maybeFrozen as FrozenMonthCashflowSnapshot);
+      }
+    }
+  }
 
   interface MonthBucket {
     actualIn: ReturnType<typeof decimal>;
@@ -418,6 +546,11 @@ export async function loadHybridCashMonths(
     Object.prototype.hasOwnProperty.call(rawOpeningRow, "unknown_count");
   const knownOpeningCount = hasExplicitOpeningRow ? Number(rawOpeningRow.known_count ?? 0) : 0;
   const unknownOpeningCount = hasExplicitOpeningRow ? Number(rawOpeningRow.unknown_count ?? 0) : 0;
+  const foreignAccountCount = hasExplicitOpeningRow ? Number(rawOpeningRow.foreign_count ?? 0) : 0;
+  const foreignCurrencies =
+    hasExplicitOpeningRow && Array.isArray(rawOpeningRow.foreign_currencies)
+      ? rawOpeningRow.foreign_currencies
+      : [];
   const hasUnknownOpeningBalances = unknownOpeningCount > 0;
   const liveFlowsSchemaBroken =
     incompatibleSet.has("bank_transactions") || incompatibleSet.has("liquidity_forecast_daily");
@@ -488,9 +621,10 @@ export async function loadHybridCashMonths(
   const totalTms7 = emptyTms7Acc();
   let runningOpening: ReturnType<typeof decimal> | null = baseOpening;
 
-  for (let cur = startMonth, guard = 0; cur <= endMonth && guard < 60; cur = addMonths(cur, 1), guard++) {
+  for (let cur = startMonth, guard = 0; cur <= endMonth && guard < 120; cur = addMonths(cur, 1), guard++) {
     const imp = importedByMonth.get(cur);
     const ap = apByMonth.get(cur);
+    const frozen = frozenByMonth.get(cur);
     const b = bucketOf.get(cur);
     const liveIn = (b ? b.actualIn.plus(b.forecastIn) : decimal(0));
     const liveOut = (b ? b.actualOut.plus(b.forecastOut) : decimal(0));
@@ -505,7 +639,49 @@ export async function loadHybridCashMonths(
         : ap?.status ?? imp?.status ?? "open";
     const id = imp?.id ?? ap?.id ?? ym;
 
-    if (imp && !hasLiveMovement) {
+    if (effectiveStatus === "locked" && frozen && !hasSchemaError) {
+      totalTms7.opIn = totalTms7.opIn.plus(frozen.tms7.operatingInflow);
+      totalTms7.opOut = totalTms7.opOut.plus(frozen.tms7.operatingOutflow);
+      totalTms7.invIn = totalTms7.invIn.plus(frozen.tms7.investingInflow);
+      totalTms7.invOut = totalTms7.invOut.plus(frozen.tms7.investingOutflow);
+      totalTms7.finIn = totalTms7.finIn.plus(frozen.tms7.financingInflow);
+      totalTms7.finOut = totalTms7.finOut.plus(frozen.tms7.financingOutflow);
+
+      if (!hasUnknownOpeningBalances && frozen.closing != null) {
+        runningOpening = decimal(frozen.closing);
+      } else if (runningOpening !== null) {
+        runningOpening = runningOpening.plus(liveIn).minus(liveOut).plus(liveTransfer);
+      }
+
+      months.push({
+        id,
+        ym,
+        monthStart: cur,
+        opening: frozen.opening,
+        income: frozen.income,
+        expense: frozen.expense,
+        closing: frozen.closing,
+        status: "locked",
+        sourceKind: frozen.sourceKind,
+        sourceLabel: frozen.sourceLabel,
+        confidence: frozen.confidence,
+        epistemicBasis: frozen.epistemicBasis,
+        sheetId: imp?.sheetId ?? null,
+        workbookId: imp?.workbookId ?? null,
+        actualInflow: frozen.actualInflow,
+        actualOutflow: frozen.actualOutflow,
+        forecastInflow: frozen.forecastInflow,
+        forecastOutflow: frozen.forecastOutflow,
+        tms7: frozen.tms7,
+      });
+      continue;
+    }
+
+    const impHasHeaderValues =
+      imp != null &&
+      (imp.opening != null || imp.income != null || imp.expense != null || imp.closing != null);
+
+    if (imp && !hasLiveMovement && (impHasHeaderValues || !hasAnyLive)) {
       const impIn = imp.income != null ? decimal(imp.income) : decimal(0);
       const impOut = imp.expense != null ? decimal(imp.expense) : decimal(0);
       const tms = emptyTms7Acc();
@@ -513,28 +689,54 @@ export async function loadHybridCashMonths(
       tms.opOut = impOut;
       totalTms7.opIn = totalTms7.opIn.plus(impIn);
       totalTms7.opOut = totalTms7.opOut.plus(impOut);
-      if (!hasSchemaError && !hasUnknownOpeningBalances) {
+
+      let monthOpening: number | null;
+      let monthClosing: number | null;
+
+      if (hasSchemaError || hasUnknownOpeningBalances) {
+        monthOpening = null;
+        monthClosing = null;
+        runningOpening = null;
+      } else if (hasAnyLive && runningOpening !== null) {
+        monthOpening = round2(runningOpening);
+        if (imp.income != null && imp.expense != null) {
+          const nextDec = runningOpening.plus(impIn).minus(impOut);
+          monthClosing = round2(nextDec);
+          runningOpening = nextDec;
+        } else {
+          monthClosing = null;
+          runningOpening = null;
+        }
+      } else {
+        monthOpening = imp.opening;
+        monthClosing = imp.closing;
         if (imp.closing != null) {
           runningOpening = decimal(imp.closing);
-        } else if (imp.opening != null) {
+        } else if (imp.opening != null && imp.income != null && imp.expense != null) {
           runningOpening = decimal(imp.opening).plus(impIn).minus(impOut);
         }
       }
+
       months.push({
         id,
         ym,
         monthStart: cur,
-        opening: hasSchemaError ? null : imp.opening,
+        opening: monthOpening,
         income: imp.income,
         expense: imp.expense,
-        closing: hasSchemaError ? null : imp.closing,
+        closing: monthClosing,
         status: effectiveStatus,
         sourceKind: "imported",
         sourceLabel: hasSchemaError
           ? "Şema Uyumsuzluğu (SCHEMA_INCOMPATIBLE) · Forecast (Excel Tahmini)"
           : "Forecast (Excel Tahmini)",
-        confidence: hasSchemaError ? "SCHEMA_INCOMPATIBLE" : "source_imported",
-        epistemicBasis: hasSchemaError ? "UNKNOWN" : "FORECAST",
+        confidence: hasSchemaError
+          ? "SCHEMA_INCOMPATIBLE"
+          : hasUnknownOpeningBalances
+            ? "PARTIAL_MISSING_OPENING"
+            : "source_imported",
+        epistemicBasis:
+          hasSchemaError || hasUnknownOpeningBalances ? "UNKNOWN" : "FORECAST",
         sheetId: imp.sheetId,
         workbookId: imp.workbookId,
         actualInflow: 0,
@@ -603,6 +805,8 @@ export async function loadHybridCashMonths(
     hasUnknownOpeningBalances,
     knownOpeningCount,
     unknownOpeningCount,
+    foreignAccountCount,
+    foreignCurrencies,
   };
 }
 
@@ -614,72 +818,132 @@ export async function loadHybridMonthDetail(
   todayISO: string,
   opts?: HybridCashflowLoadOptions,
 ): Promise<HybridMonthDetail | null> {
+  const parsedSlug = parseValidMonthIdOrYm(monthIdOrYm);
+  if (!parsedSlug) return null;
+
   const strictSchema = Boolean(opts?.failClosedOnSchemaError || opts?.failOnSchemaDrift);
   const detailIncompatibleSet = new Set<string>();
   const trimmed = monthIdOrYm.trim();
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed);
-  const isYm = /^\d{4}-\d{2}$/.test(trimmed);
-  const isYmd = /^\d{4}-\d{2}-01$/.test(trimmed);
 
-  const cmRes = await pool
-    .query<{
-      id: string;
-      ym: string;
-      month_start: string;
-      opening: string | null;
-      income: string | null;
-      expense: string | null;
-      delta: string | null;
-      closing: string | null;
-      status: string;
-      confidence: string;
-      source_workbook_id: string | null;
-      source_sheet_id: string | null;
-      sheet_name: string | null;
-    }>(
-      `select cm.id::text as id,
-              to_char(cm.month_start, 'YYYY-MM') as ym,
-              to_char(cm.month_start, 'YYYY-MM-DD') as month_start,
-              cm.opening_balance::text as opening,
-              cm.projected_income::text as income,
-              cm.projected_expense::text as expense,
-              cm.monthly_delta::text as delta,
-              cm.closing_balance::text as closing,
-              cm.status,
-              cm.confidence,
-              cm.source_workbook_id::text as source_workbook_id,
-              cm.source_sheet_id::text as source_sheet_id,
-              ss.sheet_name
-         from public.cashflow_months cm
-         left join public.source_sheets ss on ss.id = cm.source_sheet_id
-        where cm.id::text = $1
-           or to_char(cm.month_start, 'YYYY-MM') = $1
-           or to_char(cm.month_start, 'YYYY-MM-DD') = $1
-        limit 1`,
-      [trimmed],
+  const entityScopeRes = await pool
+    .query<{ allow_legacy: boolean }>(
+      `select coalesce(public.matches_active_legal_entity(null::uuid), false) as allow_legacy`,
     )
-    .catch((err: unknown) => {
-      if (isMissingSchema(err)) {
-        recordSchemaError(detailIncompatibleSet, "cashflow_months", err);
-        return { rows: [] };
-      }
-      throw err;
-    });
+    .catch(() => ({ rows: [{ allow_legacy: true }] }));
+  const allowLegacyUnscoped = entityScopeRes.rows[0]?.allow_legacy ?? true;
+
+  const cmRes = allowLegacyUnscoped
+    ? await pool
+        .query<{
+          id: string;
+          ym: string;
+          month_start: string;
+          opening: string | null;
+          income: string | null;
+          expense: string | null;
+          delta: string | null;
+          closing: string | null;
+          status: string;
+          confidence: string;
+          source_workbook_id: string | null;
+          source_sheet_id: string | null;
+          sheet_name: string | null;
+        }>(
+          parsedSlug.kind === "uuid"
+            ? `select cm.id::text as id,
+                      to_char(cm.month_start, 'YYYY-MM') as ym,
+                      to_char(cm.month_start, 'YYYY-MM-DD') as month_start,
+                      cm.opening_balance::text as opening,
+                      cm.projected_income::text as income,
+                      cm.projected_expense::text as expense,
+                      cm.monthly_delta::text as delta,
+                      cm.closing_balance::text as closing,
+                      cm.status,
+                      cm.confidence,
+                      cm.source_workbook_id::text as source_workbook_id,
+                      cm.source_sheet_id::text as source_sheet_id,
+                      ss.sheet_name
+                 from public.cashflow_months cm
+                 left join public.source_sheets ss on ss.id = cm.source_sheet_id
+                where cm.id = $1::uuid
+                limit 1`
+            : `select cm.id::text as id,
+                      to_char(cm.month_start, 'YYYY-MM') as ym,
+                      to_char(cm.month_start, 'YYYY-MM-DD') as month_start,
+                      cm.opening_balance::text as opening,
+                      cm.projected_income::text as income,
+                      cm.projected_expense::text as expense,
+                      cm.monthly_delta::text as delta,
+                      cm.closing_balance::text as closing,
+                      cm.status,
+                      cm.confidence,
+                      cm.source_workbook_id::text as source_workbook_id,
+                      cm.source_sheet_id::text as source_sheet_id,
+                      ss.sheet_name
+                 from public.cashflow_months cm
+                 left join public.source_sheets ss on ss.id = cm.source_sheet_id
+                where cm.month_start = $1::date
+                limit 1`,
+          [parsedSlug.kind === "uuid" ? parsedSlug.uuid : parsedSlug.monthStart],
+        )
+        .catch((err: unknown) => {
+          if (isMissingSchema(err)) {
+            recordSchemaError(detailIncompatibleSet, "cashflow_months", err);
+            return { rows: [] };
+          }
+          throw err;
+        })
+    : { rows: [] };
 
   let apRow: { id: string; ym: string; month_start: string; status: string } | null = null;
   try {
-    const apRes = await pool.query<{ id: string; ym: string; month_start: string; status: string }>(
-      `select id::text as id,
-              to_char(period_month, 'YYYY-MM') as ym,
-              to_char(period_month, 'YYYY-MM-DD') as month_start,
-              status
-         from public.accounting_periods
-        where id::text = $1
-           or to_char(period_month, 'YYYY-MM') = $1
-           or to_char(period_month, 'YYYY-MM-DD') = $1
-        limit 1`,
-      [trimmed],
-    );
+    const apLookupMonth =
+      cmRes.rows[0]?.month_start ?? (parsedSlug.kind === "ym" ? parsedSlug.monthStart : null);
+    const apRes = await pool
+      .query<{ id: string; ym: string; month_start: string; status: string }>(
+        parsedSlug.kind === "uuid" && !apLookupMonth
+          ? `select ap.id::text as id,
+                    to_char(ap.period_month, 'YYYY-MM') as ym,
+                    to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
+                    ap.status
+               from public.accounting_periods ap
+              where ap.id = $1::uuid
+                and public.matches_active_legal_entity(ap.legal_entity_id)
+              limit 1`
+          : `select ap.id::text as id,
+                    to_char(ap.period_month, 'YYYY-MM') as ym,
+                    to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
+                    ap.status
+               from public.accounting_periods ap
+              where (
+                      ($1::uuid is not null and ap.id = $1::uuid)
+                      or ($2::date is not null and ap.period_month = $2::date)
+                    )
+                and public.matches_active_legal_entity(ap.legal_entity_id)
+              order by (ap.status = 'locked') desc, ap.updated_at desc
+              limit 1`,
+        parsedSlug.kind === "uuid" && !apLookupMonth
+          ? [parsedSlug.uuid]
+          : [parsedSlug.kind === "uuid" ? parsedSlug.uuid : null, apLookupMonth],
+      )
+      .catch(async (err: unknown) => {
+        const code = (err as { code?: string })?.code;
+        if (code === "42883" || code === "42703") {
+          return pool.query<{ id: string; ym: string; month_start: string; status: string }>(
+            `select id::text as id,
+                    to_char(period_month, 'YYYY-MM') as ym,
+                    to_char(period_month, 'YYYY-MM-DD') as month_start,
+                    status
+               from public.accounting_periods
+              where id::text = $1
+                 or to_char(period_month, 'YYYY-MM') = $1
+                 or to_char(period_month, 'YYYY-MM-DD') = $1
+              limit 1`,
+            [trimmed],
+          );
+        }
+        throw err;
+      });
     apRow = apRes.rows[0] ?? null;
   } catch (err) {
     if (isMissingSchema(err)) {
@@ -692,9 +956,7 @@ export async function loadHybridMonthDetail(
   const cmRow = cmRes.rows[0] ?? null;
   let ym: string | null = cmRow?.ym ?? apRow?.ym ?? null;
   if (!ym) {
-    if (isYm) ym = trimmed;
-    else if (isYmd) ym = trimmed.slice(0, 7);
-    else if (isUuid) return null;
+    if (parsedSlug.kind === "ym") ym = parsedSlug.ym;
     else return null;
   }
 
@@ -749,17 +1011,42 @@ export async function loadHybridMonthDetail(
         amount_signed: string;
         currency: string;
       }>(
-        `select source_kind,
-                source_id::text as source_id,
-                to_char(event_date, 'YYYY-MM-DD') as event_date,
-                label,
-                counterparty_name,
-                amount_signed::text as amount_signed,
-                coalesce(currency, 'TRY') as currency
-           from public.financial_calendar
-          where event_date >= greatest($1::date, $3::date)
-            and event_date < $2::date
-          order by event_date asc`,
+        `select fc.source_kind,
+                fc.source_id::text as source_id,
+                to_char(fc.event_date, 'YYYY-MM-DD') as event_date,
+                fc.label,
+                fc.counterparty_name,
+                fc.amount_signed::text as amount_signed,
+                coalesce(fc.currency, 'TRY') as currency
+           from public.financial_calendar fc
+          where fc.event_date >= greatest($1::date, $3::date)
+            and fc.event_date < $2::date
+            and fc.amount_signed is not null
+            and fc.source_kind <> 'facility_expiry'
+            and not (
+              fc.source_kind = 'promise_to_pay'
+              and exists (
+                select 1
+                  from public.promise_to_pay pr_ex
+                  join public.invoices inv_pr on inv_pr.id = pr_ex.invoice_id
+                 where pr_ex.id = fc.source_id
+                   and inv_pr.status in ('open', 'partial')
+                   and inv_pr.archived_at is null
+                   and inv_pr.due_date is not null
+                   and inv_pr.gross_amount is not null
+                   and coalesce(inv_pr.payable_amount, inv_pr.gross_amount) > greatest(coalesce(inv_pr.allocated_amount, 0), coalesce(inv_pr.paid_amount, 0))
+              )
+            )
+            and not (
+              fc.source_kind = 'invoice'
+              and exists (
+                select 1
+                  from public.invoices inv_ex
+                 where inv_ex.id = fc.source_id
+                   and (inv_ex.archived_at is not null or inv_ex.bad_debt_at is not null)
+              )
+            )
+          order by fc.event_date asc`,
         [monthStart, nextMonthStart, todayISO],
       )
       .catch((err: unknown) => {
@@ -777,6 +1064,7 @@ export async function loadHybridMonthDetail(
             direction: string;
             label: string;
             amount: string | null;
+            currency: string;
             amount_status: string;
             party: string | null;
             row_index: number | null;
@@ -786,6 +1074,7 @@ export async function loadHybridMonthDetail(
                     cl.direction,
                     cl.label,
                     cl.amount::text as amount,
+                    coalesce(cl.currency, 'TRY') as currency,
                     cl.amount_status,
                     p.name as party,
                     ir.row_index
@@ -934,26 +1223,29 @@ export async function loadHybridMonthDetail(
     detailIncompatibleSet.has("liquidity_forecast_daily") ||
     detailIncompatibleSet.has("financial_calendar");
 
-  const opening = hasSchemaError
-    ? null
-    : cmRow
-      ? moneyOrNull(cmRow.opening) ?? summaryMonth?.opening ?? null
-      : summaryMonth?.opening ?? null;
+  const opening =
+    hasSchemaError || hybridAll.hasUnknownOpeningBalances
+      ? null
+      : summaryMonth !== undefined
+        ? summaryMonth.opening
+        : cmRow
+          ? moneyOrNull(cmRow.opening)
+          : null;
   const income =
-    cmRow && liveLines.length === 0
-      ? moneyOrNull(cmRow.income)
-      : liveFlowsBrokenInDetail
-        ? null
-        : summaryMonth !== undefined
-          ? summaryMonth.income
+    summaryMonth !== undefined && (summaryMonth.status === "locked" || !liveFlowsBrokenInDetail)
+      ? summaryMonth.income
+      : cmRow && liveLines.length === 0
+        ? moneyOrNull(cmRow.income)
+        : liveFlowsBrokenInDetail
+          ? null
           : round2(tms7Acc.opIn.plus(tms7Acc.invIn).plus(tms7Acc.finIn));
   const expense =
-    cmRow && liveLines.length === 0
-      ? moneyOrNull(cmRow.expense)
-      : liveFlowsBrokenInDetail
-        ? null
-        : summaryMonth !== undefined
-          ? summaryMonth.expense
+    summaryMonth !== undefined && (summaryMonth.status === "locked" || !liveFlowsBrokenInDetail)
+      ? summaryMonth.expense
+      : cmRow && liveLines.length === 0
+        ? moneyOrNull(cmRow.expense)
+        : liveFlowsBrokenInDetail
+          ? null
           : round2(tms7Acc.opOut.plus(tms7Acc.invOut).plus(tms7Acc.finOut));
   const delta =
     income != null && expense != null
@@ -961,15 +1253,16 @@ export async function loadHybridMonthDetail(
       : !hasSchemaError && cmRow
         ? moneyOrNull(cmRow.delta)
         : null;
-  const closing = hasSchemaError
-    ? null
-    : cmRow && liveLines.length === 0
-      ? moneyOrNull(cmRow.closing)
+  const closing =
+    hasSchemaError || hybridAll.hasUnknownOpeningBalances
+      ? null
       : summaryMonth !== undefined
         ? summaryMonth.closing
-        : opening != null && delta != null
-          ? round2(decimal(opening).plus(delta))
-          : null;
+        : cmRow && liveLines.length === 0
+          ? moneyOrNull(cmRow.closing)
+          : opening != null && delta != null
+            ? round2(decimal(opening).plus(delta))
+            : null;
 
   const effectiveStatus =
     apRow?.status === "locked" || cmRow?.status === "locked"
@@ -1028,6 +1321,7 @@ export async function loadHybridMonthDetail(
     liveLines,
     importedLines: importedLinesRes.rows.map((l) => ({
       ...l,
+      currency: l.currency ?? "TRY",
       amount: moneyOrNull(l.amount),
     })),
   };

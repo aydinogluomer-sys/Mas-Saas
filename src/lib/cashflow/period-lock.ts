@@ -11,7 +11,9 @@ import { canManagePeriodLock, type AppRole } from "@/lib/authz/matrix";
 import { DomainError } from "@/lib/domain-error";
 import { add, decimal, moneyOrNull, sub } from "@/lib/money";
 import { addMonths } from "@/lib/radar/rules";
+import { istanbulDateISO } from "@/lib/time/istanbul";
 import { parseOrThrow } from "@/lib/validation";
+import { loadHybridCashMonths, type FrozenMonthCashflowSnapshot } from "./live-hybrid";
 
 export const PERIOD_LOCKED_USER_MESSAGE =
   "Seçili dönem kilitli olduğu için işlem yapılamaz. Düzeltme için Finans Yöneticisi dönem kilidini gerekçeli olarak açmalıdır.";
@@ -135,16 +137,73 @@ export interface PeriodCloseReadiness {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const YM_OR_YMD_RE = /^(\d{4})-(0[1-9]|1[0-2])(?:-01)?$/;
 
+/**
+ * Resolves the `Europe/Istanbul` (`UTC+3`) civil calendar date and `YYYY-MM` accounting period
+ * for an instant (`G07`: `2026-10-31T20:30:00Z` -> `2026-10-31` / `2026-10`,
+ * whereas `2026-10-31T21:30:00Z` -> `2026-11-01` / `2026-11`).
+ */
+export function istanbulPeriodFromTimestamp(instant: Date | string): {
+  istanbulDate: string;
+  ym: string;
+  monthStart: string;
+} {
+  const dt = instant instanceof Date ? instant : new Date(instant);
+  if (Number.isNaN(dt.getTime())) {
+    throw new DomainError("VALIDATION", `Geçersiz zaman damgası: ${String(instant)}`);
+  }
+  const istanbulDate = istanbulDateISO(dt);
+  const ym = istanbulDate.slice(0, 7);
+  return { istanbulDate, ym, monthStart: `${ym}-01` };
+}
+
+function validatePeriodLookupTarget(raw: string): {
+  trimmed: string;
+  isUuid: boolean;
+  ymMatch: RegExpExecArray | null;
+} {
+  const trimmed = raw.trim();
+  const isUuid = UUID_RE.test(trimmed);
+  const ymMatch = isUuid ? null : YM_OR_YMD_RE.exec(trimmed);
+  if (!isUuid && !ymMatch) {
+    throw new DomainError("NOT_FOUND", "Nakit akış dönemi bulunamadı.");
+  }
+  if (ymMatch) {
+    const year = Number(ymMatch[1]);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      throw new DomainError("NOT_FOUND", "Nakit akış dönemi bulunamadı.");
+    }
+  }
+  return { trimmed, isUuid, ymMatch };
+}
+
 async function checkOptionalRelations(
   db: Pick<Pool, "query"> | Pick<PoolClient, "query">,
-): Promise<{ hasAccountingPeriods: boolean; hasJournalEntries: boolean }> {
-  const r = await db.query<{ ap: string | null; je: string | null }>(
+): Promise<{
+  hasAccountingPeriods: boolean;
+  hasJournalEntries: boolean;
+  hasEntityIsolation: boolean;
+  allowLegacyUnscoped: boolean;
+}> {
+  const r = await db.query<{ ap: string | null; je: string | null; mle: string | null }>(
     `select to_regclass('public.accounting_periods')::text as ap,
-            to_regclass('public.management_journal_entries')::text as je`,
+            to_regclass('public.management_journal_entries')::text as je,
+            to_regprocedure('public.matches_active_legal_entity(uuid)')::text as mle`,
   );
+  const hasEntityIsolation = Boolean(r.rows[0]?.mle);
+  let allowLegacyUnscoped = true;
+  if (hasEntityIsolation) {
+    const scopeRes = await db
+      .query<{ allow_legacy: boolean }>(
+        `select coalesce(public.matches_active_legal_entity(null::uuid), false) as allow_legacy`,
+      )
+      .catch(() => ({ rows: [{ allow_legacy: true }] }));
+    allowLegacyUnscoped = scopeRes.rows[0]?.allow_legacy ?? true;
+  }
   return {
     hasAccountingPeriods: Boolean(r.rows[0]?.ap),
     hasJournalEntries: Boolean(r.rows[0]?.je),
+    hasEntityIsolation,
+    allowLegacyUnscoped,
   };
 }
 
@@ -152,10 +211,15 @@ export async function evaluatePeriodCloseReadiness(
   poolOrClient: Pool | PoolClient,
   monthIdOrYm: string,
 ): Promise<PeriodCloseReadiness> {
-  const target = monthIdOrYm.trim();
-  const { hasAccountingPeriods, hasJournalEntries } = await checkOptionalRelations(poolOrClient);
+  const { trimmed: target, isUuid, ymMatch } = validatePeriodLookupTarget(monthIdOrYm);
+  const {
+    hasAccountingPeriods,
+    hasJournalEntries,
+    hasEntityIsolation,
+    allowLegacyUnscoped,
+  } = await checkOptionalRelations(poolOrClient);
 
-  const mRes = await poolOrClient.query<{
+  type CashflowMonthReadinessRow = {
     id: string;
     month_start: string;
     ym: string;
@@ -174,32 +238,56 @@ export async function evaluatePeriodCloseReadiness(
     reopened_by_name: string | null;
     reopen_reason: string | null;
     lock_fingerprint: string | null;
-  }>(
-    `select cm.id::text,
-            to_char(cm.month_start, 'YYYY-MM-DD') as month_start,
-            to_char(cm.month_start, 'YYYY-MM') as ym,
-            cm.status,
-            cm.source_sheet_id::text,
-            cm.opening_balance::text,
-            cm.projected_income::text,
-            cm.projected_expense::text,
-            cm.monthly_delta::text,
-            cm.closing_balance::text,
-            to_char(cm.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
-            cm.locked_by::text,
-            public.user_display_label(cm.locked_by) as locked_by_name,
-            to_char(cm.reopened_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as reopened_at,
-            cm.reopened_by::text,
-            public.user_display_label(cm.reopened_by) as reopened_by_name,
-            cm.reopen_reason,
-            cm.lock_fingerprint
-       from public.cashflow_months cm
-      where cm.id::text = $1
-         or to_char(cm.month_start, 'YYYY-MM') = $1
-         or to_char(cm.month_start, 'YYYY-MM-DD') = $1
-      limit 1`,
-    [target],
-  );
+  };
+
+  const mRes = allowLegacyUnscoped
+    ? await poolOrClient.query<CashflowMonthReadinessRow>(
+        isUuid
+          ? `select cm.id::text,
+                    to_char(cm.month_start, 'YYYY-MM-DD') as month_start,
+                    to_char(cm.month_start, 'YYYY-MM') as ym,
+                    cm.status,
+                    cm.source_sheet_id::text,
+                    cm.opening_balance::text,
+                    cm.projected_income::text,
+                    cm.projected_expense::text,
+                    cm.monthly_delta::text,
+                    cm.closing_balance::text,
+                    to_char(cm.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                    cm.locked_by::text,
+                    public.user_display_label(cm.locked_by) as locked_by_name,
+                    to_char(cm.reopened_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as reopened_at,
+                    cm.reopened_by::text,
+                    public.user_display_label(cm.reopened_by) as reopened_by_name,
+                    cm.reopen_reason,
+                    cm.lock_fingerprint
+               from public.cashflow_months cm
+              where cm.id = $1::uuid
+              limit 1`
+          : `select cm.id::text,
+                    to_char(cm.month_start, 'YYYY-MM-DD') as month_start,
+                    to_char(cm.month_start, 'YYYY-MM') as ym,
+                    cm.status,
+                    cm.source_sheet_id::text,
+                    cm.opening_balance::text,
+                    cm.projected_income::text,
+                    cm.projected_expense::text,
+                    cm.monthly_delta::text,
+                    cm.closing_balance::text,
+                    to_char(cm.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                    cm.locked_by::text,
+                    public.user_display_label(cm.locked_by) as locked_by_name,
+                    to_char(cm.reopened_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as reopened_at,
+                    cm.reopened_by::text,
+                    public.user_display_label(cm.reopened_by) as reopened_by_name,
+                    cm.reopen_reason,
+                    cm.lock_fingerprint
+               from public.cashflow_months cm
+              where cm.month_start = $1::date
+              limit 1`,
+        [isUuid ? target : `${ymMatch![1]}-${ymMatch![2]}-01`],
+      )
+    : { rows: [] as CashflowMonthReadinessRow[] };
 
   let apRow: {
     id: string;
@@ -217,7 +305,8 @@ export async function evaluatePeriodCloseReadiness(
   } | null = null;
 
   if (hasAccountingPeriods) {
-    const lookupKey = mRes.rows[0]?.ym ?? target;
+    const lookupMonthStart =
+      mRes.rows[0]?.month_start ?? (ymMatch ? `${ymMatch[1]}-${ymMatch[2]}-01` : null);
     const apRes = await poolOrClient.query<{
       id: string;
       month_start: string;
@@ -232,30 +321,49 @@ export async function evaluatePeriodCloseReadiness(
       reopen_reason: string | null;
       lock_fingerprint: string | null;
     }>(
-      `select ap.id::text as id,
-              to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
-              to_char(ap.period_month, 'YYYY-MM') as ym,
-              ap.status,
-              to_char(ap.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
-              ap.locked_by::text as locked_by,
-              public.user_display_label(ap.locked_by) as locked_by_name,
-              to_char(ap.reopened_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as reopened_at,
-              ap.reopened_by::text as reopened_by,
-              public.user_display_label(ap.reopened_by) as reopened_by_name,
-              ap.reopen_reason,
-              ap.lock_fingerprint
-         from public.accounting_periods ap
-        where ap.id::text = $1
-           or to_char(ap.period_month, 'YYYY-MM') = $2
-           or to_char(ap.period_month, 'YYYY-MM-DD') = $2
-        limit 1`,
-      [target, lookupKey],
+      hasEntityIsolation
+        ? `select ap.id::text as id,
+                  to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
+                  to_char(ap.period_month, 'YYYY-MM') as ym,
+                  ap.status,
+                  to_char(ap.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                  ap.locked_by::text as locked_by,
+                  public.user_display_label(ap.locked_by) as locked_by_name,
+                  to_char(ap.reopened_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as reopened_at,
+                  ap.reopened_by::text as reopened_by,
+                  public.user_display_label(ap.reopened_by) as reopened_by_name,
+                  ap.reopen_reason,
+                  ap.lock_fingerprint
+             from public.accounting_periods ap
+            where (
+                    ($1::uuid is not null and ap.id = $1::uuid)
+                    or ($2::date is not null and ap.period_month = $2::date)
+                  )
+              and public.matches_active_legal_entity(ap.legal_entity_id)
+            order by (ap.status = 'locked') desc, ap.updated_at desc
+            limit 1`
+        : `select ap.id::text as id,
+                  to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
+                  to_char(ap.period_month, 'YYYY-MM') as ym,
+                  ap.status,
+                  to_char(ap.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                  ap.locked_by::text as locked_by,
+                  public.user_display_label(ap.locked_by) as locked_by_name,
+                  to_char(ap.reopened_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as reopened_at,
+                  ap.reopened_by::text as reopened_by,
+                  public.user_display_label(ap.reopened_by) as reopened_by_name,
+                  ap.reopen_reason,
+                  ap.lock_fingerprint
+             from public.accounting_periods ap
+            where ($1::uuid is not null and ap.id = $1::uuid)
+               or ($2::date is not null and ap.period_month = $2::date)
+            limit 1`,
+      [isUuid ? target : null, lookupMonthStart],
     );
     apRow = apRes.rows[0] ?? null;
   }
 
   const cmRow = mRes.rows[0] ?? null;
-  const ymMatch = YM_OR_YMD_RE.exec(target);
   if (!cmRow && !apRow && !ymMatch) {
     throw new DomainError("NOT_FOUND", "Nakit akış dönemi bulunamadı.");
   }
@@ -273,9 +381,9 @@ export async function evaluatePeriodCloseReadiness(
     missing_payment_count: string;
     open_review_count: string;
     line_count: string;
-    line_sum: string;
-    invoice_sum: string;
-    bank_sum: string;
+    line_sums_by_ccy: string;
+    invoice_sums_by_ccy: string;
+    bank_sums_by_ccy: string;
     prev_closing: string | null;
   }>(
     `select
@@ -303,22 +411,38 @@ export async function evaluatePeriodCloseReadiness(
           from public.cashflow_lines cl
          where $3::uuid is not null
            and cl.cashflow_month_id = $3::uuid)::text as line_count,
-       (select coalesce(sum(coalesce(cl.amount, 0)), 0)
-          from public.cashflow_lines cl
-         where $3::uuid is not null
-           and cl.cashflow_month_id = $3::uuid)::text as line_sum,
-       (select coalesce(sum(inv.gross_amount), 0)
-          from public.invoices inv
-         where inv.issue_date >= $1::date and inv.issue_date < $2::date
-           and inv.status <> 'cancelled')::text as invoice_sum,
-       (select coalesce(sum(bt.amount), 0)
-          from public.bank_transactions bt
-         where bt.txn_date >= $1::date and bt.txn_date < $2::date
-           and bt.status <> 'ignored')::text as bank_sum,
+       (select coalesce(jsonb_agg(jsonb_build_object('c', sub.ccy, 's', sub.s) order by sub.ccy), '[]'::jsonb)::text
+          from (
+            select coalesce(cl.currency, 'TRY') as ccy,
+                   coalesce(sum(coalesce(cl.amount, 0)), 0)::numeric(18,2)::text as s
+              from public.cashflow_lines cl
+             where $3::uuid is not null
+               and cl.cashflow_month_id = $3::uuid
+             group by 1
+          ) sub) as line_sums_by_ccy,
+       (select coalesce(jsonb_agg(jsonb_build_object('c', sub.ccy, 's', sub.s) order by sub.ccy), '[]'::jsonb)::text
+          from (
+            select coalesce(inv.currency, 'TRY') as ccy,
+                   coalesce(sum(inv.gross_amount), 0)::numeric(18,2)::text as s
+              from public.invoices inv
+             where inv.issue_date >= $1::date and inv.issue_date < $2::date
+               and inv.status <> 'cancelled'
+             group by 1
+          ) sub) as invoice_sums_by_ccy,
+       (select coalesce(jsonb_agg(jsonb_build_object('c', sub.ccy, 's', sub.s) order by sub.ccy), '[]'::jsonb)::text
+          from (
+            select coalesce(bt.currency, 'TRY') as ccy,
+                   coalesce(sum(bt.amount), 0)::numeric(18,2)::text as s
+              from public.bank_transactions bt
+             where bt.txn_date >= $1::date and bt.txn_date < $2::date
+               and bt.status <> 'ignored'
+             group by 1
+          ) sub) as bank_sums_by_ccy,
        (select prev.closing_balance::text
           from public.cashflow_months prev
-         where prev.month_start = $5::date) as prev_closing`,
-    [monthStart, nextMonthStart, cashflowMonthUuid, sourceSheetUuid, prevMonthStart],
+         where $6::boolean
+           and prev.month_start = $5::date) as prev_closing`,
+    [monthStart, nextMonthStart, cashflowMonthUuid, sourceSheetUuid, prevMonthStart, allowLegacyUnscoped],
   );
 
   let provisionalFxEntryCount = 0;
@@ -369,9 +493,9 @@ export async function evaluatePeriodCloseReadiness(
         delta: cmRow?.monthly_delta ?? null,
         closing: cmRow?.closing_balance ?? null,
         lineCount: c.line_count,
-        lineSum: c.line_sum,
-        invoiceSum: c.invoice_sum,
-        bankSum: c.bank_sum,
+        lineSumsByCcy: c.line_sums_by_ccy,
+        invoiceSumsByCcy: c.invoice_sums_by_ccy,
+        bankSumsByCcy: c.bank_sums_by_ccy,
       }),
     )
     .digest("hex")
@@ -496,6 +620,7 @@ export const lockPeriodSchema = z.object({
   monthId: periodIdentifierSchema,
   allowWarnings: z.boolean().optional(),
   notes: z.string().trim().max(500).optional(),
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
 export const reopenPeriodSchema = z.object({
@@ -519,42 +644,75 @@ export async function lockCashflowPeriod(
     );
   }
   const input = parseOrThrow(lockPeriodSchema, raw, "Dönem kilitleme");
+  const { isUuid: isUuidInput, ymMatch } = validatePeriodLookupTarget(input.monthId);
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const { hasAccountingPeriods } = await checkOptionalRelations(client);
+    const { hasAccountingPeriods, hasEntityIsolation, allowLegacyUnscoped } =
+      await checkOptionalRelations(client);
 
-    const cmRes = await client.query<{ id: string; ym: string; status: string }>(
-      `select id::text as id,
-              to_char(month_start, 'YYYY-MM') as ym,
-              status
-         from public.cashflow_months
-        where id::text = $1
-           or to_char(month_start, 'YYYY-MM') = $1
-           or to_char(month_start, 'YYYY-MM-DD') = $1
-        for update`,
-      [input.monthId],
-    );
+    const cmRes = allowLegacyUnscoped
+      ? await client.query<{ id: string; ym: string; status: string }>(
+          isUuidInput
+            ? `select id::text as id,
+                      to_char(month_start, 'YYYY-MM') as ym,
+                      status
+                 from public.cashflow_months
+                where id = $1::uuid
+                for update`
+            : `select id::text as id,
+                      to_char(month_start, 'YYYY-MM') as ym,
+                      status
+                 from public.cashflow_months
+                where month_start = $1::date
+                for update`,
+          [isUuidInput ? input.monthId : `${ymMatch![1]}-${ymMatch![2]}-01`],
+        )
+      : { rows: [] as Array<{ id: string; ym: string; status: string }> };
     const cmRow = cmRes.rows[0] ?? null;
 
     let apRow: { id: string; ym: string; status: string } | null = null;
     if (hasAccountingPeriods) {
-      const lookupYm = cmRow?.ym ?? input.monthId;
+      const lookupMonthStart =
+        cmRow?.ym != null
+          ? `${cmRow.ym}-01`
+          : ymMatch
+            ? `${ymMatch[1]}-${ymMatch[2]}-01`
+            : null;
       const apRes = await client.query<{ id: string; ym: string; status: string }>(
-        `select id::text as id,
-                to_char(period_month, 'YYYY-MM') as ym,
-                status
-           from public.accounting_periods
-          where id::text = $1
-             or to_char(period_month, 'YYYY-MM') = $2
-             or to_char(period_month, 'YYYY-MM-DD') = $2
-          for update`,
-        [input.monthId, lookupYm],
+        hasEntityIsolation
+          ? `select ap.id::text as id,
+                    to_char(ap.period_month, 'YYYY-MM') as ym,
+                    ap.status
+               from public.accounting_periods ap
+              where (
+                      ($1::uuid is not null and ap.id = $1::uuid)
+                      or ($2::date is not null and ap.period_month = $2::date)
+                    )
+                and public.matches_active_legal_entity(ap.legal_entity_id)
+                and (
+                  $1::uuid is not null
+                  or ap.legal_entity_id is not distinct from coalesce(
+                    public.current_legal_entity_id(),
+                    (select id from public.legal_entities where is_default = true limit 1)
+                  )
+                )
+              order by ap.updated_at desc
+              limit 1
+              for update`
+          : `select id::text as id,
+                    to_char(period_month, 'YYYY-MM') as ym,
+                    status
+               from public.accounting_periods
+              where ($1::uuid is not null and id = $1::uuid)
+                 or ($2::date is not null and period_month = $2::date)
+              limit 1
+              for update`,
+        [isUuidInput ? input.monthId : null, lookupMonthStart],
       );
       apRow = apRes.rows[0] ?? null;
     }
 
-    const ymMatch = YM_OR_YMD_RE.exec(input.monthId);
     if (!cmRow && !apRow && (!hasAccountingPeriods || !ymMatch)) {
       throw new DomainError("NOT_FOUND", "Nakit akış dönemi bulunamadı.");
     }
@@ -574,6 +732,48 @@ export async function lockCashflowPeriod(
         .map((i) => i.detail)
         .join(" ");
       throw new DomainError("VALIDATION", `Dönem kapatma ön-kontrolü başarısız: ${reasons}`);
+    }
+
+    let frozenMonth: FrozenMonthCashflowSnapshot | null = null;
+    if (hasAccountingPeriods) {
+      await client.query("savepoint sp_f42_freeze_snapshot");
+      try {
+        const snapshotAsOf = input.asOfDate ?? istanbulDateISO();
+        const hybridNow = await loadHybridCashMonths(client, snapshotAsOf, {
+          ignoreFrozenSnapshot: true,
+        });
+        const targetMonthStart = `${resolvedYm}-01`;
+        const mSnap = hybridNow.months.find((x) => x.monthStart === targetMonthStart);
+        if (mSnap) {
+          const deltaVal =
+            mSnap.income != null && mSnap.expense != null
+              ? Number(decimal(mSnap.income).minus(mSnap.expense).toFixed(2))
+              : null;
+          frozenMonth = {
+            ym: mSnap.ym,
+            monthStart: mSnap.monthStart,
+            opening: mSnap.opening,
+            income: mSnap.income,
+            expense: mSnap.expense,
+            delta: deltaVal,
+            closing: mSnap.closing,
+            sourceKind: mSnap.sourceKind,
+            sourceLabel: mSnap.sourceLabel,
+            confidence: mSnap.confidence ?? hybridNow.confidence,
+            epistemicBasis: mSnap.epistemicBasis ?? hybridNow.epistemicBasis,
+            hasUnknownOpeningBalances: hybridNow.hasUnknownOpeningBalances,
+            actualInflow: mSnap.actualInflow,
+            actualOutflow: mSnap.actualOutflow,
+            forecastInflow: mSnap.forecastInflow,
+            forecastOutflow: mSnap.forecastOutflow,
+            tms7: mSnap.tms7,
+          };
+        }
+        await client.query("release savepoint sp_f42_freeze_snapshot");
+      } catch {
+        await client.query("rollback to savepoint sp_f42_freeze_snapshot").catch(() => {});
+        frozenMonth = null;
+      }
     }
 
     let lockedAtIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -619,6 +819,7 @@ export async function lockCashflowPeriod(
         items: readiness.items,
         blockerCount: readiness.blockerCount,
         warningCount: readiness.warningCount,
+        ...(frozenMonth ? { frozenMonth } : {}),
       });
 
       if (apRow) {
@@ -730,30 +931,49 @@ export async function reopenCashflowPeriod(
     );
   }
   const input = parseOrThrow(reopenPeriodSchema, raw, "Dönem kilidi açma");
+  const { isUuid: isUuidInput, ymMatch } = validatePeriodLookupTarget(input.monthId);
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const { hasAccountingPeriods } = await checkOptionalRelations(client);
+    const { hasAccountingPeriods, hasEntityIsolation, allowLegacyUnscoped } =
+      await checkOptionalRelations(client);
 
-    const before = await client.query<{
-      id: string;
-      ym: string;
-      status: string;
-      locked_at: string | null;
-      lock_fingerprint: string | null;
-    }>(
-      `select id::text as id,
-              to_char(month_start, 'YYYY-MM') as ym,
-              status,
-              to_char(locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
-              lock_fingerprint
-         from public.cashflow_months
-        where id::text = $1
-           or to_char(month_start, 'YYYY-MM') = $1
-           or to_char(month_start, 'YYYY-MM-DD') = $1
-        for update`,
-      [input.monthId],
-    );
+    const before = allowLegacyUnscoped
+      ? await client.query<{
+          id: string;
+          ym: string;
+          status: string;
+          locked_at: string | null;
+          lock_fingerprint: string | null;
+        }>(
+          isUuidInput
+            ? `select id::text as id,
+                      to_char(month_start, 'YYYY-MM') as ym,
+                      status,
+                      to_char(locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                      lock_fingerprint
+                 from public.cashflow_months
+                where id = $1::uuid
+                for update`
+            : `select id::text as id,
+                      to_char(month_start, 'YYYY-MM') as ym,
+                      status,
+                      to_char(locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                      lock_fingerprint
+                 from public.cashflow_months
+                where month_start = $1::date
+                for update`,
+          [isUuidInput ? input.monthId : `${ymMatch![1]}-${ymMatch![2]}-01`],
+        )
+      : {
+          rows: [] as Array<{
+            id: string;
+            ym: string;
+            status: string;
+            locked_at: string | null;
+            lock_fingerprint: string | null;
+          }>,
+        };
     const cmRow = before.rows[0] ?? null;
 
     let apRow: {
@@ -764,7 +984,12 @@ export async function reopenCashflowPeriod(
       lock_fingerprint: string | null;
     } | null = null;
     if (hasAccountingPeriods) {
-      const lookupYm = cmRow?.ym ?? input.monthId;
+      const lookupMonthStart =
+        cmRow?.ym != null
+          ? `${cmRow.ym}-01`
+          : ymMatch
+            ? `${ymMatch[1]}-${ymMatch[2]}-01`
+            : null;
       const apRes = await client.query<{
         id: string;
         ym: string;
@@ -772,17 +997,39 @@ export async function reopenCashflowPeriod(
         locked_at: string | null;
         lock_fingerprint: string | null;
       }>(
-        `select id::text as id,
-                to_char(period_month, 'YYYY-MM') as ym,
-                status,
-                to_char(locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
-                lock_fingerprint
-           from public.accounting_periods
-          where id::text = $1
-             or to_char(period_month, 'YYYY-MM') = $2
-             or to_char(period_month, 'YYYY-MM-DD') = $2
-          for update`,
-        [input.monthId, lookupYm],
+        hasEntityIsolation
+          ? `select ap.id::text as id,
+                    to_char(ap.period_month, 'YYYY-MM') as ym,
+                    ap.status,
+                    to_char(ap.locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                    ap.lock_fingerprint
+               from public.accounting_periods ap
+              where (
+                      ($1::uuid is not null and ap.id = $1::uuid)
+                      or ($2::date is not null and ap.period_month = $2::date)
+                    )
+                and public.matches_active_legal_entity(ap.legal_entity_id)
+                and (
+                  $1::uuid is not null
+                  or ap.legal_entity_id is not distinct from coalesce(
+                    public.current_legal_entity_id(),
+                    (select id from public.legal_entities where is_default = true limit 1)
+                  )
+                )
+              order by (ap.status = 'locked') desc, ap.updated_at desc
+              limit 1
+              for update`
+          : `select id::text as id,
+                    to_char(period_month, 'YYYY-MM') as ym,
+                    status,
+                    to_char(locked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as locked_at,
+                    lock_fingerprint
+               from public.accounting_periods
+              where ($1::uuid is not null and id = $1::uuid)
+                 or ($2::date is not null and period_month = $2::date)
+              limit 1
+              for update`,
+        [isUuidInput ? input.monthId : null, lookupMonthStart],
       );
       apRow = apRes.rows[0] ?? null;
     }
@@ -907,7 +1154,8 @@ export async function listAccountingPeriodsOverview(
   pool: Pool,
   todayISO: string,
 ): Promise<AccountingPeriodOverviewRow[]> {
-  const { hasAccountingPeriods, hasJournalEntries } = await checkOptionalRelations(pool);
+  const { hasAccountingPeriods, hasJournalEntries, hasEntityIsolation, allowLegacyUnscoped } =
+    await checkOptionalRelations(pool);
   const anchor = `${todayISO.slice(0, 7)}-01`;
   const startMonth = addMonths(anchor, -11);
   const endMonth = addMonths(anchor, 4);
@@ -924,38 +1172,53 @@ export async function listAccountingPeriodsOverview(
           reopen_reason: string | null;
           lock_fingerprint: string | null;
         }>(
+          hasEntityIsolation
+            ? `select ap.id::text as id,
+                      to_char(ap.period_month, 'YYYY-MM') as ym,
+                      ap.status,
+                      to_char(ap.locked_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as locked_at,
+                      public.user_display_label(ap.locked_by) as locked_by_name,
+                      ap.reopen_reason,
+                      ap.lock_fingerprint
+                 from public.accounting_periods ap
+                where ap.period_month >= $1::date
+                  and ap.period_month <= $2::date
+                  and public.matches_active_legal_entity(ap.legal_entity_id)
+                order by ap.period_month asc, (ap.status = 'locked') desc, ap.updated_at desc`
+            : `select id::text as id,
+                      to_char(period_month, 'YYYY-MM') as ym,
+                      status,
+                      to_char(locked_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as locked_at,
+                      public.user_display_label(locked_by) as locked_by_name,
+                      reopen_reason,
+                      lock_fingerprint
+                 from public.accounting_periods
+                where period_month >= $1::date and period_month <= $2::date`,
+          [startMonth, endMonth],
+        )
+      : Promise.resolve({ rows: [] }),
+    allowLegacyUnscoped
+      ? pool.query<{
+          id: string;
+          ym: string;
+          status: string;
+          locked_at: string | null;
+          locked_by_name: string | null;
+          reopen_reason: string | null;
+          lock_fingerprint: string | null;
+        }>(
           `select id::text as id,
-                  to_char(period_month, 'YYYY-MM') as ym,
+                  to_char(month_start, 'YYYY-MM') as ym,
                   status,
                   to_char(locked_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as locked_at,
                   public.user_display_label(locked_by) as locked_by_name,
                   reopen_reason,
                   lock_fingerprint
-             from public.accounting_periods
-            where period_month >= $1::date and period_month <= $2::date`,
+             from public.cashflow_months
+            where month_start >= $1::date and month_start <= $2::date`,
           [startMonth, endMonth],
         )
       : Promise.resolve({ rows: [] }),
-    pool.query<{
-      id: string;
-      ym: string;
-      status: string;
-      locked_at: string | null;
-      locked_by_name: string | null;
-      reopen_reason: string | null;
-      lock_fingerprint: string | null;
-    }>(
-      `select id::text as id,
-              to_char(month_start, 'YYYY-MM') as ym,
-              status,
-              to_char(locked_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as locked_at,
-              public.user_display_label(locked_by) as locked_by_name,
-              reopen_reason,
-              lock_fingerprint
-         from public.cashflow_months
-        where month_start >= $1::date and month_start <= $2::date`,
-      [startMonth, endMonth],
-    ),
     pool.query<{ ym: string; cnt: number }>(
       `select to_char(date_trunc('month', txn_date), 'YYYY-MM') as ym,
               count(*)::int as cnt
@@ -999,7 +1262,12 @@ export async function listAccountingPeriodsOverview(
       : Promise.resolve({ rows: [] }),
   ]);
 
-  const apMap = new Map(apRes.rows.map((r) => [r.ym, r]));
+  const apMap = new Map<string, (typeof apRes.rows)[number]>();
+  for (const r of apRes.rows) {
+    if (!apMap.has(r.ym)) {
+      apMap.set(r.ym, r);
+    }
+  }
   const cmMap = new Map(cmRes.rows.map((r) => [r.ym, r]));
   const btMap = new Map(btRes.rows.map((r) => [r.ym, Number(r.cnt)]));
   const invMap = new Map(invRes.rows.map((r) => [r.ym, Number(r.cnt)]));

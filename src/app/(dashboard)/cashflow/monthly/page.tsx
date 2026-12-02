@@ -18,7 +18,10 @@ export default async function MonthlyCashflow() {
   if (denied) return denied;
   const pool = getPool();
   const today = istanbulDateISO();
-  const [{ months, sourceMode }, debt] = await Promise.all([
+  const [
+    { months, sourceMode, hasUnknownOpeningBalances, unknownOpeningCount, foreignAccountCount, foreignCurrencies },
+    debt,
+  ] = await Promise.all([
     loadHybridCashMonths(pool, today),
     loadDebtOverlay(pool),
   ]);
@@ -30,13 +33,21 @@ export default async function MonthlyCashflow() {
         title="Aylık nakit akışı"
         subtitle="Gelir, gider, devir, kapanış, TMS 7 faaliyet ayrımı ve borç servisi ay bazında (önbelleksiz canlı okuma)."
         meta={
-          <span className="flex items-center gap-1.5">
+          <span className="flex flex-wrap items-center gap-1.5">
             <Badge tone="blue">
               {sourceMode === "hybrid" ? "Hibrit" : sourceMode === "imported" ? "Excel" : "Canlı TMS 7"}
             </Badge>
             <Badge tone="neutral" dot>
               {months.length} ay
             </Badge>
+            {hasUnknownOpeningBalances && (
+              <Badge tone="amber">FIN-03: {unknownOpeningCount} açılış eksik</Badge>
+            )}
+            {foreignAccountCount > 0 && (
+              <Badge tone="neutral">
+                G06: {foreignCurrencies.join("/")} döviz hesapları ayrı izlenir
+              </Badge>
+            )}
           </span>
         }
         action={
@@ -45,6 +56,18 @@ export default async function MonthlyCashflow() {
           </Link>
         }
       />
+      {hasUnknownOpeningBalances && (
+        <div
+          role="status"
+          className="rounded border border-warn/50 bg-surface-2 px-3 py-2 text-xs text-warn"
+        >
+          FIN-03 Açılış Bakiyesi Kilidi: {unknownOpeningCount} aktif TRY kasa/banka hesabının açılış bakiyesi
+          tanımsız (`NULL`) olduğundan aylık devir ve kapanış bakiyeleri sahte `0,00 ₺` olarak uydurulmaz.{" "}
+          <Link href="/finance/bank" className="underline underline-offset-2">
+            Banka &amp; Kasa kurulumundan tamamlayın →
+          </Link>
+        </div>
+      )}
       <AnalyticsChart model={incomeExpenseModel(months, today)} kind="bar" defaultPeriod="12m" />
       <Panel title="AYLIK DETAY (CANLI BANKA + LİKİDİTE TAHMİNİ + EXCEL)">
         <TableShell>

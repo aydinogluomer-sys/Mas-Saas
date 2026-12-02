@@ -18,7 +18,9 @@ import { Panel, fmtTL } from "@/components/ui/panel";
 import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/shell";
 import { isReportingCurrency } from "@/lib/currency-policy";
 import { getPool } from "@/lib/db";
+import { decimal, round2, sumMoney } from "@/lib/money";
 import { formatMoney } from "@/lib/money-format";
+import { istanbulDateISO } from "@/lib/time/istanbul";
 import {
   addBudgetLineAction,
   approveBudgetVersionAction,
@@ -91,19 +93,38 @@ export default async function BudgetPage({
   const overBudget = rows.filter((r) => r.verdict === "over_budget");
   const notMeasured = rows.filter((r) => r.verdict === "not_measured");
   const tryRows = rows.filter((r) => isReportingCurrency(r.currency));
+  const measuredTryRows = tryRows.filter((r) => r.actualAmount !== null);
   const foreignRows = rows.length - tryRows.length;
-  const budgetTotal = tryRows.reduce((s, r) => s + r.budgetAmount, 0);
-  const actualTotal = tryRows.reduce((s, r) => s + (r.actualAmount ?? 0), 0);
-  const currentYear = new Date().getFullYear();
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const budgetTotal = sumMoney(tryRows.map((r) => r.budgetAmount));
+  // G02 (BLANK != ZERO): If TRY budget lines exist and NONE are measured yet, keep actualTotal null rather than fake 0.
+  const actualTotal: number | null =
+    tryRows.length > 0 && measuredTryRows.length === 0
+      ? null
+      : sumMoney(measuredTryRows.map((r) => r.actualAmount));
+  const todayIso = istanbulDateISO();
+  const currentYear = Number(todayIso.slice(0, 4));
   const monthStartIso = `${todayIso.slice(0, 7)}-01`;
 
-  const byMonth = new Map<string, { budget: number; actual: number }>();
+  const byMonth = new Map<
+    string,
+    {
+      budget: ReturnType<typeof decimal>;
+      actual: ReturnType<typeof decimal>;
+      measuredCount: number;
+    }
+  >();
   for (const r of tryRows) {
     const ym = r.periodStart.slice(0, 7);
-    const prev = byMonth.get(ym) ?? { budget: 0, actual: 0 };
-    prev.budget += r.budgetAmount;
-    prev.actual += r.actualAmount ?? 0;
+    const prev = byMonth.get(ym) ?? {
+      budget: decimal(0),
+      actual: decimal(0),
+      measuredCount: 0,
+    };
+    prev.budget = prev.budget.plus(r.budgetAmount);
+    if (r.actualAmount !== null) {
+      prev.actual = prev.actual.plus(r.actualAmount);
+      prev.measuredCount += 1;
+    }
     byMonth.set(ym, prev);
   }
   const sortedMonths = Array.from(byMonth.entries()).sort(([a], [b]) => a.localeCompare(b));
@@ -128,7 +149,7 @@ export default async function BudgetPage({
         points: sortedMonths.map(([ym, v]) => ({
           key: `${ym}-01`,
           label: ym,
-          value: Math.round(v.budget * 100) / 100,
+          value: round2(v.budget),
           projectionKind: "projected",
         })),
       },
@@ -138,12 +159,14 @@ export default async function BudgetPage({
         tone: "positive",
         format: "currency",
         projectionKind: "confirmed",
-        points: sortedMonths.map(([ym, v]) => ({
-          key: `${ym}-01`,
-          label: ym,
-          value: Math.round(v.actual * 100) / 100,
-          projectionKind: "confirmed",
-        })),
+        points: sortedMonths
+          .filter(([, v]) => v.measuredCount > 0)
+          .map(([ym, v]) => ({
+            key: `${ym}-01`,
+            label: ym,
+            value: round2(v.actual),
+            projectionKind: "confirmed",
+          })),
       },
     ],
   };
@@ -178,8 +201,8 @@ export default async function BudgetPage({
         />
         <KeyStat
           label="Gerçekleşen (KDV hariç TRY)"
-          value={fmtTL(actualTotal)}
-          tone={actualTotal > budgetTotal ? "warn" : "pos"}
+          value={actualTotal == null ? "ölçülmedi" : fmtTL(actualTotal)}
+          tone={actualTotal == null ? "warn" : actualTotal > budgetTotal ? "warn" : "pos"}
         />
         <KeyStat label="Aşım kalemi" value={overBudget.length} tone={overBudget.length > 0 ? "neg" : "pos"} />
         <KeyStat
@@ -434,6 +457,7 @@ export default async function BudgetPage({
                       <option value="TRY">TRY</option>
                       <option value="USD">USD</option>
                       <option value="EUR">EUR</option>
+                      <option value="GBP">GBP</option>
                     </select>
                     <button className="rounded border px-3 py-1.5 font-medium" style={INPUT_STYLE}>
                       Tahmin kabı aç
@@ -842,9 +866,15 @@ export default async function BudgetPage({
                     </td>
                     <td className="text-xs">{SOURCE_LABEL[a.sourceKind as SourceKind] ?? a.sourceKind}</td>
                     <td className="text-right tabular-nums">{a.measuredLineCount}</td>
-                    <td className="text-right tabular-nums">{a.forecastTotal == null ? "—" : fmtTL(a.forecastTotal)}</td>
-                    <td className="text-right tabular-nums">{a.actualTotal == null ? "—" : fmtTL(a.actualTotal)}</td>
-                    <td className="text-right tabular-nums">{a.biasTotal == null ? "—" : fmtTL(a.biasTotal)}</td>
+                    <td className="text-right tabular-nums">
+                      {a.forecastTotal == null ? "—" : formatMoney(a.forecastTotal, a.currency)}
+                    </td>
+                    <td className="text-right tabular-nums">
+                      {a.actualTotal == null ? "—" : formatMoney(a.actualTotal, a.currency)}
+                    </td>
+                    <td className="text-right tabular-nums">
+                      {a.biasTotal == null ? "—" : formatMoney(a.biasTotal, a.currency)}
+                    </td>
                     <td className="text-right tabular-nums">
                       {a.mape == null ? (
                         <span style={{ color: "var(--text-2)" }}>hesaplanamaz</span>

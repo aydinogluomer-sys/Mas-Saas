@@ -46,7 +46,15 @@ export default async function CashflowOverview({
     : "12m";
 
   const today = istanbulDateISO();
-  const { months, sourceMode, tms7Total } = await loadHybridCashMonths(getPool(), today);
+  const {
+    months,
+    sourceMode,
+    tms7Total,
+    hasUnknownOpeningBalances,
+    unknownOpeningCount,
+    foreignAccountCount,
+    foreignCurrencies,
+  } = await loadHybridCashMonths(getPool(), today);
   const projection = buildProjection(months);
   const cards = horizonCards(months, `${today.slice(0, 7)}-01`);
 
@@ -178,8 +186,16 @@ export default async function CashflowOverview({
           <span className="flex flex-wrap items-center gap-1.5">
             <Badge tone="blue">{modeLabel}</Badge>
             {lockedCount > 0 && <Badge tone="green">{lockedCount} dönem kilitli</Badge>}
+            {hasUnknownOpeningBalances && (
+              <Badge tone="amber">FIN-03: {unknownOpeningCount} açılış eksik</Badge>
+            )}
+            {foreignAccountCount > 0 && (
+              <Badge tone="neutral">G06: {foreignCurrencies.join("/")} ayrı izlenir</Badge>
+            )}
             {projection.firstNegativeMonth ? (
               <Badge tone="red">ilk negatif {ym(projection.firstNegativeMonth)}</Badge>
+            ) : hasUnknownOpeningBalances ? (
+              <Badge tone="amber">bakiye uydurulmaz</Badge>
             ) : (
               <Badge tone="green" dot>
                 negatif ay yok
@@ -199,6 +215,18 @@ export default async function CashflowOverview({
         }
       />
       <ActionFeedback error={sp.error} success={sp.notice} />
+      {hasUnknownOpeningBalances && (
+        <div
+          role="status"
+          className="rounded border border-warn/50 bg-surface-2 px-3 py-2 text-xs text-warn"
+        >
+          FIN-03 Açılış Bakiyesi Kilidi: {unknownOpeningCount} aktif TRY kasa/banka hesabının açılış bakiyesi
+          tanımsız (`NULL`) olduğundan kümülatif devir ve kapanış bakiyeleri sahte `0,00 ₺` sayılmaz.{" "}
+          <Link href="/finance/bank" className="underline underline-offset-2">
+            Banka &amp; Kasa kurulumundan tamamlayın →
+          </Link>
+        </div>
+      )}
 
       {/* Row 1: Compact 4-Card KPI Strip */}
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">

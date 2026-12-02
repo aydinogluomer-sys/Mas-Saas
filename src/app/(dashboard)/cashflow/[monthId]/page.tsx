@@ -8,7 +8,7 @@ import { TableShell } from "@/components/ui/shell";
 import { getRequestUser } from "@/lib/auth";
 import { canManagePeriodLock } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
-import { loadHybridMonthDetail } from "@/lib/cashflow/live-hybrid";
+import { loadHybridMonthDetail, parseValidMonthIdOrYm } from "@/lib/cashflow/live-hybrid";
 import { evaluatePeriodCloseReadiness } from "@/lib/cashflow/period-lock";
 import { getPool } from "@/lib/db";
 import { add, decimal, sub } from "@/lib/money";
@@ -44,6 +44,7 @@ export default async function CashflowMonthPage({
   const denied = await requireRouteAccess("/cashflow/[monthId]");
   if (denied) return denied;
   const { monthId } = await params;
+  if (!parseValidMonthIdOrYm(monthId)) notFound();
   const sp = (await searchParams) ?? {};
   const today = istanbulDateISO();
   const [pool, user] = [getPool(), await getRequestUser()];
@@ -66,8 +67,7 @@ export default async function CashflowMonthPage({
     ["FARK", m.delta],
     ["KASA", m.closing],
   ];
-  const fmt = (v: number | null) =>
-    v != null ? new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 }).format(v) : "—";
+  const fmt = (v: number | null) => fmtTL(v);
 
   const others = m.importedLines.filter((l) => !GROUPS.some(([t]) => t === l.line_type));
   const returnTo = `/cashflow/${encodeURIComponent(monthId)}`;
@@ -75,6 +75,18 @@ export default async function CashflowMonthPage({
   return (
     <>
       <ActionFeedback error={sp.error} success={sp.notice} />
+      {m.hasUnknownOpeningBalances && (
+        <div
+          role="status"
+          className="rounded border border-warn/50 bg-surface-2 px-3 py-2 text-xs text-warn"
+        >
+          FIN-03 Açılış Bakiyesi Kilidi: Aktif TRY kasa/banka hesaplarından en az birinin açılış bakiyesi
+          tanımsız (`NULL`) olduğu için bu dönemin devir ve kasa kapanışı sahte `0,00 ₺` olarak uydurulmaz.{" "}
+          <Link href="/finance/bank" className="underline underline-offset-2">
+            Banka &amp; Kasa kurulumundan tamamlayın →
+          </Link>
+        </div>
+      )}
 
       <Panel
         title={`NAKİT AKIŞ — ${m.ym}`}
@@ -334,7 +346,7 @@ export default async function CashflowMonthPage({
                       {l.party && <span className="ml-2 font-mono text-[10px] text-info">↔ {l.party}</span>}
                     </td>
                     <td className={`py-1 text-right font-mono tabular-nums ${l.amount != null && l.amount < 0 ? "text-neg" : ""}`}>
-                      {l.amount != null ? fmt(l.amount) : <Badge tone="amber">TUTAR EKSİK</Badge>}
+                      {l.amount != null ? formatMoney(l.amount, l.currency) : <Badge tone="amber">TUTAR EKSİK</Badge>}
                     </td>
                   </tr>
                 ))}
@@ -353,7 +365,7 @@ export default async function CashflowMonthPage({
                   <td className="w-24 py-1 pr-2 font-mono text-[10px] text-tone-3">{l.line_type}</td>
                   <td className="py-1 pr-2">{l.label}</td>
                   <td className={`py-1 text-right font-mono tabular-nums ${l.amount != null && l.amount < 0 ? "text-neg" : ""}`}>
-                    {l.amount != null ? fmt(l.amount) : "—"}
+                    {l.amount != null ? formatMoney(l.amount, l.currency) : "—"}
                   </td>
                 </tr>
               ))}
