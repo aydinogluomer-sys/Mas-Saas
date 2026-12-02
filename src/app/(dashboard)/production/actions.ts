@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { requireActionPermission, safeRedirectPath } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
+import { formatMoney } from "@/lib/money";
 import {
   calculatePartProfitability,
   mapCapacitySheet,
@@ -152,6 +153,8 @@ export async function upsertMachineRoiParameterAction(formData: FormData): Promi
       {
         name: String(formData.get("name") ?? "").trim(),
         machineCode: String(formData.get("machineCode") ?? "").trim() || undefined,
+        machineType: String(formData.get("machineType") ?? "").trim() || undefined,
+        currency: String(formData.get("currency") ?? "").trim() || undefined,
         purchaseDate: String(formData.get("purchaseDate") ?? "").trim() || null,
         purchaseCost: optNum(formData.get("purchaseCost")),
         monthlyRevenue: optNum(formData.get("monthlyRevenue")),
@@ -643,7 +646,7 @@ export async function simulateCapexRoiAction(formData: FormData): Promise<void> 
       back,
       "result",
       `CAPEX fizibilite kaydedildi · NPV: ${out.feasibility.npvTry.toLocaleString("tr-TR")} TL · IRR: ${
-        out.feasibility.irrPct != null ? `%${out.feasibility.irrPct.toFixed(2)}` : "—"
+        out.feasibility.irrPct != null ? `%${formatMoney(out.feasibility.irrPct, 2)}` : "—"
       }`,
     );
   } catch (err) {

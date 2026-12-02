@@ -13,7 +13,18 @@ import {
 } from "@/lib/importers/extractors";
 import type { CellVal, RowJson } from "@/lib/importers/row-utils";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
-import { decimal, divOrNull, formatMoney, money, moneyOrNull, mul, rate, rateOrNull, ratioOrNull } from "@/lib/money";
+import {
+  decimal,
+  divOrNull,
+  formatMoney,
+  money,
+  moneyOrNull,
+  mul,
+  rate,
+  rateOrNull,
+  ratioOrNull,
+  sumDecimal,
+} from "@/lib/money";
 import {
   breakEvenTLPerMin,
   evaluateMachineAnnualizedRoi,
@@ -30,6 +41,7 @@ import {
   convertAmountToTry,
   loadLatestSpotRatesToTry,
   normalizeCurrency,
+  type SpotRateMap,
 } from "./fx-rates";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
@@ -710,26 +722,444 @@ export interface FinanceCostAllocationResult {
   excluded: Array<{ loanId: string | null; reason: string }>;
 }
 
-export async function mapFinanceCostAllocations(pool: Pool, workbookId: string, actorId: string): Promise<FinanceCostAllocationResult> {
+export interface FinanceCostAllocationOptions {
+  evaluationYear?: number;
+  excludeOutOfPeriod?: boolean;
+  fallbackToActiveCapacity?: boolean;
+}
+
+export interface AllocatedOperationFinanceRow {
+  operationType: OperationType;
+  machineCount: number | null;
+  demandMinutes: number | null;
+  allocationRatio: number | null;
+  totalFinanceCostTry: number;
+  allocatedFinanceCostTry: number | null;
+  financeCostPerMinuteTry: number | null;
+  financeCostPerMachineTry: number | null;
+}
+
+/**
+ * Pure decimal + Hamilton largest-remainder kuruş allocator across shop-floor operations.
+ * Guarantees zero binary float drift and exact kuruş conservation:
+ * whenever `SUM(non-total demand_minutes) === total.demand_minutes`,
+ * `SUM(non-total allocated_finance_cost) === total.allocated_finance_cost === totalFinanceCostTry`.
+ */
+export function allocateFinanceCostAcrossOperations(
+  financeCostTry: number,
+  rows: ReadonlyArray<{
+    operation_type: OperationType;
+    machine_count: number | null;
+    demand_minutes: number | string | null;
+  }>,
+): AllocatedOperationFinanceRow[] {
+  const cleanCostTry = money(financeCostTry);
+  const demands = rows.map((r) => rateOrNull(r.demand_minutes));
+  const totalIdx = rows.findIndex((r) => r.operation_type === "total");
+  const nonTotalDemands = rows
+    .map((r, i) => (r.operation_type === "total" ? null : demands[i]))
+    .filter((d): d is number => d != null);
+  const nonTotalSumDec = sumDecimal(nonTotalDemands);
+  const totalDemand =
+    totalIdx >= 0 && demands[totalIdx] != null
+      ? demands[totalIdx]
+      : nonTotalDemands.length > 0
+        ? rate(nonTotalSumDec.toString())
+        : null;
+
+  if (totalDemand == null || totalDemand <= 0) {
+    return rows.map((row, index) => ({
+      operationType: row.operation_type,
+      machineCount: row.machine_count,
+      demandMinutes: demands[index],
+      allocationRatio: null,
+      totalFinanceCostTry: cleanCostTry,
+      allocatedFinanceCostTry: null,
+      financeCostPerMinuteTry: null,
+      financeCostPerMachineTry: null,
+    }));
+  }
+
+  const totalKurus = Number(decimal(cleanCostTry).times(100).round(0).toFixed(0));
+  const totalDemandDec = decimal(totalDemand);
+
+  interface BucketCandidate {
+    key: string;
+    rowIndex: number; // -1 for unlisted `other_operation_minutes`
+    demandDec: ReturnType<typeof decimal>;
+    floorKurus: number;
+    fracDec: ReturnType<typeof decimal>;
+    priority: number;
+  }
+
+  const buckets: BucketCandidate[] = [];
+  for (const [idx, row] of rows.entries()) {
+    if (row.operation_type === "total") continue;
+    const dVal = demands[idx] ?? 0;
+    const demandDec = dVal > 0 ? decimal(dVal) : decimal(0);
+    const exactKurusDec = decimal(totalKurus).times(demandDec).div(totalDemandDec);
+    const floorDec = exactKurusDec.round(0, 0); // roundDown for non-negative
+    buckets.push({
+      key: row.operation_type,
+      rowIndex: idx,
+      demandDec,
+      floorKurus: Number(floorDec.toFixed(0)),
+      fracDec: exactKurusDec.minus(floorDec),
+      priority: row.operation_type === "torna" ? 1 : row.operation_type === "freze" ? 2 : 3,
+    });
+  }
+
+  const unlistedDemandDec = totalDemandDec.minus(nonTotalSumDec);
+  if (unlistedDemandDec.gt(0)) {
+    const exactKurusDec = decimal(totalKurus).times(unlistedDemandDec).div(totalDemandDec);
+    const floorDec = exactKurusDec.round(0, 0);
+    buckets.push({
+      key: "_other",
+      rowIndex: -1,
+      demandDec: unlistedDemandDec,
+      floorKurus: Number(floorDec.toFixed(0)),
+      fracDec: exactKurusDec.minus(floorDec),
+      priority: 99,
+    });
+  }
+
+  const floorSum = buckets.reduce((acc, b) => acc + b.floorKurus, 0);
+  let remainderKurus = Math.max(0, totalKurus - floorSum);
+  const sortedForRemainder = [...buckets]
+    .filter((b) => b.demandDec.gt(0))
+    .sort((a, b) => {
+      if (!b.fracDec.eq(a.fracDec)) return b.fracDec.gt(a.fracDec) ? 1 : -1;
+      if (!b.demandDec.eq(a.demandDec)) return b.demandDec.gt(a.demandDec) ? 1 : -1;
+      return a.priority - b.priority;
+    });
+
+  const bonusByRowIndex = new Map<number, number>();
+  for (let i = 0; i < sortedForRemainder.length && remainderKurus > 0; i++) {
+    const target = sortedForRemainder[i]!;
+    if (target.rowIndex >= 0) {
+      bonusByRowIndex.set(target.rowIndex, (bonusByRowIndex.get(target.rowIndex) ?? 0) + 1);
+    }
+    remainderKurus -= 1;
+  }
+
+  const floorByRowIndex = new Map<number, number>();
+  for (const b of buckets) {
+    if (b.rowIndex >= 0) {
+      floorByRowIndex.set(b.rowIndex, b.floorKurus + (bonusByRowIndex.get(b.rowIndex) ?? 0));
+    }
+  }
+
+  return rows.map((row, index) => {
+    const demand = demands[index];
+    const isTotal = row.operation_type === "total";
+    const ratioDec = isTotal
+      ? decimal(1)
+      : demand != null
+        ? divOrNull(demand, totalDemand)
+        : null;
+    const allocationRatio = ratioDec == null ? null : Number(ratioDec.round(6).toFixed(6));
+
+    const allocatedKurus = isTotal ? totalKurus : (floorByRowIndex.get(index) ?? 0);
+    const allocatedFinanceCostTry =
+      isTotal || demand != null ? money(decimal(allocatedKurus).div(100).toString()) : null;
+
+    const perMinuteDec =
+      allocatedFinanceCostTry != null && demand != null && demand > 0
+        ? divOrNull(allocatedFinanceCostTry, demand)
+        : null;
+    const financeCostPerMinuteTry =
+      perMinuteDec == null ? null : Number(perMinuteDec.round(6).toFixed(6));
+
+    const perMachineDec =
+      allocatedFinanceCostTry != null && row.machine_count != null && row.machine_count > 0
+        ? divOrNull(allocatedFinanceCostTry, row.machine_count)
+        : null;
+    const financeCostPerMachineTry =
+      perMachineDec == null ? null : money(perMachineDec.toString());
+
+    return {
+      operationType: row.operation_type,
+      machineCount: row.machine_count,
+      demandMinutes: demand,
+      allocationRatio,
+      totalFinanceCostTry: cleanCostTry,
+      allocatedFinanceCostTry,
+      financeCostPerMinuteTry,
+      financeCostPerMachineTry,
+    };
+  });
+}
+
+async function loadFinanceAllocationSpotRatesToTry(
+  client: PoolClient | Pool,
+): Promise<SpotRateMap> {
+  const spotRates = await loadLatestSpotRatesToTry(client);
+  try {
+    const reg = await client.query<{ reg: string | null }>(
+      `select to_regclass('public.fx_rates')::text as reg`,
+    );
+    if (!reg.rows[0]?.reg) return spotRates;
+
+    const colsRes = await client.query<{ column_name: string }>(
+      `select column_name
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'fx_rates'`,
+    );
+    const colSet = new Set(colsRes.rows.map((r) => r.column_name));
+    const baseCol = colSet.has("base_currency")
+      ? "base_currency"
+      : colSet.has("currency")
+        ? "currency"
+        : null;
+    if (!baseCol || !colSet.has("rate")) return spotRates;
+
+    const quoteFilter = colSet.has("quote_currency") ? `and quote_currency = 'TRY'` : "";
+    const dateExpr = colSet.has("rate_date")
+      ? `to_char(rate_date, 'YYYY-MM-DD')`
+      : colSet.has("as_of_date")
+        ? `to_char(as_of_date, 'YYYY-MM-DD')`
+        : `null::text`;
+    const orderExpr = colSet.has("rate_date")
+      ? `rate_date desc nulls last`
+      : colSet.has("created_at")
+        ? `created_at desc nulls last`
+        : `1`;
+
+    const fb = await client.query<{
+      base_currency: string;
+      rate: string;
+      rate_date: string | null;
+    }>(
+      `select distinct on (${baseCol})
+              ${baseCol}::text as base_currency,
+              rate::text as rate,
+              ${dateExpr} as rate_date
+         from public.fx_rates
+        where rate > 0 ${quoteFilter}
+        order by ${baseCol}, ${orderExpr}`,
+    );
+    for (const row of fb.rows) {
+      const ccy = normalizeCurrency(row.base_currency);
+      if (spotRates[ccy] && spotRates[ccy].rate > 0) continue;
+      const parsedRate = rateOrNull(row.rate);
+      if (parsedRate != null && parsedRate > 0) {
+        spotRates[ccy] = {
+          currency: ccy,
+          rate: parsedRate,
+          rateDate: row.rate_date ?? null,
+        };
+      }
+    }
+  } catch (err: unknown) {
+    if (!isMissingSchemaError(err)) throw err;
+  }
+  return spotRates;
+}
+
+function addMonthsToIsoYearMonth(isoDate: string, addMonths: number): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month0 = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  if (month0 < 0 || month0 > 11 || addMonths <= 0) return isoDate;
+  const targetIdx = year * 12 + month0 + (addMonths - 1);
+  const endYear = Math.floor(targetIdx / 12);
+  const endMonth1 = (targetIdx % 12) + 1;
+  const maxDay = new Date(Date.UTC(endYear, endMonth1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, maxDay);
+  return `${String(endYear).padStart(4, "0")}-${String(endMonth1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
+export function resolveLoanPeriodStatus(
+  params: {
+    status?: string | null;
+    firstPaymentDate?: string | null;
+    termMonths?: number | null;
+    minDueDate?: string | null;
+    maxDueDate?: string | null;
+  },
+  evaluationYear: number,
+): { outOfPeriod: boolean; reason: string | null; activeStart: string | null; activeEnd: string | null } {
+  const status = String(params.status ?? "active").trim().toLowerCase();
+  const activeStart = params.minDueDate ?? params.firstPaymentDate ?? null;
+  const derivedEnd =
+    params.maxDueDate ??
+    (params.firstPaymentDate && params.termMonths && params.termMonths > 0
+      ? addMonthsToIsoYearMonth(params.firstPaymentDate, params.termMonths)
+      : params.firstPaymentDate ?? null);
+
+  if (status === "closed" || status === "cancelled") {
+    return {
+      outOfPeriod: true,
+      reason: `Kredi durumu '${status}' (aktif dönem dışı)`,
+      activeStart,
+      activeEnd: derivedEnd,
+    };
+  }
+
+  const yearStart = `${String(evaluationYear).padStart(4, "0")}-01-01`;
+  const yearEnd = `${String(evaluationYear).padStart(4, "0")}-12-31`;
+
+  if (activeStart && activeStart > yearEnd) {
+    return {
+      outOfPeriod: true,
+      reason: `İlk vade (${activeStart}) ${evaluationYear} dönemi sonrasında`,
+      activeStart,
+      activeEnd: derivedEnd,
+    };
+  }
+  if (derivedEnd && derivedEnd < yearStart) {
+    return {
+      outOfPeriod: true,
+      reason: `Son vade (${derivedEnd}) ${evaluationYear} dönemi öncesinde tamamlanmış`,
+      activeStart,
+      activeEnd: derivedEnd,
+    };
+  }
+
+  return {
+    outOfPeriod: false,
+    reason: null,
+    activeStart,
+    activeEnd: derivedEnd,
+  };
+}
+
+export function resolveMachineOutOfPeriod(params: {
+  purchaseDate?: string | null;
+  usefulLifeMonths?: number | null;
+  snapshotYear?: number | null;
+  targetEvaluationYear: number;
+}): {
+  outOfPeriod: boolean;
+  intrinsicPeriodError: boolean;
+  reason: string | null;
+} {
+  const evalYear = params.snapshotYear ?? params.targetEvaluationYear;
+  if (params.purchaseDate) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(params.purchaseDate.trim());
+    if (m) {
+      const pYear = Number(m[1]);
+      const pMonth = Number(m[2]);
+      if (pYear > evalYear) {
+        return {
+          outOfPeriod: true,
+          intrinsicPeriodError: true,
+          reason: `Alış tarihi (${params.purchaseDate}) ${evalYear} değerlendirme yılı sonrasında`,
+        };
+      }
+      if (params.usefulLifeMonths != null && params.usefulLifeMonths > 0 && pMonth >= 1 && pMonth <= 12) {
+        const endMonthIdx = pYear * 12 + (pMonth - 1) + params.usefulLifeMonths;
+        const evalStartIdx = evalYear * 12;
+        if (endMonthIdx <= evalStartIdx) {
+          const endYear = Math.floor((endMonthIdx - 1) / 12);
+          const endMonth = ((endMonthIdx - 1) % 12) + 1;
+          return {
+            outOfPeriod: true,
+            intrinsicPeriodError: true,
+            reason: `Faydalı ömür (${params.usefulLifeMonths} ay) ${String(endYear)}-${String(endMonth).padStart(2, "0")} itibarıyla ${evalYear} öncesinde dolmuş`,
+          };
+        }
+      }
+    }
+  }
+
+  if (params.snapshotYear != null && params.snapshotYear !== params.targetEvaluationYear) {
+    return {
+      outOfPeriod: true,
+      intrinsicPeriodError: false,
+      reason: `Snapshot yılı (${params.snapshotYear}) cari değerlendirme döneminden (${params.targetEvaluationYear}) farklı`,
+    };
+  }
+
+  return { outOfPeriod: false, intrinsicPeriodError: false, reason: null };
+}
+
+export async function mapFinanceCostAllocations(
+  pool: Pool,
+  workbookId: string,
+  actorId: string,
+  options?: FinanceCostAllocationOptions,
+): Promise<FinanceCostAllocationResult> {
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const evalYear = options?.evaluationYear ?? Number(istanbulDateISO().slice(0, 4));
     const loans = await client.query<{
       id: string;
       name: string;
-      total_finance_cost: number | null;
+      currency: string | null;
+      status: string | null;
+      total_finance_cost: string | null;
+      first_payment_date: string | null;
+      term_months: number | null;
       source_sheet_id: string | null;
+      inst_count: number;
+      missing_interest_count: number;
+      derived_finance_cost: string | null;
+      min_due_date: string | null;
+      max_due_date: string | null;
     }>(
-      `select id, name, total_finance_cost, source_sheet_id
-       from public.loans
-       where source_workbook_id=$1 and total_finance_cost is not null
-       order by created_at`,
+      `select l.id::text as id,
+              l.name,
+              coalesce(l.currency, 'TRY') as currency,
+              l.status,
+              l.total_finance_cost::text as total_finance_cost,
+              to_char(l.first_payment_date, 'YYYY-MM-DD') as first_payment_date,
+              l.term_months,
+              l.source_sheet_id::text as source_sheet_id,
+              coalesce(inst.inst_count, 0)::int as inst_count,
+              coalesce(inst.missing_interest_count, 0)::int as missing_interest_count,
+              inst.derived_finance_cost::text as derived_finance_cost,
+              inst.min_due_date,
+              inst.max_due_date
+         from public.loans l
+         left join lateral (
+           select count(*)::int as inst_count,
+                  count(*) filter (where li.interest_component is null)::int as missing_interest_count,
+                  sum(li.interest_component + coalesce(li.tax_component, 0)) as derived_finance_cost,
+                  to_char(min(li.due_date), 'YYYY-MM-DD') as min_due_date,
+                  to_char(max(li.due_date), 'YYYY-MM-DD') as max_due_date
+             from public.loan_installments li
+            where li.loan_id = l.id
+              and coalesce(li.status, 'planned') <> 'cancelled'
+         ) inst on true
+        where l.source_workbook_id = $1
+           or exists (
+             select 1
+               from public.import_rows ir
+              where ir.workbook_id = $1
+                and ir.mapped_entity_table = 'loans'
+                and ir.mapped_entity_id = l.id
+           )
+        order by l.created_at`,
       [workbookId],
     );
-    const caps = await client.query<{ id: string }>(
-      `select id from public.capacity_models where source_workbook_id=$1 order by created_at`,
+
+    let caps = await client.query<{ id: string }>(
+      `select id::text as id from public.capacity_models where source_workbook_id = $1 order by created_at`,
       [workbookId],
     );
+    if (caps.rowCount === 0) {
+      const v2WorkbookRes = await client.query<{ is_v2: boolean }>(
+        `select exists (
+           select 1 from public.source_sheets
+            where workbook_id = $1 and detected_type = 'standard_import_v2'
+         ) as is_v2`,
+        [workbookId],
+      );
+      if (options?.fallbackToActiveCapacity || v2WorkbookRes.rows[0]?.is_v2) {
+        caps = await client.query<{ id: string }>(
+          `select id::text as id
+             from public.capacity_models
+            where source_sheet_id is null
+            order by case when coalesce(scenario_type, 'normal') = 'normal' then 0 else 1 end,
+                     created_at asc`,
+        );
+      }
+    }
+
     const res: FinanceCostAllocationResult = { created: 0, skipped: 0, excluded: [] };
     if (caps.rowCount === 0) {
       for (const loan of loans.rows) res.excluded.push({ loanId: loan.id, reason: "kapasite modeli yok" });
@@ -737,16 +1167,101 @@ export async function mapFinanceCostAllocations(pool: Pool, workbookId: string, 
       return res;
     }
 
+    const hasForeignLoan = loans.rows.some((l) => normalizeCurrency(l.currency) !== "TRY");
+    const spotRates: SpotRateMap = hasForeignLoan
+      ? await loadFinanceAllocationSpotRatesToTry(client)
+      : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+
     for (const loan of loans.rows) {
+      const loanStatus = String(loan.status ?? "active").trim().toLowerCase();
+      if (loanStatus === "closed" || loanStatus === "cancelled") {
+        await client.query(`delete from public.finance_cost_allocations where loan_id = $1`, [loan.id]);
+        res.excluded.push({ loanId: loan.id, reason: `dönem dışı (${loanStatus})` });
+        continue;
+      }
+
+      const periodInfo = resolveLoanPeriodStatus(
+        {
+          status: loan.status,
+          firstPaymentDate: loan.first_payment_date,
+          termMonths: loan.term_months,
+          minDueDate: loan.min_due_date,
+          maxDueDate: loan.max_due_date,
+        },
+        evalYear,
+      );
+      if (options?.excludeOutOfPeriod && periodInfo.outOfPeriod) {
+        await client.query(`delete from public.finance_cost_allocations where loan_id = $1`, [loan.id]);
+        res.excluded.push({
+          loanId: loan.id,
+          reason: `dönem dışı: ${periodInfo.reason ?? evalYear}`,
+        });
+        continue;
+      }
+
+      const explicitCost = moneyOrNull(loan.total_finance_cost);
+      const derivedInstallmentCost =
+        explicitCost == null && loan.inst_count > 0 && loan.missing_interest_count === 0
+          ? moneyOrNull(loan.derived_finance_cost)
+          : null;
+      const nativeFinanceCost = explicitCost ?? derivedInstallmentCost;
+      const costBasisSource = explicitCost != null ? "loan_total" : "installment_schedule";
+
+      if (nativeFinanceCost == null) {
+        await client.query(`delete from public.finance_cost_allocations where loan_id = $1`, [loan.id]);
+        res.excluded.push({ loanId: loan.id, reason: "finansman maliyeti eksik (boş ≠ sıfır)" });
+        continue;
+      }
+
+      const loanCurrency = normalizeCurrency(loan.currency);
+      const conv = convertAmountToTry(nativeFinanceCost, loanCurrency, spotRates);
+      if (conv.missingFxRate || conv.amountTry == null) {
+        // DEC-F04-02 #7: NEVER allocate unrated foreign-currency finance cost 1:1 into TRY!
+        const staleDel = await client.query(
+          `delete from public.finance_cost_allocations where loan_id = $1`,
+          [loan.id],
+        );
+        if ((staleDel.rowCount ?? 0) > 0) {
+          await audit(client, {
+            actor: actorId,
+            action: "cleanup_unrated_foreign_finance_allocation",
+            entityTable: "finance_cost_allocations",
+            entityId: loan.id,
+            after: {
+              loan: loan.name,
+              currency: loanCurrency,
+              native_finance_cost: nativeFinanceCost,
+              removed_stale_rows: staleDel.rowCount,
+            },
+          });
+        }
+        res.excluded.push({ loanId: loan.id, reason: `kur eksik: ${loanCurrency}` });
+        continue;
+      }
+
+      const financeCostTry = conv.amountTry;
+      const fxNoteSegment =
+        loanCurrency === "TRY"
+          ? `${formatMoney(financeCostTry)} TRY`
+          : `${formatMoney(nativeFinanceCost)} ${loanCurrency} @ ${formatMoney(conv.fxRateUsed ?? 0, 4)} TRY/${loanCurrency}${conv.rateDate ? ` · ${conv.rateDate}` : ""} = ${formatMoney(financeCostTry)} TRY`;
+      const sourceSegment =
+        costBasisSource === "installment_schedule"
+          ? "taksit faiz+vergi toplamı"
+          : "kredi toplam finansman maliyeti";
+      const periodSegment = periodInfo.outOfPeriod && periodInfo.reason
+        ? ` · dönem dışı: ${periodInfo.reason}`
+        : "";
+      const allocationNotes = `analitik tahsis: ${sourceSegment} (${fxNoteSegment}) × operasyon talep dakika payı${periodSegment}`;
+
       for (const cap of caps.rows) {
         const minutes = await client.query<{
           operation_type: OperationType;
           machine_count: number | null;
-          demand_minutes: number | null;
+          demand_minutes: string | null;
         }>(
-          `select operation_type, machine_count::int as machine_count, demand_minutes
+          `select operation_type, machine_count::int as machine_count, demand_minutes::text as demand_minutes
            from public.machine_minute_allocations
-           where capacity_model_id=$1
+           where capacity_model_id = $1
            order by case operation_type when 'torna' then 1 when 'freze' then 2 else 3 end`,
           [cap.id],
         );
@@ -754,36 +1269,11 @@ export async function mapFinanceCostAllocations(pool: Pool, workbookId: string, 
           res.excluded.push({ loanId: loan.id, reason: "makine-dakika tahsisi yok" });
           continue;
         }
-        // Faz 17: this whole block writes back into numeric columns, so it is real money
-        // arithmetic rather than presentation. allocated = finance cost × demand share, and
-        // the two per-unit figures divide it again — three chained operations that used to
-        // run on float8 inputs and be stored as the authoritative allocation.
-        const financeCost = moneyOrNull(loan.total_finance_cost);
-        const demands = minutes.rows.map((r) => rateOrNull(r.demand_minutes));
-        const totalRow = minutes.rows.findIndex((r) => r.operation_type === "total");
-        const totalDemand =
-          totalRow >= 0
-            ? demands[totalRow]
-            : demands.reduce<number>((acc, d) => acc + (d ?? 0), 0);
-        for (const [index, row] of minutes.rows.entries()) {
-          const demand = demands[index];
-          const ratioDec =
-            row.operation_type === "total"
-              ? decimal(1)
-              : totalDemand != null && totalDemand > 0 && demand != null
-                ? divOrNull(demand, totalDemand)
-                : null;
-          const ratio = ratioDec == null ? null : rate(ratioDec.toString());
-          const allocatedDec = financeCost != null && ratioDec != null ? mul(financeCost, ratioDec) : null;
-          const allocated = allocatedDec == null ? null : money(allocatedDec.toString());
-          const perMinuteDec =
-            allocatedDec != null && demand != null && demand > 0 ? divOrNull(allocatedDec, demand) : null;
-          const perMinute = perMinuteDec == null ? null : rate(perMinuteDec.toString());
-          const perMachineDec =
-            allocatedDec != null && row.machine_count != null && row.machine_count > 0
-              ? divOrNull(allocatedDec, row.machine_count)
-              : null;
-          const perMachine = perMachineDec == null ? null : rate(perMachineDec.toString());
+
+        const allocatedRows = allocateFinanceCostAcrossOperations(financeCostTry, minutes.rows);
+        let changedRowsForCap = 0;
+
+        for (const allocRow of allocatedRows) {
           const ins = await client.query(
             `insert into public.finance_cost_allocations
                (loan_id, capacity_model_id, operation_type, allocation_basis,
@@ -798,28 +1288,61 @@ export async function mapFinanceCostAllocations(pool: Pool, workbookId: string, 
                    total_finance_cost = excluded.total_finance_cost,
                    allocated_finance_cost = excluded.allocated_finance_cost,
                    finance_cost_per_minute = excluded.finance_cost_per_minute,
-                   finance_cost_per_machine = excluded.finance_cost_per_machine
-             where public.finance_cost_allocations.demand_minutes is distinct from excluded.demand_minutes
+                   finance_cost_per_machine = excluded.finance_cost_per_machine,
+                   source_workbook_id = coalesce(excluded.source_workbook_id, public.finance_cost_allocations.source_workbook_id),
+                   source_sheet_id = coalesce(excluded.source_sheet_id, public.finance_cost_allocations.source_sheet_id),
+                   notes = excluded.notes
+             where public.finance_cost_allocations.machine_count is distinct from excluded.machine_count
+                or public.finance_cost_allocations.demand_minutes is distinct from excluded.demand_minutes
                 or public.finance_cost_allocations.allocation_ratio is distinct from excluded.allocation_ratio
                 or public.finance_cost_allocations.total_finance_cost is distinct from excluded.total_finance_cost
                 or public.finance_cost_allocations.allocated_finance_cost is distinct from excluded.allocated_finance_cost
                 or public.finance_cost_allocations.finance_cost_per_minute is distinct from excluded.finance_cost_per_minute
-                or public.finance_cost_allocations.finance_cost_per_machine is distinct from excluded.finance_cost_per_machine`,
+                or public.finance_cost_allocations.finance_cost_per_machine is distinct from excluded.finance_cost_per_machine
+                or public.finance_cost_allocations.notes is distinct from excluded.notes`,
             [
-              loan.id, cap.id, row.operation_type, row.machine_count, demand, ratio,
-              financeCost, allocated, perMinute, perMachine,
-              workbookId, loan.source_sheet_id,
-              "analitik tahsis: kredi toplam finansman maliyeti × operasyon talep dakika payı",
+              loan.id,
+              cap.id,
+              allocRow.operationType,
+              allocRow.machineCount,
+              allocRow.demandMinutes,
+              allocRow.allocationRatio,
+              allocRow.totalFinanceCostTry,
+              allocRow.allocatedFinanceCostTry,
+              allocRow.financeCostPerMinuteTry,
+              allocRow.financeCostPerMachineTry,
+              workbookId,
+              loan.source_sheet_id,
+              allocationNotes,
             ],
           );
-          if ((ins.rowCount ?? 0) > 0) res.created++;
-          else res.skipped++;
+          if ((ins.rowCount ?? 0) > 0) {
+            res.created++;
+            changedRowsForCap++;
+          } else {
+            res.skipped++;
+          }
         }
-        await audit(client, {
-          actor: actorId, action: "map_finance_cost_allocation", entityTable: "finance_cost_allocations",
-          entityId: loan.id,
-          after: { loan: loan.name, capacity_model_id: cap.id, total_finance_cost: loan.total_finance_cost },
-        });
+
+        if (changedRowsForCap > 0) {
+          await audit(client, {
+            actor: actorId,
+            action: "map_finance_cost_allocation",
+            entityTable: "finance_cost_allocations",
+            entityId: loan.id,
+            after: {
+              loan: loan.name,
+              currency: loanCurrency,
+              native_finance_cost: nativeFinanceCost,
+              fx_rate_used: conv.fxRateUsed,
+              total_finance_cost_try: financeCostTry,
+              cost_basis_source: costBasisSource,
+              capacity_model_id: cap.id,
+              changed_rows: changedRowsForCap,
+              out_of_period: periodInfo.outOfPeriod,
+            },
+          });
+        }
       }
     }
     await client.query("commit");
@@ -1204,56 +1727,367 @@ export async function loadMachineMinuteAllocations(pool: Pool | PoolClient) {
   }>;
 }
 
-export async function loadFinanceCostAllocations(pool: Pool) {
-  const r = await pool.query(
-    `select fca.operation_type, fca.machine_count::int as machine_count,
-            fca.demand_minutes,
-            fca.allocation_ratio,
-            fca.total_finance_cost,
-            fca.allocated_finance_cost,
-            fca.finance_cost_per_minute,
-            fca.finance_cost_per_machine,
-            fca.allocation_basis, l.name as loan_name, cm.name as capacity_model_name,
-            fca.source_workbook_id, fca.source_sheet_id
-     from public.finance_cost_allocations fca
-     join public.loans l on l.id = fca.loan_id
-     left join public.capacity_models cm on cm.id = fca.capacity_model_id
-     order by l.created_at, case fca.operation_type when 'torna' then 1 when 'freze' then 2 else 3 end`,
-  ).catch((err: unknown) => {
-    if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
-    throw err;
+export interface FinanceCostAllocationRow {
+  loan_id: string;
+  capacity_model_id: string | null;
+  capacity_scenario_type: string | null;
+  operation_type: string;
+  machine_count: number | null;
+  demand_minutes: number | null;
+  allocation_ratio: number | null;
+  total_finance_cost: number | null;
+  allocated_finance_cost: number | null;
+  finance_cost_per_minute: number | null;
+  finance_cost_per_machine: number | null;
+  allocation_basis: string;
+  loan_name: string;
+  loan_currency: string;
+  native_total_finance_cost: number | null;
+  loan_status: string;
+  first_payment_date: string | null;
+  last_due_date: string | null;
+  out_of_period: boolean;
+  out_of_period_reason: string | null;
+  missing_fx_rate: boolean;
+  notes: string | null;
+  capacity_model_name: string | null;
+  source_workbook_id: string | null;
+  source_sheet_id: string | null;
+}
+
+export async function loadFinanceCostAllocations(
+  pool: Pool | PoolClient,
+  options?: { evaluationYear?: number },
+): Promise<FinanceCostAllocationRow[]> {
+  const evalYear = options?.evaluationYear ?? Number(istanbulDateISO().slice(0, 4));
+  const r = await pool
+    .query<{
+      loan_id: string;
+      capacity_model_id: string | null;
+      capacity_scenario_type: string | null;
+      operation_type: string;
+      machine_count: number | null;
+      demand_minutes: string | null;
+      allocation_ratio: string | null;
+      total_finance_cost: string | null;
+      allocated_finance_cost: string | null;
+      finance_cost_per_minute: string | null;
+      finance_cost_per_machine: string | null;
+      allocation_basis: string;
+      loan_name: string;
+      loan_currency: string | null;
+      native_finance_cost: string | null;
+      loan_status: string | null;
+      first_payment_date: string | null;
+      term_months: number | null;
+      min_due_date: string | null;
+      max_due_date: string | null;
+      notes: string | null;
+      capacity_model_name: string | null;
+      source_workbook_id: string | null;
+      source_sheet_id: string | null;
+    }>(
+      `select fca.loan_id::text as loan_id,
+              fca.capacity_model_id::text as capacity_model_id,
+              cm.scenario_type as capacity_scenario_type,
+              fca.operation_type,
+              fca.machine_count::int as machine_count,
+              fca.demand_minutes::text as demand_minutes,
+              fca.allocation_ratio::text as allocation_ratio,
+              fca.total_finance_cost::text as total_finance_cost,
+              fca.allocated_finance_cost::text as allocated_finance_cost,
+              fca.finance_cost_per_minute::text as finance_cost_per_minute,
+              fca.finance_cost_per_machine::text as finance_cost_per_machine,
+              fca.allocation_basis,
+              l.name as loan_name,
+              coalesce(l.currency, 'TRY') as loan_currency,
+              coalesce(l.total_finance_cost, inst.derived_finance_cost)::text as native_finance_cost,
+              coalesce(l.status, 'active') as loan_status,
+              to_char(l.first_payment_date, 'YYYY-MM-DD') as first_payment_date,
+              l.term_months,
+              inst.min_due_date,
+              inst.max_due_date,
+              fca.notes,
+              cm.name as capacity_model_name,
+              fca.source_workbook_id::text as source_workbook_id,
+              fca.source_sheet_id::text as source_sheet_id
+         from public.finance_cost_allocations fca
+         join public.loans l on l.id = fca.loan_id
+         left join public.capacity_models cm on cm.id = fca.capacity_model_id
+         left join lateral (
+           select sum(li.interest_component + coalesce(li.tax_component, 0))
+                    filter (where li.interest_component is not null) as derived_finance_cost,
+                  to_char(min(li.due_date), 'YYYY-MM-DD') as min_due_date,
+                  to_char(max(li.due_date), 'YYYY-MM-DD') as max_due_date
+             from public.loan_installments li
+            where li.loan_id = l.id
+              and coalesce(li.status, 'planned') <> 'cancelled'
+         ) inst on true
+        order by l.created_at, case fca.operation_type when 'torna' then 1 when 'freze' then 2 else 3 end`,
+    )
+    .catch((err: unknown) => {
+      if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+      throw err;
+    });
+
+  const hasForeign = r.rows.some((x) => normalizeCurrency(x.loan_currency) !== "TRY");
+  const spotRates: SpotRateMap = hasForeign
+    ? await loadFinanceAllocationSpotRatesToTry(pool)
+    : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+
+  return r.rows.map((x) => {
+    const loanCurrency = normalizeCurrency(x.loan_currency);
+    const nativeFinanceCost = moneyOrNull(x.native_finance_cost);
+    const storedTotalTry = moneyOrNull(x.total_finance_cost);
+    const storedAllocatedTry = moneyOrNull(x.allocated_finance_cost);
+    const storedPerMinTry = rateOrNull(x.finance_cost_per_minute);
+    const storedPerMachineTry = moneyOrNull(x.finance_cost_per_machine);
+
+    // Defensive read-time shield (`DEC-F04-02` #7): if a legacy row was ever written 1:1 for a
+    // foreign loan that currently has NO spot rate (or stored 1:1 equal to native foreign amount
+    // without conversion note), never surface a 1:1 foreign figure as TRY!
+    const conv = convertAmountToTry(nativeFinanceCost, loanCurrency, spotRates);
+    const hasConversionStamp = Boolean(x.notes && x.notes.includes(`TRY/${loanCurrency}`));
+    const missingFxRate = loanCurrency !== "TRY" && conv.missingFxRate;
+    const isStaleOneToOneLeak =
+      loanCurrency !== "TRY" &&
+      !hasConversionStamp &&
+      nativeFinanceCost != null &&
+      storedTotalTry != null &&
+      Math.abs(storedTotalTry - nativeFinanceCost) < 0.005 &&
+      (conv.fxRateUsed == null || Math.abs(conv.fxRateUsed - 1) > 0.0001);
+
+    let effectiveTotalTry = storedTotalTry;
+    let effectiveAllocatedTry = storedAllocatedTry;
+    let effectivePerMinTry = storedPerMinTry;
+    let effectivePerMachineTry = storedPerMachineTry;
+
+    if (missingFxRate) {
+      effectiveTotalTry = null;
+      effectiveAllocatedTry = null;
+      effectivePerMinTry = null;
+      effectivePerMachineTry = null;
+    } else if (isStaleOneToOneLeak && conv.amountTry != null && conv.fxRateUsed != null) {
+      effectiveTotalTry = conv.amountTry;
+      const ratioVal = rateOrNull(x.allocation_ratio);
+      effectiveAllocatedTry =
+        ratioVal != null ? money(mul(conv.amountTry, ratioVal).toString()) : null;
+      const demandVal = rateOrNull(x.demand_minutes);
+      effectivePerMinTry =
+        effectiveAllocatedTry != null && demandVal != null && demandVal > 0
+          ? Number(divOrNull(effectiveAllocatedTry, demandVal)!.round(6).toFixed(6))
+          : null;
+      effectivePerMachineTry =
+        effectiveAllocatedTry != null && x.machine_count != null && x.machine_count > 0
+          ? money(divOrNull(effectiveAllocatedTry, x.machine_count)!.toString())
+          : null;
+    }
+
+    const periodInfo = resolveLoanPeriodStatus(
+      {
+        status: x.loan_status,
+        firstPaymentDate: x.first_payment_date,
+        termMonths: x.term_months,
+        minDueDate: x.min_due_date,
+        maxDueDate: x.max_due_date,
+      },
+      evalYear,
+    );
+
+    return {
+      loan_id: x.loan_id,
+      capacity_model_id: x.capacity_model_id,
+      capacity_scenario_type: x.capacity_scenario_type,
+      operation_type: x.operation_type,
+      machine_count: x.machine_count,
+      demand_minutes: rateOrNull(x.demand_minutes),
+      allocation_ratio: rateOrNull(x.allocation_ratio),
+      total_finance_cost: effectiveTotalTry,
+      allocated_finance_cost: effectiveAllocatedTry,
+      finance_cost_per_minute: effectivePerMinTry,
+      finance_cost_per_machine: effectivePerMachineTry,
+      allocation_basis: x.allocation_basis,
+      loan_name: x.loan_name,
+      loan_currency: loanCurrency,
+      native_total_finance_cost: nativeFinanceCost,
+      loan_status: String(x.loan_status ?? "active"),
+      first_payment_date: periodInfo.activeStart,
+      last_due_date: periodInfo.activeEnd,
+      out_of_period: periodInfo.outOfPeriod,
+      out_of_period_reason: periodInfo.reason,
+      missing_fx_rate: missingFxRate,
+      notes: x.notes,
+      capacity_model_name: x.capacity_model_name,
+      source_workbook_id: x.source_workbook_id,
+      source_sheet_id: x.source_sheet_id,
+    };
   });
-  // finance_cost_per_minute is rendered with toFixed(2) on the ROI page; decoding it at RATE
-  // precision and letting formatMoney round half-up is what makes that digit agree with the
-  // database instead of with a binary double.
-  return r.rows.map((x) => ({
-    ...x,
-    demand_minutes: rateOrNull(x.demand_minutes), allocation_ratio: rateOrNull(x.allocation_ratio),
-    total_finance_cost: moneyOrNull(x.total_finance_cost),
-    allocated_finance_cost: moneyOrNull(x.allocated_finance_cost),
-    finance_cost_per_minute: rateOrNull(x.finance_cost_per_minute),
-    finance_cost_per_machine: moneyOrNull(x.finance_cost_per_machine),
-  })) as Array<{
-    operation_type: string;
-    machine_count: number | null;
-    demand_minutes: number | null;
-    allocation_ratio: number | null;
-    total_finance_cost: number | null;
-    allocated_finance_cost: number | null;
-    finance_cost_per_minute: number | null;
-    finance_cost_per_machine: number | null;
-    allocation_basis: string;
-    loan_name: string;
-    capacity_model_name: string | null;
-    source_workbook_id: string | null;
-    source_sheet_id: string | null;
-  }>;
+}
+
+export interface UnallocatedLoanDiagnostic {
+  loanId: string;
+  loanName: string;
+  currency: string;
+  nativeFinanceCost: number | null;
+  status: string;
+  reasonCode: "missing_fx_rate" | "missing_finance_cost" | "out_of_period" | "not_allocated_yet";
+  reasonLabel: string;
+}
+
+export async function loadFinanceAllocationDiagnostics(
+  pool: Pool | PoolClient,
+  options?: { evaluationYear?: number },
+): Promise<UnallocatedLoanDiagnostic[]> {
+  try {
+    const evalYear = options?.evaluationYear ?? Number(istanbulDateISO().slice(0, 4));
+    const r = await pool.query<{
+      id: string;
+      name: string;
+      currency: string | null;
+      status: string | null;
+      total_finance_cost: string | null;
+      first_payment_date: string | null;
+      term_months: number | null;
+      inst_count: number;
+      missing_interest_count: number;
+      derived_finance_cost: string | null;
+      min_due_date: string | null;
+      max_due_date: string | null;
+    }>(
+      `select l.id::text as id,
+              l.name,
+              coalesce(l.currency, 'TRY') as currency,
+              coalesce(l.status, 'active') as status,
+              l.total_finance_cost::text as total_finance_cost,
+              to_char(l.first_payment_date, 'YYYY-MM-DD') as first_payment_date,
+              l.term_months,
+              coalesce(inst.inst_count, 0)::int as inst_count,
+              coalesce(inst.missing_interest_count, 0)::int as missing_interest_count,
+              inst.derived_finance_cost::text as derived_finance_cost,
+              inst.min_due_date,
+              inst.max_due_date
+         from public.loans l
+         left join lateral (
+           select count(*)::int as inst_count,
+                  count(*) filter (where li.interest_component is null)::int as missing_interest_count,
+                  sum(li.interest_component + coalesce(li.tax_component, 0)) as derived_finance_cost,
+                  to_char(min(li.due_date), 'YYYY-MM-DD') as min_due_date,
+                  to_char(max(li.due_date), 'YYYY-MM-DD') as max_due_date
+             from public.loan_installments li
+            where li.loan_id = l.id
+              and coalesce(li.status, 'planned') <> 'cancelled'
+         ) inst on true
+        where not exists (
+          select 1 from public.finance_cost_allocations fca where fca.loan_id = l.id
+        )
+        order by l.created_at asc`,
+    );
+
+    if ((r.rowCount ?? 0) === 0) return [];
+
+    const hasForeign = r.rows.some((x) => normalizeCurrency(x.currency) !== "TRY");
+    const spotRates: SpotRateMap = hasForeign
+      ? await loadFinanceAllocationSpotRatesToTry(pool)
+      : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+
+    const out: UnallocatedLoanDiagnostic[] = [];
+    for (const row of r.rows) {
+      const currency = normalizeCurrency(row.currency);
+      const explicitCost = moneyOrNull(row.total_finance_cost);
+      const derivedCost =
+        explicitCost == null && row.inst_count > 0 && row.missing_interest_count === 0
+          ? moneyOrNull(row.derived_finance_cost)
+          : null;
+      const nativeFinanceCost = explicitCost ?? derivedCost;
+
+      const period = resolveLoanPeriodStatus(
+        {
+          status: row.status,
+          firstPaymentDate: row.first_payment_date,
+          termMonths: row.term_months,
+          minDueDate: row.min_due_date,
+          maxDueDate: row.max_due_date,
+        },
+        evalYear,
+      );
+
+      if (String(row.status ?? "").toLowerCase() === "closed") {
+        out.push({
+          loanId: row.id,
+          loanName: row.name,
+          currency,
+          nativeFinanceCost,
+          status: row.status ?? "closed",
+          reasonCode: "out_of_period",
+          reasonLabel: period.reason ?? "Kapalı kredi (dönem dışı)",
+        });
+        continue;
+      }
+
+      if (nativeFinanceCost == null) {
+        out.push({
+          loanId: row.id,
+          loanName: row.name,
+          currency,
+          nativeFinanceCost: null,
+          status: row.status ?? "active",
+          reasonCode: "missing_finance_cost",
+          reasonLabel: "Finansman maliyeti eksik (boş ≠ sıfır)",
+        });
+        continue;
+      }
+
+      if (currency !== "TRY") {
+        const conv = convertAmountToTry(nativeFinanceCost, currency, spotRates);
+        if (conv.missingFxRate) {
+          out.push({
+            loanId: row.id,
+            loanName: row.name,
+            currency,
+            nativeFinanceCost,
+            status: row.status ?? "active",
+            reasonCode: "missing_fx_rate",
+            reasonLabel: `TCMB ${currency} kuru eksik — 1:1 TRY finansman tahsisi engellendi`,
+          });
+          continue;
+        }
+      }
+
+      if (period.outOfPeriod) {
+        out.push({
+          loanId: row.id,
+          loanName: row.name,
+          currency,
+          nativeFinanceCost,
+          status: row.status ?? "active",
+          reasonCode: "out_of_period",
+          reasonLabel: period.reason ?? `Dönem dışı (${evalYear})`,
+        });
+        continue;
+      }
+
+      out.push({
+        loanId: row.id,
+        loanName: row.name,
+        currency,
+        nativeFinanceCost,
+        status: row.status ?? "active",
+        reasonCode: "not_allocated_yet",
+        reasonLabel: "Henüz kapasite modeline finansman tahsisi çalıştırılmadı",
+      });
+    }
+    return out;
+  } catch (err: unknown) {
+    if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
 }
 
 export interface MachineRoiRow {
   id: string;
   name: string;
   machine_code: string | null;
+  machine_type: string | null;
   currency: string;
   native_purchase_cost: number | null;
   purchase_cost: number | null;
@@ -1267,6 +2101,7 @@ export interface MachineRoiRow {
   snapshot_year: number | null;
   revenue: number | null;
   cost: number | null;
+  operating_net: number | null;
   net: number | null;
   confidence: string | null;
   simple_roi_ratio: number | null;
@@ -1280,6 +2115,8 @@ export interface MachineRoiRow {
   partial_year_net_try: number | null;
   missing_fields: MachineRoiMissingField[];
   missing_fx_rate: boolean;
+  out_of_period: boolean;
+  out_of_period_reason: string | null;
   review_status: "ready" | "needs_review";
   applicability: MachineRoiApplicability;
   comparison_note: string | null;
@@ -1293,6 +2130,7 @@ interface RawMachineRoiQueryRow {
   id: string;
   name: string;
   machine_code?: string | null;
+  machine_type?: string | null;
   currency?: string | null;
   purchase_cost: string | null;
   purchase_date?: string | null;
@@ -1313,15 +2151,19 @@ interface RawMachineRoiQueryRow {
   source_row_id?: string | null;
 }
 
-export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRoiRow[]> {
+export async function loadMachineRoi(
+  pool: Pool | PoolClient,
+  options?: { evaluationYear?: number },
+): Promise<MachineRoiRow[]> {
   try {
-    const defaultEvalYear = Number(istanbulDateISO().slice(0, 4));
+    const defaultEvalYear = options?.evaluationYear ?? Number(istanbulDateISO().slice(0, 4));
     const r = await pool
       .query<RawMachineRoiQueryRow>(
         `select
            ma.id::text as id,
            ma.name,
            ma.machine_code,
+           ma.machine_type,
            ma.currency,
            ma.purchase_cost::text as purchase_cost,
            to_char(ma.purchase_date, 'YYYY-MM-DD') as purchase_date,
@@ -1363,7 +2205,7 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
         const code = (err as { code?: string } | null)?.code;
         if (code === "42703") {
           return pool.query<RawMachineRoiQueryRow>(
-            `select ma.id::text as id, ma.name, ma.purchase_cost::text as purchase_cost,
+            `select ma.id::text as id, ma.name, ma.machine_type, ma.purchase_cost::text as purchase_cost,
                     s.snapshot_year, s.revenue::text as revenue, s.cost::text as cost,
                     s.net_after_tax::text as net, s.confidence
                from public.machine_assets ma
@@ -1376,7 +2218,7 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
 
     const hasForeign = r.rows.some((row) => normalizeCurrency(row.currency) !== "TRY");
     const spotRates = hasForeign
-      ? await loadLatestSpotRatesToTry(pool)
+      ? await loadFinanceAllocationSpotRatesToTry(pool)
       : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
 
     return r.rows.map((x) => {
@@ -1390,6 +2232,12 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
       const isActive = x.is_active == null ? true : Boolean(x.is_active);
       const purchaseDate = x.purchase_date ?? null;
       const evalYear = x.snapshot_year ?? defaultEvalYear;
+      const outOfPeriodCheck = resolveMachineOutOfPeriod({
+        purchaseDate,
+        usefulLifeMonths,
+        snapshotYear: x.snapshot_year,
+        targetEvaluationYear: defaultEvalYear,
+      });
 
       const isV2MonthlyModel =
         monthlyRevenue !== null ||
@@ -1434,28 +2282,34 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
           : hasManualOverrideOnTry
             ? moneyOrNull(x.net)
             : (moneyOrNull(x.net) ?? evalRoi.annualNetBenefitTry);
+        const operatingNet =
+          revenue != null && cost != null
+            ? money(decimal(revenue).minus(cost).toString())
+            : net;
         const purchaseCostTry = evalRoi.purchaseCostTry;
 
         const capexPos = purchaseCostTry != null && purchaseCostTry > 0;
+        const simpleBasisNet = operatingNet;
         const simpleRoiRatio =
-          capexPos && net != null
-            ? Number(decimal(net).div(purchaseCostTry).round(4, 1).toFixed(4))
+          capexPos && simpleBasisNet != null
+            ? Number(decimal(simpleBasisNet).div(purchaseCostTry).round(4, 1).toFixed(4))
             : null;
         const simpleRoiPct =
-          capexPos && net != null
-            ? money(decimal(net).div(purchaseCostTry).times(100).toString())
+          capexPos && simpleBasisNet != null
+            ? money(decimal(simpleBasisNet).div(purchaseCostTry).times(100).toString())
             : null;
         const paybackYears =
-          capexPos && net != null && net > 0
-            ? money(decimal(purchaseCostTry).div(net).toString())
+          capexPos && simpleBasisNet != null && simpleBasisNet > 0
+            ? money(decimal(purchaseCostTry).div(simpleBasisNet).toString())
             : null;
         const paybackMonths =
-          capexPos && net != null && net > 0
-            ? money(decimal(purchaseCostTry).div(net).times(12).toString())
+          capexPos && simpleBasisNet != null && simpleBasisNet > 0
+            ? money(decimal(purchaseCostTry).div(simpleBasisNet).times(12).toString())
             : null;
 
         const reviewStatus: "ready" | "needs_review" =
           missingFxRate ||
+          outOfPeriodCheck.intrinsicPeriodError ||
           (!hasManualOverrideOnTry && evalRoi.reviewStatus === "needs_review") ||
           revenue == null ||
           cost == null ||
@@ -1467,6 +2321,7 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
           id: x.id,
           name: x.name,
           machine_code: x.machine_code ?? null,
+          machine_type: x.machine_type ?? null,
           currency,
           native_purchase_cost: nativePurchaseCost,
           purchase_cost: purchaseCostTry,
@@ -1480,6 +2335,7 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
           snapshot_year: x.snapshot_year,
           revenue,
           cost,
+          operating_net: operatingNet,
           net,
           confidence: x.confidence,
           simple_roi_ratio: simpleRoiRatio,
@@ -1493,9 +2349,11 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
           partial_year_net_try: evalRoi.partialYearNetTry,
           missing_fields: hasManualOverrideOnTry ? [] : evalRoi.missingFields,
           missing_fx_rate: missingFxRate,
+          out_of_period: outOfPeriodCheck.outOfPeriod,
+          out_of_period_reason: outOfPeriodCheck.reason,
           review_status: reviewStatus,
           applicability: hasManualOverrideOnTry
-            ? net != null && net > 0 && capexPos
+            ? simpleBasisNet != null && simpleBasisNet > 0 && capexPos
               ? "applicable_full_run_rate"
               : "non_positive_net_benefit"
             : evalRoi.applicability,
@@ -1512,6 +2370,10 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
       const revenue = moneyOrNull(x.revenue);
       const cost = moneyOrNull(x.cost);
       const net = moneyOrNull(x.net);
+      const operatingNet =
+        revenue != null && cost != null
+          ? money(decimal(revenue).minus(cost).toString())
+          : net;
       const missingLegacyFields: MachineRoiMissingField[] = [];
       if (nativePurchaseCost == null) missingLegacyFields.push("alis_bedeli");
       if (revenue == null) missingLegacyFields.push("aylik_gelir");
@@ -1519,25 +2381,30 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
 
       const capexPos = nativePurchaseCost != null && nativePurchaseCost > 0;
       const bothAnnualKnown = revenue != null && cost != null;
+      const simpleBasisNet = operatingNet;
       const simpleRoiRatio =
-        capexPos && bothAnnualKnown && net != null
-          ? Number(decimal(net).div(nativePurchaseCost).round(4, 1).toFixed(4))
+        capexPos && bothAnnualKnown && simpleBasisNet != null
+          ? Number(decimal(simpleBasisNet).div(nativePurchaseCost).round(4, 1).toFixed(4))
           : null;
       const simpleRoiPct =
-        capexPos && bothAnnualKnown && net != null
-          ? money(decimal(net).div(nativePurchaseCost).times(100).toString())
+        capexPos && bothAnnualKnown && simpleBasisNet != null
+          ? money(decimal(simpleBasisNet).div(nativePurchaseCost).times(100).toString())
           : null;
       const paybackYears =
-        capexPos && bothAnnualKnown && net != null && net > 0
-          ? money(decimal(nativePurchaseCost).div(net).toString())
+        capexPos && bothAnnualKnown && simpleBasisNet != null && simpleBasisNet > 0
+          ? money(decimal(nativePurchaseCost).div(simpleBasisNet).toString())
           : null;
       const paybackMonths =
-        capexPos && bothAnnualKnown && net != null && net > 0
-          ? money(decimal(nativePurchaseCost).div(net).times(12).toString())
+        capexPos && bothAnnualKnown && simpleBasisNet != null && simpleBasisNet > 0
+          ? money(decimal(nativePurchaseCost).div(simpleBasisNet).times(12).toString())
           : null;
 
       const reviewStatus: "ready" | "needs_review" =
-        x.confidence === "needs_review" || x.confidence == null || !bothAnnualKnown || !capexPos
+        outOfPeriodCheck.intrinsicPeriodError ||
+        x.confidence === "needs_review" ||
+        x.confidence == null ||
+        !bothAnnualKnown ||
+        !capexPos
           ? "needs_review"
           : "ready";
 
@@ -1545,6 +2412,7 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
         id: x.id,
         name: x.name,
         machine_code: x.machine_code ?? null,
+        machine_type: x.machine_type ?? null,
         currency: "TRY",
         native_purchase_cost: nativePurchaseCost,
         purchase_cost: nativePurchaseCost,
@@ -1558,6 +2426,7 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
         snapshot_year: x.snapshot_year,
         revenue,
         cost,
+        operating_net: operatingNet,
         net,
         confidence: x.confidence,
         simple_roi_ratio: simpleRoiRatio,
@@ -1571,10 +2440,12 @@ export async function loadMachineRoi(pool: Pool | PoolClient): Promise<MachineRo
         partial_year_net_try: null,
         missing_fields: missingLegacyFields,
         missing_fx_rate: false,
+        out_of_period: outOfPeriodCheck.outOfPeriod,
+        out_of_period_reason: outOfPeriodCheck.reason,
         review_status: reviewStatus,
         applicability: !bothAnnualKnown || !capexPos
           ? "incomplete_monthly_basis"
-          : net != null && net > 0
+          : simpleBasisNet != null && simpleBasisNet > 0
             ? "applicable_full_run_rate"
             : "non_positive_net_benefit",
         comparison_note:
@@ -2317,6 +3188,8 @@ export async function upsertCostModelManual(
 const manualMachineRoiSchema = z.object({
   name: z.string().trim().min(1, "Makine adı gerekli").max(160),
   machineCode: z.string().trim().max(80).optional(),
+  machineType: z.enum(["torna", "freze", "other", "unknown"]).optional(),
+  currency: z.enum(["TRY", "USD", "EUR", "GBP"]).optional(),
   purchaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   purchaseCost: z.number().nonnegative().nullable().optional(),
   monthlyRevenue: z.number().nonnegative().nullable().optional(),
@@ -2351,28 +3224,52 @@ export async function upsertMachineRoiManual(
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const existing = await client.query<{ id: string }>(
-      `select id from public.machine_assets where lower(name) = lower($1) limit 1`,
+    const existing = await client.query<{
+      id: string;
+      purchase_cost: string | null;
+      currency: string | null;
+      monthly_revenue: string | null;
+      monthly_operating_cost: string | null;
+      annual_maintenance_cost: string | null;
+      utilization_rate: string | null;
+      useful_life_months: number | null;
+    }>(
+      `select id,
+              purchase_cost::text as purchase_cost,
+              currency,
+              monthly_revenue::text as monthly_revenue,
+              monthly_operating_cost::text as monthly_operating_cost,
+              annual_maintenance_cost::text as annual_maintenance_cost,
+              utilization_rate::text as utilization_rate,
+              useful_life_months
+         from public.machine_assets
+        where lower(name) = lower($1)
+        limit 1`,
       [input.name],
     );
     let machineId: string;
+    const prevAsset = existing.rows[0] ?? null;
     if ((existing.rowCount ?? 0) > 0) {
-      machineId = existing.rows[0].id;
+      machineId = existing.rows[0]!.id;
       await client.query(
         `update public.machine_assets
             set machine_code = coalesce($2, machine_code),
-                purchase_date = coalesce($3::date, purchase_date),
-                purchase_cost = coalesce($4, purchase_cost),
-                monthly_revenue = coalesce($5, monthly_revenue),
-                monthly_operating_cost = coalesce($6, monthly_operating_cost),
-                annual_maintenance_cost = coalesce($7, annual_maintenance_cost),
-                utilization_rate = coalesce($8, utilization_rate),
-                useful_life_months = coalesce($9, useful_life_months),
-                notes = coalesce($10, notes)
+                machine_type = coalesce($3, machine_type),
+                currency = coalesce($4, currency),
+                purchase_date = coalesce($5::date, purchase_date),
+                purchase_cost = coalesce($6, purchase_cost),
+                monthly_revenue = coalesce($7, monthly_revenue),
+                monthly_operating_cost = coalesce($8, monthly_operating_cost),
+                annual_maintenance_cost = coalesce($9, annual_maintenance_cost),
+                utilization_rate = coalesce($10, utilization_rate),
+                useful_life_months = coalesce($11, useful_life_months),
+                notes = coalesce($12, notes)
           where id = $1`,
         [
           machineId,
           input.machineCode ?? null,
+          input.machineType ?? null,
+          input.currency ?? null,
           input.purchaseDate ?? null,
           input.purchaseCost ?? null,
           input.monthlyRevenue ?? null,
@@ -2386,16 +3283,18 @@ export async function upsertMachineRoiManual(
     } else {
       const ins = await client.query<{ id: string }>(
         `insert into public.machine_assets
-           (name, machine_code, purchase_date, purchase_cost, currency,
+           (name, machine_code, machine_type, purchase_date, purchase_cost, currency,
             monthly_revenue, monthly_operating_cost, annual_maintenance_cost,
             utilization_rate, useful_life_months, is_active, notes)
-         values ($1,$2,$3::date,$4,'TRY',$5,$6,$7,$8,$9,true,$10)
+         values ($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,true,$12)
          returning id`,
         [
           input.name,
           input.machineCode ?? null,
+          input.machineType ?? null,
           input.purchaseDate ?? null,
           input.purchaseCost ?? null,
+          input.currency ?? "TRY",
           input.monthlyRevenue ?? null,
           input.monthlyOperatingCost ?? null,
           input.annualMaintenanceCost ?? null,
@@ -2404,32 +3303,131 @@ export async function upsertMachineRoiManual(
           input.notes ?? null,
         ],
       );
-      machineId = ins.rows[0].id;
+      machineId = ins.rows[0]!.id;
     }
 
-    if (input.snapshotYear != null && (input.annualRevenue != null || input.annualCost != null)) {
+    const updatedAssetRes = await client.query<{
+      purchase_cost: string | null;
+      purchase_date: string | null;
+      currency: string | null;
+      monthly_revenue: string | null;
+      monthly_operating_cost: string | null;
+      annual_maintenance_cost: string | null;
+      useful_life_months: number | null;
+      notes: string | null;
+    }>(
+      `select purchase_cost::text as purchase_cost,
+              to_char(purchase_date, 'YYYY-MM-DD') as purchase_date,
+              coalesce(currency, 'TRY') as currency,
+              monthly_revenue::text as monthly_revenue,
+              monthly_operating_cost::text as monthly_operating_cost,
+              annual_maintenance_cost::text as annual_maintenance_cost,
+              useful_life_months,
+              notes
+         from public.machine_assets
+        where id = $1`,
+      [machineId],
+    );
+    const curAsset = updatedAssetRes.rows[0]!;
+    const derivedLifeYears =
+      curAsset.useful_life_months != null && curAsset.useful_life_months > 0
+        ? Math.min(30, Math.max(1, Math.round(curAsset.useful_life_months / 12)))
+        : null;
+    const targetYear = input.snapshotYear ?? Number(istanbulDateISO().slice(0, 4));
+
+    if (input.annualRevenue != null || input.annualCost != null) {
       const remaining =
         input.annualRevenue != null && input.annualCost != null
           ? money(decimal(input.annualRevenue).minus(input.annualCost).toString())
           : null;
       await client.query(
         `insert into public.machine_roi_snapshots
-           (machine_asset_id, snapshot_year, revenue, cost, remaining, net_after_tax, confidence, notes)
-         values ($1, $2, $3, $4, $5, $5, 'reviewed', $6)
+           (machine_asset_id, snapshot_year, revenue, cost, remaining, tax, net_after_tax,
+            confidence, notes, useful_life_years,
+            discount_rate_pct, annual_depreciation, tax_shield_amount,
+            npv_try, irr_pct, discounted_payback_months)
+         values ($1, $2, $3, $4, $5, null, $5, 'reviewed', $6, $7, null, null, null, null, null, null)
          on conflict (machine_asset_id, snapshot_year) do update
            set revenue = excluded.revenue,
                cost = excluded.cost,
                remaining = excluded.remaining,
+               tax = null,
                net_after_tax = excluded.net_after_tax,
                confidence = 'reviewed',
-               notes = coalesce(excluded.notes, public.machine_roi_snapshots.notes)`,
+               notes = coalesce(excluded.notes, public.machine_roi_snapshots.notes),
+               useful_life_years = coalesce(excluded.useful_life_years, public.machine_roi_snapshots.useful_life_years),
+               discount_rate_pct = null,
+               annual_depreciation = null,
+               tax_shield_amount = null,
+               npv_try = null,
+               irr_pct = null,
+               discounted_payback_months = null`,
         [
           machineId,
-          input.snapshotYear,
+          targetYear,
           input.annualRevenue ?? null,
           input.annualCost ?? null,
           remaining,
           input.notes ?? null,
+          derivedLifeYears,
+        ],
+      );
+    } else if (
+      curAsset.monthly_revenue != null ||
+      curAsset.monthly_operating_cost != null ||
+      curAsset.annual_maintenance_cost != null
+    ) {
+      const assetCurrency = normalizeCurrency(curAsset.currency);
+      const spotRates =
+        assetCurrency !== "TRY"
+          ? await loadFinanceAllocationSpotRatesToTry(client)
+          : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+      const evalRoi = evaluateMachineAnnualizedRoi({
+        purchaseCost: curAsset.purchase_cost,
+        monthlyRevenue: curAsset.monthly_revenue,
+        monthlyOperatingCost: curAsset.monthly_operating_cost,
+        annualMaintenanceCost: curAsset.annual_maintenance_cost,
+        purchaseDate: curAsset.purchase_date,
+        evaluationYear: targetYear,
+        currency: assetCurrency,
+        fxRateToTry: assetCurrency === "TRY" ? 1 : spotRates[assetCurrency]?.rate ?? null,
+      });
+      const snapNotes =
+        [input.notes ?? curAsset.notes, evalRoi.comparisonNote]
+          .filter((p): p is string => Boolean(p))
+          .join(" · ") || null;
+
+      await client.query(
+        `insert into public.machine_roi_snapshots
+           (machine_asset_id, snapshot_year, revenue, cost, remaining, tax, net_after_tax,
+            confidence, notes, useful_life_years,
+            discount_rate_pct, annual_depreciation, tax_shield_amount,
+            npv_try, irr_pct, discounted_payback_months)
+         values ($1, $2, $3, $4, $5, null, $5, $6, $7, $8, null, null, null, null, null, null)
+         on conflict (machine_asset_id, snapshot_year) do update
+           set revenue = excluded.revenue,
+               cost = excluded.cost,
+               remaining = excluded.remaining,
+               tax = null,
+               net_after_tax = excluded.net_after_tax,
+               confidence = excluded.confidence,
+               notes = excluded.notes,
+               useful_life_years = coalesce(excluded.useful_life_years, public.machine_roi_snapshots.useful_life_years),
+               discount_rate_pct = null,
+               annual_depreciation = null,
+               tax_shield_amount = null,
+               npv_try = null,
+               irr_pct = null,
+               discounted_payback_months = null`,
+        [
+          machineId,
+          targetYear,
+          evalRoi.annualRevenueTry,
+          evalRoi.annualCostTry,
+          evalRoi.annualOperatingNetTry,
+          evalRoi.snapshotConfidence,
+          snapNotes,
+          derivedLifeYears,
         ],
       );
     }
@@ -2439,10 +3437,27 @@ export async function upsertMachineRoiManual(
       action: "upsert_machine_roi_manual",
       entityTable: "machine_assets",
       entityId: machineId,
+      before: prevAsset
+        ? {
+            purchase_cost: moneyOrNull(prevAsset.purchase_cost),
+            currency: prevAsset.currency,
+            monthly_revenue: moneyOrNull(prevAsset.monthly_revenue),
+            monthly_operating_cost: moneyOrNull(prevAsset.monthly_operating_cost),
+            annual_maintenance_cost: moneyOrNull(prevAsset.annual_maintenance_cost),
+            utilization_rate: rateOrNull(prevAsset.utilization_rate),
+            useful_life_months: prevAsset.useful_life_months,
+          }
+        : null,
       after: {
         name: input.name,
-        purchase_cost: input.purchaseCost ?? null,
-        snapshot_year: input.snapshotYear ?? null,
+        purchase_cost: moneyOrNull(curAsset.purchase_cost),
+        currency: curAsset.currency,
+        monthly_revenue: moneyOrNull(curAsset.monthly_revenue),
+        monthly_operating_cost: moneyOrNull(curAsset.monthly_operating_cost),
+        annual_maintenance_cost: moneyOrNull(curAsset.annual_maintenance_cost),
+        utilization_rate: utilNorm,
+        useful_life_months: curAsset.useful_life_months,
+        snapshot_year: targetYear,
         annual_revenue: input.annualRevenue ?? null,
         annual_cost: input.annualCost ?? null,
       },

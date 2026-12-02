@@ -1,0 +1,192 @@
+{
+  "schema_version": "mas-f5.3-roi-and-finance-allocation-evidence-v1",
+  "metadata": {
+    "phase": "F5",
+    "feature": "F5.3",
+    "title": "ROI ve Finansman Tahsisi — G09 Yalın ROI & CAPEX 253/257 Vergi Kalkanı, DEC-F04-02 #7 Çoklu Döviz Finansman Tahsisi Kuruş Korunumu, Aynı Makine Süre/Bakım/Borç Karşılaştırması ve BLANK != ZERO / Kısmi Yıl / Kur Eksik / Dönem Dışı Doğrulaması",
+    "executed_at": "2026-12-02T12:34:00+03:00",
+    "base_sha": "ea15890f7fec9e7edcd1d759be2ee3ab120ff29e",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "ephemeral_pg_cluster": "127.0.0.1:55435 (scratch pg16-f53, port 5432 untouched)",
+    "disposable_db_name": "mas_radar_f53_verify",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F2.7-machine-roi-mapping.md",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.md",
+      "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.md",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/production/engine.ts",
+      "src/lib/production/erp-lite.ts",
+      "src/app/(dashboard)/production/actions.ts",
+      "src/app/(dashboard)/production/roi/page.tsx",
+      "tests/production/f53-roi-and-finance-allocation.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F5.3-roi-and-finance-allocation.json",
+      "docs/release-evidence/pr-2026-11-28/F5.3-roi-and-finance-allocation.md"
+    ],
+    "untouched_protected_paths": [
+      "src/lib/production/capex-roi.ts",
+      "src/lib/production/fx-rates.ts",
+      "src/lib/production/rules.ts",
+      "src/lib/importers/v2/mapper.ts",
+      "tests/interaction/manifest.ts"
+    ]
+  },
+  "status": "PASS",
+  "defects_closed": [
+    {
+      "id": "F53-DEF-01",
+      "decision_ref": "DEC-F04-02 #7",
+      "location": "src/lib/production/engine.ts#mapFinanceCostAllocations & loadFinanceCostAllocations",
+      "summary": "Yabancı para (`EUR`/`USD`) kredilerin `loans.currency` okunmadan `1:1` TRY gibi `finance_cost_allocations` tablosuna dağıtılması kusuru kapatıldı. Güncel spot kur (`fx_rate_snapshots` -> yedek `fx_rates`) varsa `convertAmountToTry` ile TRY'ye çevrilir ve kur/tarih `notes` alanına işlenir; kur yoksa ASLA `1:1` dağıtılmaz (`excluded: 'kur eksik: <CCY>'`), varsa bayat `1:1` satırları silinir ve okuma katmanında da savunmacı kalkan uygulanır. Ayrıca V2 `03_KREDILER` üzerinde `total_finance_cost IS NULL` olan krediler için `04_KREDI_TAKSITLERI` (`interest_component + tax_component`) toplamından türetim, V2 aktif kapasite modeli bağlantısı, Hamilton en büyük kalan kuruş yöntemiyle `SUM(operasyon payları) === total` korunumu (`sumDecimal`) ve `changedRowsForCap > 0` koşullu idempotent `audit()` koruması eklendi.",
+      "invariant_proved": "Kursuz 10.000 EUR kredi -> 0 tahsis satırı + 'kur eksik: EUR' dışlama (bayat 1:1 satır silinir); EUR=38,5000 kur geldiğinde 385.000,00 TRY toplam = 231.000,00 TRY torna + 154.000,00 TRY freze (0 kuruş sapma); 2. idempotent çalıştırmada 0 yeni audit_logs satırı."
+    },
+    {
+      "id": "F53-DEF-02",
+      "location": "src/app/(dashboard)/production/roi/page.tsx & src/app/(dashboard)/production/actions.ts",
+      "summary": "`/production/roi` sayfasındaki 4 adet ham JS float `.reduce` toplamı (`totalNpvTry`, `totalTaxShieldTry`, `totalDeprTry`, `knownMachineNetSumTry`) `@/lib/money` `sumMoney` katmanına taşındı; `simulateCapexRoiAction` mesajındaki `.toFixed(2)` çağrısı `formatMoney` ile değiştirildi."
+    },
+    {
+      "id": "F53-DEF-03",
+      "location": "src/lib/production/engine.ts#upsertMachineRoiManual & loadMachineRoi",
+      "summary": "Mevcut bir makine üzerinde `annualRevenue`/`annualCost` geçilmeden yalnız aylık gelir, aylık işletme gideri, yıllık bakım veya faydalı ömür güncellendiğinde `machine_roi_snapshots` kaydının bayat kalması hatası kapatıldı (`evaluateMachineAnnualizedRoi` otomatik yeniden hesaplanır). `loadMachineRoi` çıktısına `G09` ile uyumlu `operating_net` (`annual_revenue - annual_cost`) ve dönem dışı (`resolveMachineOutOfPeriod`, `resolveLoanPeriodStatus`) bayrakları eklendi."
+    },
+    {
+      "id": "F53-DEF-04",
+      "location": "src/lib/production/erp-lite.ts & src/app/(dashboard)/production/roi/page.tsx",
+      "summary": "Aynı makinenin süre/kullanım, bakım/işletme gideri ve borç/finansman yükü değişikliğini karşılaştıran `evaluateMachineScenarioWithFinancing`, `compareMachineRoiScenarios`, `buildMachineFinancingComparisonRows` (`normal`/`overtime` kapasite modelleri arasında kredi bazında tekilleştirme ile çift sayımı önler) ve `loadMachineFinancingComparisons` eklendi. `/production/roi` ekranında `tests/interaction/manifest.ts` kapsamındaki 3 etkileşimli kontrol etiketi birebir korunarak aynı makine borçsuz vs finansman yüklü karşılaştırma tablosu, sorgu bazlı what-if karşılaştırma bandı ve `BLANK != ZERO`, `'Geri ödemiyor'` (`net <= 0`), `Kısmi yıl (< 12 ay)`, `Kur eksik` ve `Dönem dışı` uyarı rozetleri görünür kılındı."
+    }
+  ],
+  "oracle_reconciliation": {
+    "g09_simple_and_capex_253_257": {
+      "purchase_cost_try": 120000,
+      "annual_revenue_try": 60000,
+      "annual_operating_cost_try": 36000,
+      "annual_net_benefit_try": 24000,
+      "simple_roi_ratio": 0.2,
+      "simple_roi_pct": 20,
+      "payback_years": 5,
+      "payback_months": 60,
+      "useful_life_years": 10,
+      "annual_depreciation_253_257_try": 12000,
+      "annual_tax_shield_25pct_try": 3000,
+      "annual_after_tax_cash_flow_try": 21000
+    },
+    "dec_f04_02_7_multi_currency_finance_allocation": {
+      "try_loan_60000_torna_60pct_freze_40pct": [36000, 24000, 60000],
+      "unrated_eur_10000_allocated_rows": 0,
+      "unrated_eur_10000_excluded_reason": "kur eksik: EUR",
+      "stale_1_to_1_row_deleted_on_rerun": true,
+      "rated_eur_10000_at_38_50_try_allocations": [231000, 154000, 385000],
+      "v2_usd_installments_derived_at_35_25_try_total": 100004.25,
+      "v2_usd_installments_hamilton_split": [60002.55, 40001.7],
+      "hamilton_100_01_try_50_50_split": [50.01, 50, 100.01],
+      "drift_kurus": 0,
+      "idempotent_second_pass_new_audit_rows": 0,
+      "core_financial_ledger_mutated": false
+    },
+    "same_machine_comparison_and_edge_states": {
+      "unlevered_24000_vs_levered_6000_debt": {
+        "levered_net_try": 18000,
+        "levered_roi_pct": 15,
+        "levered_payback_years": 6.67,
+        "verdict": "kotulesiyor"
+      },
+      "updated_same_machine_36000_net": {
+        "simple_roi_pct": 30,
+        "payback_years": 3.33,
+        "prior_year_snapshot_preserved": true
+      },
+      "over_leveraged_or_negative_net_payback": null,
+      "over_leveraged_label": "Geri ödemiyor",
+      "blank_revenue_or_cost_roi": null,
+      "partial_year_flag_verified": true,
+      "out_of_period_machine_and_loan_flags_verified": true
+    },
+    "rbac_and_entity_isolation": {
+      "server_action_forbidden_roles": [
+        "viewer",
+        "finance_operator",
+        "finance_approver"
+      ],
+      "pg16_rls_42501_enforced_tables": [
+        "machine_assets",
+        "machine_roi_snapshots",
+        "finance_cost_allocations",
+        "loans (cross-entity)"
+      ],
+      "finance_operator_delete_rowcount": 0,
+      "entity_isolation_hq_vs_sub_verified": true
+    }
+  },
+  "gates": {
+    "tsc_no_emit": {
+      "exit_code": 0,
+      "errors": 0
+    },
+    "eslint": {
+      "exit_code": 0,
+      "files_checked": 5,
+      "errors": 0,
+      "warnings": 0
+    },
+    "db_migrate_disposable": {
+      "exit_code": 0,
+      "database": "mas_radar_f53_verify",
+      "port": 55435,
+      "migrations_applied": 125
+    },
+    "vitest": {
+      "exit_code": 0,
+      "files_passed": 6,
+      "tests_passed": 74,
+      "tests_failed": 0,
+      "suites": [
+        "tests/production/f53-roi-and-finance-allocation.test.ts (7/7)",
+        "tests/importers/f27-machine-roi-mapping.test.ts (6/6)",
+        "src/lib/production/rules.test.ts (28/28)",
+        "src/lib/production/actual-cost-bridge.test.ts (10/10)",
+        "src/lib/production/source-revenue.test.ts (19/19)",
+        "tests/production/f52-cost-and-profitability.test.ts [unit] (4/4)"
+      ]
+    },
+    "phase17_verify": {
+      "exit_code": 0,
+      "checks": "9/9"
+    },
+    "phase18_verify": {
+      "exit_code": 0,
+      "checks": "13/13"
+    },
+    "boundary_verify": {
+      "exit_code": 0,
+      "checks": "8/8"
+    },
+    "verify_secret_exposure": {
+      "exit_code": 0,
+      "secret_findings": 0
+    },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Unmerged local worktree on financial-schema host; no public preview URL deployed and local tunneling is prohibited by Master Plan §2.6."
+    }
+  },
+  "residuals": [
+    {
+      "target_card": "F6.1",
+      "path": "src/lib/analytics/models.ts",
+      "note": "Makine ROI borçsuz vs finansman yüklü (`levered`) karşılaştırma metrikleri `/production/roi` ekranında SSR tablosu olarak sunulmaktadır; `F6.1` analitik dışa aktarım kartında isteğe bağlı CSV/XLSX modeline de eklenebilir."
+    }
+  ]
+}
