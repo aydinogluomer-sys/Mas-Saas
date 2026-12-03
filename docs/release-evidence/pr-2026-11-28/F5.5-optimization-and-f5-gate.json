@@ -1,0 +1,256 @@
+{
+  "schema_version": "mas-f5.5-optimization-and-f5-gate-evidence-v1",
+  "metadata": {
+    "phase": "F5",
+    "feature": "F5.5 + FAZ-F5-GATE",
+    "title": "Optimizasyon & Faz F5 Kapısı — Amaç/Limit/Vade Kısıtları, Çözümsüzlük (Infeasible) & Eksik Veri (FIN-03/G02/G06) Açıklamaları, Kaynak İzlenebilirliği, Öneri vs Onaylı Finansal Kayıt Ayrımı, 4-Göz + Dönem Kilidi + VUK Fatura Değişmezliği Korumalı İcra, p50/p95 Süre & Hacim Ölçümü ve Tek Çalışma Kitabı Faz F5 Kapısı Oracle Kanıtı",
+    "executed_at": "2026-12-03T10:29:40+03:00",
+    "base_sha": "9655f5d45bb4154cd7495650336abf26342b82d1",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "ephemeral_pg_cluster": "127.0.0.1:55451 (scratch pg16-f55-55451, PostgreSQL 16.14, port 5432 untouched)",
+    "disposable_db_name": "mas_radar_f55_verify",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.md",
+      "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.md",
+      "docs/release-evidence/pr-2026-11-28/F5.3-roi-and-finance-allocation.md",
+      "docs/release-evidence/pr-2026-11-28/F5.4-scenario-workspace.md",
+      "tests/interaction/manifest.ts",
+      "scripts/phase29-verify.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/optimization/rules.ts",
+      "src/lib/optimization/rules.test.ts",
+      "src/lib/optimization/engine.ts",
+      "src/lib/optimization/execution.ts",
+      "src/app/(dashboard)/scenarios/actions.ts",
+      "src/app/(dashboard)/scenarios/optimization/page.tsx",
+      "tests/scenarios/f55-optimization-and-f5-gate.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F5.5-optimization-and-f5-gate.json",
+      "docs/release-evidence/pr-2026-11-28/F5.5-optimization-and-f5-gate.md"
+    ],
+    "untouched_protected_paths": [
+      "src/lib/approvals/engine.ts",
+      "src/lib/scenarios",
+      "src/app/(dashboard)/scenarios/page.tsx",
+      "src/app/(dashboard)/scenarios/[runId]/page.tsx",
+      "src/app/(dashboard)/scenarios/compare/page.tsx",
+      "src/app/(dashboard)/scenarios/history/page.tsx",
+      "tests/interaction/manifest.ts"
+    ]
+  },
+  "status": "PASS",
+  "defects_closed": [
+    {
+      "id": "F55-DEF-01",
+      "decision_ref": "G07 (Europe/Istanbul Day Boundary)",
+      "location": "src/app/(dashboard)/scenarios/optimization/page.tsx",
+      "summary": "`new Date().toISOString().slice(0, 10)` UTC gün kesimi kaldırılarak kanonik `istanbulDateISO()` bağlandı.",
+      "invariant_proved": "`2026-11-30T21:30:00Z` (`00:30` TRT) anında çapa tarihi `2026-11-30` yerine doğru biçimde `2026-12-01` üretilir."
+    },
+    {
+      "id": "F55-DEF-02",
+      "decision_ref": "FND-08 & Silent Catch Elimination",
+      "location": "src/app/(dashboard)/scenarios/optimization/page.tsx, src/lib/optimization/engine.ts, src/app/(dashboard)/scenarios/actions.ts",
+      "summary": "`sp.runId` sorgu parametresi ve optimizasyon mutasyon aksiyonları veritabanına gitmeden önce `isValidOptimizationUuid` (RFC-4122) ile doğrulanır; `.catch(() => [])` sessiz hata yutması kaldırılarak açık `optimization-invalid-uuid-banner`, `optimization-run-not-found-banner` ve `optimization-db-error-banner` yüzeyleri eklendi.",
+      "invariant_proved": "Bozuk `?runId=not-a-uuid` girdisinde `loadRecommendations` çağrılmaz (`0` öneri SQL sorgusu, `0` PostgreSQL `22P02` hatası); DB okuma hatası sessizce boş diziye çevrilmez, açık hata bandı olarak görünür."
+    },
+    {
+      "id": "F55-DEF-03",
+      "decision_ref": "5-Role RBAC & Manifest Label Parity",
+      "location": "src/app/(dashboard)/scenarios/optimization/page.tsx, src/app/(dashboard)/scenarios/actions.ts",
+      "summary": "`viewer` ve `finance_approver` rollerinde yazma/icra formları `can(role, 'optimization_runs', 'insert')`, `can(role, 'approvals', 'insert')`, `can(role, 'optimization_runs', 'update') && can(role, 'payment_instances', 'update')` ve `can(role, 'scenario_runs', 'insert')` ile gizlenip `optimization-readonly-role-notice` gösterilir; yetkili rollerde (`finance_operator`, `finance_manager`, `admin`) `tests/interaction/manifest.ts` üzerindeki tüm kontrol etiketleri birebir korundu.",
+      "invariant_proved": "`viewer` ve `finance_approver` oturumlarında SSR çıktısında yazma formları yer almaz, Server Action çağrıları `0` SQL ile `FORBIDDEN` fırlatır ve PG16 RLS doğrudan INSERT çağrılarını `SQLSTATE 42501` ile reddeder (`finance_operator` DELETE çağrısı da RLS tarafından `rowCount = 0` ile engellenir)."
+    },
+    {
+      "id": "F55-DEF-04",
+      "decision_ref": "FIN-03, G02, DEC-F04-02 / G06 & Hard Statutory Maturities",
+      "location": "src/lib/optimization/rules.ts, src/lib/optimization/engine.ts",
+      "summary": "`unknown_opening_count > 0` (`FIN-03`) durumunda sahte `0,00` açılış bakiyesi uydurulmaz; çözücü `halted_missing_data` durumunda durur ve veri kalitesi şeridi (`optimization-data-quality-banner`) eksik banka açılışını, `G02` `amount IS NULL` kalemlerini ve `DEC-F04-02` / `G06` yabancı para kovalarını + kursuz dövizleri açıklar. Vergi, SGK, maaş (`payroll_tax_accruals` + `payments`), keşide çek (`checks`) ve kredi taksitleri (`loan_installments`) `hard` vade olarak kilitlenir ve asla ertelenmez.",
+      "invariant_proved": "`FIN-03` boş açılışta `recommendations = []` ve `status = 'halted_missing_data'` döner; `120.000 TRY` sert yasal/sözleşmesel vade (`SGK_4A` + KDV + çek + kredi taksiti) hiçbir amaç fonksiyonunda ertelenmez; `1.500 USD` ve kursuz `800 EUR` kalemler `TRY` çözücüsüne `1:1` karıştırılmaz."
+    },
+    {
+      "id": "F55-DEF-05",
+      "decision_ref": "Exact O(N+H) Solver, Infeasibility Explanation & Provenance",
+      "location": "src/lib/optimization/rules.ts, src/lib/optimization/engine.ts, src/app/(dashboard)/scenarios/optimization/page.tsx",
+      "summary": "`projectBalances` `O(N × H)` döngüsünden `O(N + H)` tam `Big.js` kümülatif akışına geçirildi; erteleme hedef günü seçiminde sonraki günlerin bakiye tabanını bozmayan sonek-sürdürülebilir (`suffixMin`) kural ve `maxDelayDays` sınırı eklendi; çözümsüzlük (`status = 'infeasible'`, `unclosedShortfall`, `limit_yetersiz` kural kodu) ve her önerinin kaynak kaydı (`subject_table`, `subject_id`, kanonik rota bağlantıları `/payments/items`, `/finance/invoices`, `/finance/checks`, `/finance/loans`, `/finance/facilities`, `/finance/treasury`) görünür kılındı.",
+      "invariant_proved": "Elle çözülebilir örneklerde ve PG16 entegrasyon örneklerinde her 3 amaç fonksiyonu (`max_liquidity_buffer`, `min_financing_cost`, `min_late_payment`), erken ödeme iskontosu (`advance_payment`), atıl nakit geri ödemesi (`repay_facility`), `maxDelayDays` kısıtı ve çözümsüz (`100.000,00 TRY` ve `110.000,00 TRY` kapanamayan açık) durumlar bağımsız saf `BigInt` oracle ile `0,00` kuruş sapmayla eşleşir."
+    },
+    {
+      "id": "F55-DEF-06",
+      "decision_ref": "Proposal vs Approved Record Separation, 4-Eyes, Closed-Period & VUK Invoice Immutability",
+      "location": "src/lib/optimization/execution.ts, src/lib/optimization/engine.ts, src/app/(dashboard)/scenarios/optimization/page.tsx",
+      "summary": "Çözücü (`runOptimization`) canlı finansal tablolarda `0` mutasyon üretir; UI'da Simülasyon Önerisi (`optimization_recommendations`) ile Onaylı Finansal Kayıt (`approvals` / `payment_runs` / `payment_instances`) `optimization-proposal-vs-approved-banner` ve `optimization-record-state-badge` ile açıkça ayrılır. Kontrollü icra (`executeOptimizationPlan`) 4-göz onayını (`maker <> checker`), dönem kilidini (`accounting_periods` + `cashflow_months`), PG16 `payment_instances.due_day` üretilmiş kolon kuralını ve VUK `0044`/`0104` düzenlenmiş fatura (`open`/`partial`) belge değişmezliğini (`invoices_content_immutability_guard`) eksiksiz uygular.",
+      "invariant_proved": "`runOptimization` ve `decideApproval` adımları boyunca 16 canlı finansal tablonun satır ve kuruş parmak izi değişmez (`0` mutasyon); kilitli `2026-12` döneminde icra `PERIOD_LOCKED_USER_MESSAGE` ile reddedilir; dönem açıldığında `payment_instances.due_date` (`due_day = 11`) güncellenir, düzenlenmiş e-Fatura'nın kendi `due_date` kolonu `2026-12-04` olarak korunurken hazine ödeme planı taslak `payment_runs` / `payment_run_items` (`due_date = 2026-12-11`, `90.000,00 TRY`, `2` kalem) olarak oluşturulur ve ikinci icra çağrısı idempotent (`alreadyExecuted = true`) davranır."
+    }
+  ],
+  "performance_and_volume": {
+    "algorithm_complexity": "O(N log N + H)",
+    "max_candidates_guard": 2000,
+    "max_horizon_days_guard": 365,
+    "benchmarks": {
+      "horizon_91d_items_150": {
+        "samples": 25,
+        "p50_ms": 8.46,
+        "p95_ms": 10.273,
+        "budget_p95_ms": 150,
+        "within_budget": true
+      },
+      "horizon_365d_items_600": {
+        "samples": 12,
+        "p50_ms": 7.885,
+        "p95_ms": 10.458,
+        "budget_p95_ms": 800,
+        "within_budget": true
+      },
+      "golden_v2_f5_gate_91d_db_run": {
+        "samples": 1,
+        "compute_ms": 4.935
+      }
+    },
+    "oversized_candidate_guard_verified": "2001 candidates rejected pre-transaction with DomainError(VALIDATION)"
+  },
+  "oracle_reconciliation": {
+    "hand_solvable_objectives_drift_kurus": 0,
+    "in_memory_hand_fixture_verified": [
+      "max_liquidity_buffer (defer 110.000 + 55.000 TRY to 2026-12-10 -> worstBalanceBefore = -110.000,00 TRY, worstBalanceAfter = 55.000,00 TRY)",
+      "min_financing_cost (defer 45.000 + 55.000 + 110.000 TRY to 2026-12-10 -> worstBalanceAfter = 100.000,00 TRY)",
+      "min_late_payment (draw 150.000 TRY cheap + 10.000 TRY expensive facility, 0 late supplier payments -> worstBalanceAfter = 50.000,00 TRY)",
+      "infeasible + maxDelayDays=4 (draw 60.000 TRY limited facility, hard tax 80.000 TRY immovable -> worstBalanceAfter = -50.000,00 TRY, unclosedShortfall = 100.000,00 TRY)"
+    ],
+    "pg16_e2e_objectives_verified": [
+      "max_liquidity_buffer (defer 60.000 + 30.000 = 90.000 TRY to 2026-12-11 + draw 50.000 TRY cheap facility -> worstBalanceBefore = -90.000,00 TRY, worstBalanceAfter = 50.000,00 TRY)",
+      "min_financing_cost (defer 30.000 + 60.000 = 90.000 TRY to 2026-12-11 + draw 50.000 TRY cheap facility -> worstBalanceAfter = 50.000,00 TRY)",
+      "min_late_payment (draw 80.000 TRY cheap + 60.000 TRY expensive facility = 140.000 TRY, zero vendor deferrals -> worstBalanceAfter = 50.000,00 TRY)"
+    ],
+    "pg16_infeasible_case_verified": {
+      "status": "infeasible",
+      "feasible": false,
+      "worst_balance_after_try": -60000,
+      "min_cash_floor_try": 50000,
+      "unclosed_shortfall_try": 110000,
+      "limit_yetersiz_recommendation_emitted": true
+    },
+    "phase_f5_gate_single_workbook_end_to_end": {
+      "workbook_mode": "Golden V2 (17_sheets_200_cols)",
+      "preview_commit_parity": true,
+      "pillar_1_capacity_f5_1": {
+        "normal_available_minutes": 600,
+        "overtime_available_minutes": 840,
+        "torna_utilization": 0.45,
+        "freze_utilization": 0.3,
+        "total_utilization_g08": 0.75,
+        "capacity_chart_reconciled": true
+      },
+      "pillar_2_cost_and_profitability_f5_2": {
+        "normal_monthly_cost_try": 9000,
+        "normal_breakeven_tl_per_min": 15,
+        "overtime_monthly_cost_try": 11200,
+        "overtime_breakeven_tl_per_min": 13.3333,
+        "scenario_comparison_verdict": "mesaili_iyilestiriyor",
+        "part_margins": {
+          "MAS-FL-100": 0.4,
+          "MAS-ML-200": 0.625,
+          "total_margin_try": 6750
+        },
+        "profitability_chart_reconciled": true
+      },
+      "pillar_3_roi_and_finance_allocation_f5_3": {
+        "cnc01_purchase_cost_try": 120000,
+        "cnc01_annual_net_try": 24000,
+        "cnc01_simple_roi_pct_g09": 20,
+        "cnc01_payback_years_g09": 5,
+        "trn02_blank_not_zero_roi_pct": null,
+        "finance_allocation_try_plus_eur_at_33": {
+          "torna_try": 47160,
+          "freze_try": 31440,
+          "total_try": 78600
+        }
+      },
+      "pillar_4_scenarios_charts_and_optimization_f5_4_f5_5": {
+        "cash_trend_chart_reconciled": true,
+        "classic_scenario_lines_oracle_drift_kurus": 0,
+        "unified_13w_deterministic_weeks": 13,
+        "optimization_opening_cash_try": 137200,
+        "optimization_min_cash_floor_try": 150000,
+        "optimization_worst_before_try": 62200,
+        "optimization_worst_after_try": 150000,
+        "optimization_total_facility_headroom_try": 350000,
+        "optimization_remaining_facility_headroom_try": 292200,
+        "optimization_compute_ms": 4.935,
+        "optimization_solver_oracle_drift_kurus": 0,
+        "live_financial_tables_mutated": 0
+      }
+    }
+  },
+  "gates": {
+    "tsc_no_emit": {
+      "exit_code": 0,
+      "errors": 0
+    },
+    "eslint": {
+      "exit_code": 0,
+      "files_checked": 7,
+      "errors": 0,
+      "warnings": 0
+    },
+    "db_migrate_disposable": {
+      "exit_code": 0,
+      "database": "mas_radar_f55_verify",
+      "port": 55451,
+      "migrations_applied": 125
+    },
+    "phase29_verify": {
+      "exit_code": 0,
+      "checks": "36/36"
+    },
+    "vitest": {
+      "exit_code": 0,
+      "files_passed": 5,
+      "tests_passed": 565,
+      "tests_failed": 0,
+      "suites": [
+        "tests/scenarios/f55-optimization-and-f5-gate.test.ts (6/6)",
+        "src/lib/optimization/rules.test.ts (33/33)",
+        "tests/security/action-role-gates.test.ts (9/9)",
+        "src/lib/authz/route-access.test.ts (500/500)",
+        "src/lib/scenarios/rules.test.ts (17/17)"
+      ]
+    },
+    "phase17_verify": {
+      "exit_code": 0,
+      "checks": "9/9"
+    },
+    "phase18_verify": {
+      "exit_code": 0,
+      "checks": "13/13"
+    },
+    "boundary_verify": {
+      "exit_code": 0,
+      "checks": "8/8"
+    },
+    "verify_secret_exposure": {
+      "exit_code": 0,
+      "secret_findings": 0
+    },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Unmerged local worktree on financial-schema host; no public preview URL deployed and local tunneling is prohibited by Master Plan §2.6."
+    }
+  },
+  "residuals": [
+    {
+      "target_card": "F8.1",
+      "path": "src/lib/approvals/engine.ts",
+      "note": "`src/lib/approvals/engine.ts` (`applyApprovedOptimizationRecommendationsInTx`, satır 1148 ve 1170) tek-yazar `write_paths` kapsamı dışında olduğu için dokunulmamıştır. F5.5 kapsamında `/scenarios/optimization` icra yolu `src/lib/optimization/execution.ts` içinde PG16 `payment_instances.due_day` GENERATED ALWAYS AS STORED kuralına ve VUK `0044`/`0104` düzenlenmiş fatura (`invoices_content_immutability_guard`) değişmezliğine tam uyumlu hale getirilmiştir; `/data/approvals` üzerinden doğrudan yönetici onayıyla tetiklenen ikincil kısayolun da `F8.1` kartında `execution.ts` yardımcılarına yönlendirilmesi önerilir."
+    }
+  ]
+}

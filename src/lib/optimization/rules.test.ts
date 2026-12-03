@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTION_KINDS, OBJECTIVES, RULE_CODES, RULE_LABEL,
-  addDays, optimize, projectBalances, resultDigest,
+  UNKNOWN_OPENING_CASH_HALT_REASON,
+  addDays, isHardObligation, optimize, projectBalances, resolveRecommendationProvenance, resultDigest,
   type OptimizationInput, type PaymentCandidate,
 } from "./rules";
 
@@ -265,5 +266,202 @@ describe("registry sanity", () => {
 
   it("adds days across a month boundary", () => {
     expect(addDays("2099-01-30", 3)).toBe("2099-02-02");
+  });
+});
+
+describe("F5.5 — FIN-03 halt, three objectives, maxDelayDays, hard statutory obligations, infeasibility & provenance", () => {
+  it("halts cleanly without fabricating 0 opening cash when openingCash is null (FIN-03)", () => {
+    const r = optimize({
+      ...base,
+      openingCash: null,
+      minCashFloor: 25_000,
+      payments: [pay("p1", "2099-01-03", 40_000)],
+    });
+    expect(r.status).toBe("halted_missing_data");
+    expect(r.feasible).toBe(false);
+    expect(r.haltedReason).toBe(UNKNOWN_OPENING_CASH_HALT_REASON);
+    expect(r.recommendations).toEqual([]);
+    expect(resultDigest(r)).toBe("halted:unknown_opening_balance");
+  });
+
+  it("distinguishes max_liquidity_buffer, min_financing_cost, and min_late_payment on identical inputs", () => {
+    // Opening 100, floor 50 -> breach on 01-02 when 80 + 160 = 240 due (balance -140, gap = 190).
+    // If large (160) + small (80) are available, or facility headroom 250 @ 42%:
+    const common = {
+      anchorDate: "2099-01-01",
+      horizonDays: 10,
+      openingCash: 100,
+      minCashFloor: 50,
+      inflows: [{ date: "2099-01-06", amount: 500 }],
+      payments: [
+        pay("small-90", "2099-01-02", 90),
+        pay("medium-110", "2099-01-02", 110),
+        pay("large-220", "2099-01-02", 220),
+      ],
+      facilities: [{ id: "fac-1", label: "BCH TL", available: 400, interestRate: 0.42 }],
+    };
+
+    // Total outflow on 01-02 is 420 -> balance = 100 - 420 = -320, gap to floor 50 = 370.
+    //Wait: if gap is 200 instead (openingCash = 270 -> 270 - 420 = -150, gap to floor 50 = 200):
+    // - max_liquidity_buffer (largest_first): defers ONLY `large-220` (1 deferral of 220 >= 200 gap, 0 borrowing)
+    // - min_financing_cost (smallest_first): defers `small-90` + `medium-110` (= 200 exact, leaving `large-220` on time, 0 borrowing)
+    // - min_late_payment (facility_first): draws 200 from `fac-1`, 0 late supplier payments!
+    const tuned = { ...common, openingCash: 270 };
+
+    const maxBuf = optimize({ ...tuned, objective: "max_liquidity_buffer" });
+    const minFin = optimize({ ...tuned, objective: "min_financing_cost" });
+    const minLate = optimize({ ...tuned, objective: "min_late_payment" });
+
+    expect(maxBuf.recommendations.map((x) => `${x.actionKind}:${x.subjectId}`)).toEqual([
+      "defer_payment:large-220",
+    ]);
+    expect(maxBuf.worstBalanceAfter).toBe(70); // 270 - (90 + 110) = 70 >= 50
+
+    expect(minFin.recommendations.map((x) => `${x.actionKind}:${x.subjectId}`)).toEqual([
+      "defer_payment:small-90",
+      "defer_payment:medium-110",
+    ]);
+    expect(minFin.worstBalanceAfter).toBe(50); // 270 - 220 = 50 >= 50
+
+    expect(minLate.recommendations.map((x) => `${x.actionKind}:${x.subjectId}:${x.amount}`)).toEqual([
+      "draw_facility:fac-1:200",
+    ]);
+    expect(minLate.worstBalanceAfter).toBe(50);
+  });
+
+  it("enforces maxDelayDays and reports structured infeasible shortfall when window & headroom cannot close deficit", () => {
+    const r = optimize({
+      ...base,
+      openingCash: 100,
+      minCashFloor: 50,
+      maxDelayDays: 3, // 01-02 + 3d = 01-05, so inflow on 01-08 is out of window!
+      payments: [
+        {
+          id: "tax-sgk",
+          label: "SGK 4A Primi",
+          dueDate: "2099-01-02",
+          amount: 300,
+          hardDeadline: false,
+          flexibilityClass: "hard",
+          subjectTable: null,
+        },
+        pay("vendor-flex", "2099-01-02", 200),
+      ],
+      inflows: [{ date: "2099-01-08", amount: 800 }],
+      facilities: [{ id: "fac-small", label: "Kısa BCH", available: 150, interestRate: 0.4 }],
+    });
+
+    expect(isHardObligation({ hardDeadline: false, flexibilityClass: "hard", subjectTable: null })).toBe(true);
+    // Neither tax-sgk (hard, subjectTable=null) nor vendor-flex (maxDelayDays=3 < 01-08) can move!
+    expect(r.recommendations.filter((x) => x.actionKind === "defer_payment")).toHaveLength(0);
+    // Facility draws all 150, leaving 100 - 500 + 150 = -250 -> shortfall below 50 floor = 300!
+    expect(r.feasible).toBe(false);
+    expect(r.status).toBe("infeasible");
+    expect(r.unclosedShortfall).toBe(300);
+    expect(r.remainingFacilityHeadroom).toBe(0);
+    expect(r.infeasibilityReasons.length).toBeGreaterThanOrEqual(2);
+    // Non-polymorphic statutory accrual emits subjectTable=null, subjectId=null (satisfies DB check constraint)
+    const hardHold = r.recommendations.find((x) => x.rationaleCodes.includes("sert_vade_ertelenemez"));
+    expect(hardHold?.subjectTable).toBeNull();
+    expect(hardHold?.subjectId).toBeNull();
+    expect(hardHold?.subjectLabel).toBe("SGK 4A Primi");
+  });
+
+  it("prefers a downstream-sustainable deferral date over an intermediate date that would breach the next day", () => {
+    // Opening 100, floor 0:
+    // 01-02: soft vendor 500
+    // 01-05: inflow +900
+    // 01-06: hard loan installment -600 (so on 01-06 balance without soft vendor is 100 + 900 - 600 = 400 < 500!)
+    // 01-09: inflow +500 (balance without soft vendor becomes 900 >= 500!)
+    const r = optimize({
+      ...base,
+      openingCash: 100,
+      minCashFloor: 0,
+      payments: [
+        pay("vendor-500", "2099-01-02", 500, false),
+        {
+          id: "loan-600",
+          label: "Kredi Taksiti #2",
+          dueDate: "2099-01-06",
+          amount: 600,
+          hardDeadline: true,
+          subjectTable: "loan_installments",
+        },
+      ],
+      inflows: [
+        { date: "2099-01-05", amount: 900 },
+        { date: "2099-01-09", amount: 500 },
+      ],
+      facilities: [],
+    });
+
+    expect(r.feasible).toBe(true);
+    expect(r.recommendations).toHaveLength(1);
+    expect(r.recommendations[0]?.actionKind).toBe("defer_payment");
+    expect(r.recommendations[0]?.proposedDate).toBe("2099-01-09");
+    expect(r.worstBalanceAfter).toBe(100);
+  });
+
+  it("proposes advance_payment when early supplier discount yield beats facility rate while keeping cash floor intact", () => {
+    // 10,000 TRY payment due 2099-01-21 with 3% discount if paid on 2099-01-01 (20 days early -> ~54.75% annualized > 42% facility rate).
+    // Discounted amount = 9,700 TRY, saving = 300 TRY; opening 20,000 - 9,700 = 10,300 >= 5,000 floor; remaining spare 5,300 repays drawn 2,000.
+    const r = optimize({
+      ...base,
+      anchorDate: "2099-01-01",
+      horizonDays: 25,
+      openingCash: 20_000,
+      minCashFloor: 5_000,
+      drawnAmount: 2_000,
+      payments: [
+        {
+          id: "disc-inv-01",
+          label: "İskontolu Tedarikçi Faturası",
+          dueDate: "2099-01-21",
+          earliestDate: "2099-01-01",
+          amount: 10_000,
+          hardDeadline: false,
+          earlyPaymentDiscountPct: 0.03,
+          subjectTable: "invoices",
+        },
+      ],
+      facilities: [{ id: "fac-ref", label: "BCH Referans", available: 50_000, interestRate: 0.42 }],
+    });
+
+    expect(r.feasible).toBe(true);
+    expect(r.status).toBe("feasible");
+    expect(r.recommendations).toHaveLength(2);
+    expect(r.recommendations[0]).toMatchObject({
+      rank: 1,
+      actionKind: "advance_payment",
+      subjectTable: "invoices",
+      subjectId: "disc-inv-01",
+      currentDate: "2099-01-21",
+      proposedDate: "2099-01-01",
+      amount: 9_700,
+      expectedEffect: 300,
+      rationaleCodes: ["erken_odeme_iskontosu", "tampon_korunuyor"],
+    });
+    expect(r.recommendations[1]).toMatchObject({
+      rank: 2,
+      actionKind: "repay_facility",
+      proposedDate: "2099-01-01",
+      amount: 2_000,
+      expectedEffect: 2_000,
+      rationaleCodes: ["fazla_nakit_geri_odeme", "tampon_korunuyor"],
+    });
+    expect(r.worstBalanceAfter).toBe(10_300);
+  });
+
+  it("maps recommendation provenance to canonical routes and short IDs", () => {
+    const p1 = resolveRecommendationProvenance({
+      subjectTable: "invoices",
+      subjectId: "95c38c9e-0c10-4bb7-b2b7-5f01cd603335",
+    });
+    expect(p1.sourceHref).toBe("/finance/invoices");
+    expect(p1.shortSubjectId).toBe("95c38c9e");
+
+    const p2 = resolveRecommendationProvenance({ subjectTable: null, subjectId: null });
+    expect(p2.sourceHref).toBe("/finance/treasury");
+    expect(p2.shortSubjectId).toBeNull();
   });
 });

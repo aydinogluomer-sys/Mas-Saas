@@ -1,8 +1,9 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { executeApprovedOptimizationRun } from "@/lib/approvals/engine";
+import { can } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
+import { DomainError } from "@/lib/domain-error";
 import { decimal } from "@/lib/money";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import {
@@ -13,7 +14,12 @@ import {
   type ScenarioType,
 } from "@/lib/scenarios/engine";
 import { runUnifiedDynamicScenario } from "@/lib/scenarios/unified-engine";
-import { requestOptimizationApproval, runOptimization } from "@/lib/optimization/engine";
+import {
+  executeOptimizationPlan,
+  isValidOptimizationUuid,
+  requestOptimizationApproval,
+  runOptimization,
+} from "@/lib/optimization/engine";
 import type { ScenarioAssumptions } from "@/lib/scenarios/rules";
 import { requireActionPermission } from "@/lib/auth";
 
@@ -160,11 +166,15 @@ export async function runLiquidityOptimizationAction(formData: FormData): Promis
   const anchorDate =
     String(formData.get("anchorDate") ?? "").trim() || istanbulDateISO();
   const horizonDays = Math.min(365, Math.max(7, Number(formData.get("horizonDays") ?? 91) || 91));
-  const currency = String(formData.get("currency") ?? "TRY").trim() || "TRY";
+  const currency = String(formData.get("currency") ?? "TRY").trim().toUpperCase() || "TRY";
+  const maxDelayRaw = String(formData.get("maxDelayDays") ?? "").trim();
+  const parsedDelay = maxDelayRaw ? Math.round(Number(maxDelayRaw)) : Number.NaN;
+  const maxDelayDays =
+    Number.isFinite(parsedDelay) && parsedDelay > 0 ? Math.min(365, parsedDelay) : null;
 
   await runOptimization(
     getPool(),
-    { name, objective, anchorDate, horizonDays, currency },
+    { name, objective, anchorDate, horizonDays, currency, maxDelayDays },
     session.id,
   );
   revalidatePath("/scenarios/optimization");
@@ -173,26 +183,28 @@ export async function runLiquidityOptimizationAction(formData: FormData): Promis
 export async function requestOptimizationApprovalAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("approvals", "insert", "/scenarios/optimization");
   const runId = String(formData.get("runId") ?? "").trim();
-  if (isValidScenarioUuid(runId)) {
-    await requestOptimizationApproval(getPool(), runId, session.id);
+  if (!isValidOptimizationUuid(runId)) {
+    redirect("/scenarios/optimization?invalidRunId=1");
   }
+  await requestOptimizationApproval(getPool(), runId, session.id);
   revalidatePath("/scenarios/optimization");
   revalidatePath("/data/approvals");
-  redirect(isValidScenarioUuid(runId) ? `/scenarios/optimization?runId=${runId}` : "/scenarios/optimization");
+  redirect(`/scenarios/optimization?runId=${runId}`);
 }
 
 export async function executeOptimizationPlanAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("optimization_runs", "update", "/scenarios/optimization");
-  const runId = String(formData.get("runId") ?? "").trim();
-  if (isValidScenarioUuid(runId)) {
-    await executeApprovedOptimizationRun(getPool(), { runId }, session.id);
+  if (!can(session.role, "payment_instances", "update")) {
+    throw new DomainError("FORBIDDEN", "Bu işlem için yetkiniz yok.");
   }
+  const runId = String(formData.get("runId") ?? "").trim();
+  if (!isValidOptimizationUuid(runId)) {
+    redirect("/scenarios/optimization?invalidRunId=1");
+  }
+  await executeOptimizationPlan(getPool(), { runId }, session.id);
   revalidatePath("/scenarios/optimization");
   revalidatePath("/payments");
+  revalidatePath("/finance/collections");
   revalidatePath("/cashflow");
-  redirect(
-    isValidScenarioUuid(runId)
-      ? `/scenarios/optimization?runId=${runId}&executed=1`
-      : "/scenarios/optimization",
-  );
+  redirect(`/scenarios/optimization?runId=${runId}&executed=1`);
 }

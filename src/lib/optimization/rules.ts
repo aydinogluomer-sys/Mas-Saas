@@ -60,6 +60,45 @@ export type OptimizationSubjectTable =
   | "loan_installments"
   | "credit_facilities";
 
+export const DEFAULT_OPTIMIZATION_HORIZON_DAYS = 91;
+export const MAX_OPTIMIZATION_HORIZON_DAYS = 365;
+export const MAX_OPTIMIZATION_CANDIDATES = 2000;
+
+export type ObligationFlexibilityClass = "hard" | "critical" | "flexible" | "optional";
+
+export interface RecommendationProvenance {
+  sourceTable: OptimizationSubjectTable | null;
+  sourceTableLabel: string;
+  sourceHref: string;
+  shortSubjectId: string | null;
+}
+
+const SUBJECT_TABLE_PROVENANCE: Record<
+  OptimizationSubjectTable,
+  { label: string; href: string }
+> = {
+  payment_instances: { label: "Ödeme Kalemi (payment_instances)", href: "/payments/items" },
+  invoices: { label: "Alım Faturası (invoices)", href: "/finance/invoices" },
+  checks: { label: "Çek / Senet Vadesi (checks)", href: "/finance/checks" },
+  loan_installments: { label: "Kredi Taksiti (loan_installments)", href: "/finance/loans" },
+  credit_facilities: { label: "Rotatif Kredi Limiti (credit_facilities)", href: "/finance/facilities" },
+};
+
+export function resolveRecommendationProvenance(input: {
+  subjectTable: string | null | undefined;
+  subjectId: string | null | undefined;
+}): RecommendationProvenance {
+  const tbl = input.subjectTable as OptimizationSubjectTable | null | undefined;
+  const spec = tbl && tbl in SUBJECT_TABLE_PROVENANCE ? SUBJECT_TABLE_PROVENANCE[tbl] : null;
+  const cleanId = input.subjectId?.trim() || null;
+  return {
+    sourceTable: spec ? (tbl as OptimizationSubjectTable) : null,
+    sourceTableLabel: spec ? spec.label : "Hazine Tampon / Yasal Tahakkuk Kısıtı",
+    sourceHref: spec ? spec.href : "/finance/treasury",
+    shortSubjectId: cleanId ? cleanId.slice(0, 8) : null,
+  };
+}
+
 export interface PaymentCandidate {
   id: string;
   label: string;
@@ -72,14 +111,29 @@ export interface PaymentCandidate {
    * solver makes.
    */
   hardDeadline: boolean;
+  /** Explicit flexibility classification (`hard`/`critical` forces immovable deadline). */
+  flexibilityClass?: ObligationFlexibilityClass | null;
   /** Latest date this may be moved to, when deferral is allowed at all. */
   latestDate?: string | null;
   /** Earliest date for early-payment supplier discount evaluation (defaults to anchorDate). */
   earliestDate?: string | null;
   /** Optional supplier early-payment discount decimal (e.g. 0.03 = 3% discount). */
   earlyPaymentDiscountPct?: number | null;
-  /** Source table for polymorphic recommendation attribution (defaults to 'payment_instances'). */
-  subjectTable?: Exclude<OptimizationSubjectTable, "credit_facilities">;
+  /**
+   * Source table for polymorphic recommendation attribution.
+   * `undefined` defaults to `'payment_instances'`; `null` denotes a non-polymorphic statutory accrual.
+   */
+  subjectTable?: Exclude<OptimizationSubjectTable, "credit_facilities"> | null;
+}
+
+export function isHardObligation(candidate: Pick<PaymentCandidate, "hardDeadline" | "flexibilityClass" | "subjectTable">): boolean {
+  return (
+    Boolean(candidate.hardDeadline) ||
+    candidate.flexibilityClass === "hard" ||
+    candidate.flexibilityClass === "critical" ||
+    candidate.subjectTable === "checks" ||
+    candidate.subjectTable === "loan_installments"
+  );
 }
 
 export interface FacilityHeadroom {
@@ -101,6 +155,8 @@ export interface OptimizationInput {
   openingCash: number | null;
   /** The configured floor from Faz 26's treasury policy. */
   minCashFloor: number;
+  /** Optional maximum deferral window (days) applied to flexible vendor obligations. */
+  maxDelayDays?: number | null;
   /** Dated inflows already expected, signed positive. */
   inflows: Array<{ date: string; amount: number }>;
   payments: PaymentCandidate[];
@@ -124,6 +180,8 @@ export interface Recommendation {
   confidence: number;
 }
 
+export type OptimizationFeasibilityStatus = "feasible" | "infeasible" | "halted_missing_data";
+
 export interface OptimizationResult {
   recommendations: Recommendation[];
   /** Projected minimum balance BEFORE any recommendation is acted on. */
@@ -134,6 +192,17 @@ export interface OptimizationResult {
   breachDates: string[];
   /** Present when simulation halted due to unknown opening cash (FIN-03). */
   haltedReason?: string | null;
+  /** Structured feasibility & constraint envelope (F5.5). */
+  feasible: boolean;
+  status: OptimizationFeasibilityStatus;
+  unclosedShortfall: number;
+  infeasibilityReasons: string[];
+  hardLockedCount: number;
+  hardLockedAmount: number;
+  deferrableCount: number;
+  deferrableAmount: number;
+  totalFacilityHeadroom: number;
+  remainingFacilityHeadroom: number;
 }
 
 export function addDays(fromISO: string, days: number): string {
@@ -163,20 +232,56 @@ export function projectBalances(input: {
   inflows: Array<{ date: string; amount: number }>;
   payments: Array<{ dueDate: string; amount: number }>;
 }): Array<{ date: string; balance: number }> {
+  const netByDate = new Map<string, ReturnType<typeof decimal>>();
+  for (const f of input.inflows) {
+    const prev = netByDate.get(f.date);
+    netByDate.set(f.date, prev ? prev.plus(decimal(f.amount)) : decimal(f.amount));
+  }
+  for (const p of input.payments) {
+    const prev = netByDate.get(p.dueDate);
+    netByDate.set(p.dueDate, prev ? prev.minus(decimal(p.amount)) : decimal(0).minus(decimal(p.amount)));
+  }
+
   const series: Array<{ date: string; balance: number }> = [];
   let balance = decimal(moneyOrNull(input.openingCash) ?? 0);
 
   for (let i = 0; i < input.horizonDays; i += 1) {
     const date = addDays(input.anchorDate, i);
-    for (const f of input.inflows) {
-      if (f.date === date) balance = balance.plus(decimal(f.amount));
-    }
-    for (const p of input.payments) {
-      if (p.dueDate === date) balance = balance.minus(decimal(p.amount));
+    const dayNet = netByDate.get(date);
+    if (dayNet) {
+      balance = balance.plus(dayNet);
     }
     series.push({ date, balance: Number(balance.toFixed(2)) });
   }
   return series;
+}
+
+function resolveEffectiveLatestDate(
+  candidate: PaymentCandidate,
+  maxDelayDays: number | null | undefined,
+): string | null {
+  const explicitLatest = candidate.latestDate?.trim() || null;
+  const maxDelayLatest =
+    maxDelayDays != null && maxDelayDays > 0
+      ? addDays(candidate.dueDate, Math.floor(maxDelayDays))
+      : null;
+  if (explicitLatest && maxDelayLatest) {
+    return explicitLatest < maxDelayLatest ? explicitLatest : maxDelayLatest;
+  }
+  return explicitLatest ?? maxDelayLatest;
+}
+
+function resolvePolymorphicSubject(candidate: PaymentCandidate): {
+  subjectTable: string | null;
+  subjectId: string | null;
+} {
+  if (candidate.subjectTable === null) {
+    return { subjectTable: null, subjectId: null };
+  }
+  return {
+    subjectTable: candidate.subjectTable ?? "payment_instances",
+    subjectId: candidate.id,
+  };
 }
 
 /**
@@ -185,7 +290,7 @@ export function projectBalances(input: {
  * FIN-03 (Faz 46): When `input.openingCash === null`, we refuse to run a fabricated `0`-cash
  * simulation and halt with `UNKNOWN_OPENING_CASH_HALT_REASON`.
  *
- * Objective-aware deterministic rule sets (Faz 46):
+ * Objective-aware deterministic rule sets (Faz 46 + F5.5):
  *   - `max_liquidity_buffer`: Defer soft-deadline payments largest-first (fewest moves, highest
  *     cash cushion), then draw the cheapest facility with headroom for any remaining shortfall.
  *   - `min_financing_cost`: Defer soft-deadline payments smallest-first (zero interest cost, only
@@ -199,6 +304,27 @@ export function projectBalances(input: {
  * between two otherwise-equivalent options.
  */
 export function optimize(input: OptimizationInput): OptimizationResult {
+  let hardLockedCount = 0;
+  let hardLockedDec = decimal(0);
+  let deferrableCount = 0;
+  let deferrableDec = decimal(0);
+  for (const p of input.payments) {
+    if (isHardObligation(p)) {
+      hardLockedCount += 1;
+      hardLockedDec = hardLockedDec.plus(decimal(p.amount));
+    } else {
+      deferrableCount += 1;
+      deferrableDec = deferrableDec.plus(decimal(p.amount));
+    }
+  }
+  const hardLockedAmount = Number(hardLockedDec.toFixed(2));
+  const deferrableAmount = Number(deferrableDec.toFixed(2));
+  const totalFacilityHeadroom = Number(
+    input.facilities
+      .reduce((acc, f) => acc.plus(decimal(Math.max(0, f.available))), decimal(0))
+      .toFixed(2),
+  );
+
   if (input.openingCash === null) {
     return {
       recommendations: [],
@@ -207,6 +333,16 @@ export function optimize(input: OptimizationInput): OptimizationResult {
       worstBalanceAfter: 0,
       breachDates: [],
       haltedReason: UNKNOWN_OPENING_CASH_HALT_REASON,
+      feasible: false,
+      status: "halted_missing_data",
+      unclosedShortfall: 0,
+      infeasibilityReasons: [UNKNOWN_OPENING_CASH_HALT_REASON],
+      hardLockedCount,
+      hardLockedAmount,
+      deferrableCount,
+      deferrableAmount,
+      totalFacilityHeadroom,
+      remainingFacilityHeadroom: totalFacilityHeadroom,
     };
   }
 
@@ -228,9 +364,13 @@ export function optimize(input: OptimizationInput): OptimizationResult {
 
   const recommendations: Recommendation[] = [];
   // Working copies so the "after" projection reflects proposals without mutating input.
-  const workingPayments = input.payments.map((p) => ({ ...p }));
+  const workingPayments = input.payments.map((p) => ({
+    ...p,
+    hardDeadline: isHardObligation(p),
+  }));
   const workingInflows = input.inflows.map((f) => ({ ...f }));
   const workingFacilities = input.facilities.map((f) => ({ ...f }));
+  let delayWindowBlockedCount = 0;
 
   if (breachDates.length > 0) {
     // M-54: Multi-period 91-day solver across ALL breach troughs in the horizon.
@@ -257,7 +397,13 @@ export function optimize(input: OptimizationInput): OptimizationResult {
 
       const deferSoftPayments = (order: "largest_first" | "smallest_first") => {
         const deferrable = workingPayments
-          .filter((p) => !p.hardDeadline && !deferredPaymentIds.has(p.id) && p.dueDate <= currentBreach)
+          .filter(
+            (p) =>
+              !p.hardDeadline &&
+              p.subjectTable !== null &&
+              !deferredPaymentIds.has(p.id) &&
+              p.dueDate <= currentBreach,
+          )
           .sort((a, b) => {
             const cmp =
               order === "smallest_first"
@@ -269,6 +415,7 @@ export function optimize(input: OptimizationInput): OptimizationResult {
         for (const p of deferrable) {
           if (gap <= 0) break;
 
+          const effectiveLatest = resolveEffectiveLatestDate(p, input.maxDelayDays);
           const without = projectBalances({
             anchorDate: input.anchorDate,
             horizonDays: input.horizonDays,
@@ -276,15 +423,44 @@ export function optimize(input: OptimizationInput): OptimizationResult {
             inflows: [...workingInflows, ...unclosedMarkers],
             payments: workingPayments.filter((x) => x.id !== p.id),
           });
-          const affordable = without.find(
-            (d) =>
-              d.date > currentBreach &&
-              d.date > p.dueDate &&
-              decimal(d.balance).minus(decimal(p.amount)).gte(decimal(floor)),
-          );
-          if (!affordable) continue;
-          const target = affordable.date;
-          if (p.latestDate && target > p.latestDate) continue;
+
+          // Suffix minimum so moving `p` to `target` prefers a date that never causes a downstream breach.
+          const suffixMin = new Array<number>(without.length);
+          let runMin = Number.POSITIVE_INFINITY;
+          for (let k = without.length - 1; k >= 0; k -= 1) {
+            if (without[k].balance < runMin) runMin = without[k].balance;
+            suffixMin[k] = runMin;
+          }
+
+          const requiredMin = round2(decimal(floor).plus(decimal(p.amount)));
+          let chosenIdx = -1;
+          let fallbackIdx = -1;
+          let blockedByLatestWindow = false;
+
+          for (let idx = 0; idx < without.length; idx += 1) {
+            const d = without[idx];
+            if (d.date <= currentBreach || d.date <= p.dueDate) continue;
+            const withinWindow = !effectiveLatest || d.date <= effectiveLatest;
+
+            if (d.balance >= requiredMin) {
+              if (!withinWindow) {
+                blockedByLatestWindow = true;
+                continue;
+              }
+              if (fallbackIdx === -1) fallbackIdx = idx;
+              if (suffixMin[idx] >= requiredMin) {
+                chosenIdx = idx;
+                break;
+              }
+            }
+          }
+
+          const resolvedIdx = chosenIdx !== -1 ? chosenIdx : fallbackIdx;
+          if (resolvedIdx === -1) {
+            if (blockedByLatestWindow) delayWindowBlockedCount += 1;
+            continue;
+          }
+          const target = without[resolvedIdx].date;
 
           recommendations.push({
             rank: recommendations.length + 1,
@@ -352,11 +528,12 @@ export function optimize(input: OptimizationInput): OptimizationResult {
             (a, b) => Number(decimal(b.amount).minus(decimal(a.amount))) || tiebreakId(a.id, b.id),
           )[0];
           reportedHardIds.add(biggest.id);
+          const subj = resolvePolymorphicSubject(biggest);
           recommendations.push({
             rank: recommendations.length + 1,
             actionKind: "hold_buffer",
-            subjectTable: biggest.subjectTable ?? "payment_instances",
-            subjectId: biggest.id,
+            subjectTable: subj.subjectTable,
+            subjectId: subj.subjectId,
             subjectLabel: biggest.label,
             currentDate: biggest.dueDate,
             proposedDate: null,
@@ -414,7 +591,7 @@ export function optimize(input: OptimizationInput): OptimizationResult {
       .filter((p) => {
         const disc = p.earlyPaymentDiscountPct ?? 0;
         const targetEarly = p.earliestDate ?? input.anchorDate;
-        return disc > 0 && targetEarly >= input.anchorDate && targetEarly < p.dueDate;
+        return p.subjectTable !== null && disc > 0 && targetEarly >= input.anchorDate && targetEarly < p.dueDate;
       })
       .sort((a, b) => {
         const savA = decimal(a.amount).times(decimal(a.earlyPaymentDiscountPct ?? 0));
@@ -512,14 +689,55 @@ export function optimize(input: OptimizationInput): OptimizationResult {
     inflows: workingInflows,
     payments: workingPayments,
   });
-  const worstAfter = after.reduce((m, p) => Math.min(m, p.balance), Number.POSITIVE_INFINITY);
+  const worstAfterRaw = after.reduce((m, p) => Math.min(m, p.balance), Number.POSITIVE_INFINITY);
+  const worstBalanceAfter = Number.isFinite(worstAfterRaw) ? worstAfterRaw : 0;
+  const remainingFacilityHeadroom = Number(
+    workingFacilities
+      .reduce((acc, f) => acc.plus(decimal(Math.max(0, f.available))), decimal(0))
+      .toFixed(2),
+  );
+  const shortfallDec = decimal(floor).minus(decimal(worstBalanceAfter));
+  const unclosedShortfall = shortfallDec.gt(0) ? Number(shortfallDec.toFixed(2)) : 0;
+  const feasible = unclosedShortfall === 0;
+  const infeasibilityReasons: string[] = [];
+  if (!feasible) {
+    if (recommendations.some((r) => r.rationaleCodes.includes("sert_vade_ertelenemez"))) {
+      infeasibilityReasons.push(
+        "Sert vadeli yasal/sözleşmesel yükümlülükler (vergi, SGK, maaş, çek, kredi taksiti veya kritik ödeme) kural gereği ertelenemedi.",
+      );
+    }
+    if (delayWindowBlockedCount > 0) {
+      infeasibilityReasons.push(
+        `${delayWindowBlockedCount} esnek ödeme kalemi azami vade erteleme sınırına takıldığı için ileri tarihe kaydırılamadı.`,
+      );
+    }
+    if (totalFacilityHeadroom <= 0) {
+      infeasibilityReasons.push(
+        "Seçili para biriminde kullanılabilir aktif rotatif kredi limit boşluğu (0,00) bulunmuyor.",
+      );
+    } else {
+      infeasibilityReasons.push(
+        `Kullanılabilir kredi limit boşluğu (${totalFacilityHeadroom.toFixed(2)}) tamamen kullanıldıktan sonra dahi ${unclosedShortfall.toFixed(2)} nakit tabanı açığı kaldı.`,
+      );
+    }
+  }
 
   return {
     recommendations,
     worstBalanceBefore: worstBefore?.balance ?? 0,
     worstDateBefore: worstBefore?.date ?? null,
-    worstBalanceAfter: Number.isFinite(worstAfter) ? worstAfter : 0,
+    worstBalanceAfter,
     breachDates,
+    feasible,
+    status: feasible ? "feasible" : "infeasible",
+    unclosedShortfall,
+    infeasibilityReasons,
+    hardLockedCount,
+    hardLockedAmount,
+    deferrableCount,
+    deferrableAmount,
+    totalFacilityHeadroom,
+    remainingFacilityHeadroom,
   };
 }
 
