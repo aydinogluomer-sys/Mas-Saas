@@ -4,6 +4,7 @@
 // append-only by trigger (0066), so this module could not update a rate even if it tried. That is
 // the intended shape: a recorded rate is an observation, and observations are not edited.
 
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
@@ -15,6 +16,9 @@ import { assertISODateString } from "@/lib/time/istanbul";
 import { parseOrThrow } from "@/lib/validation";
 import type { RateProvider } from "./provider";
 import { revalue, type FxRevaluation } from "./rules";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export const recordRateSchema = z.object({
   baseCurrency: z.string().trim().length(3).toUpperCase(),
@@ -33,6 +37,9 @@ export interface RateImportResult {
   inserted: number;
   skipped: number;
   revaluedCount?: number;
+  payloadSha256?: string | null;
+  rawPayloadId?: string | null;
+  syncRunId?: string | null;
   error?: string;
 }
 
@@ -46,6 +53,10 @@ export interface RateImportResult {
  * Faz 46 (C3): Preserves `bulletinDate` (TCMB published date, recorded in `rate_date`) distinctly
  * from `queriedDate` (`dateISO`), recording both in `source_ref` and audit trail so weekend/holiday
  * queries never stamp Friday's TCMB bulletin onto Sunday's calendar date.
+ *
+ * F4.5 (CSG-05): Records the 64-hex SHA-256 digest of the raw TCMB XML bulletin in
+ * `public.integration_raw_payloads` (`resource_type = 'tcmb_bulletin'`, `external_id = bulletinDate`),
+ * `fx_rate_snapshots.source_ref`, and `audit_logs`.
  */
 export async function importRates(
   pool: Pool,
@@ -53,7 +64,7 @@ export async function importRates(
   dateISO: string,
   actorId: string,
   onlyCurrencies?: string[],
-  options?: { skipLedgerRevaluation?: boolean },
+  options?: { skipLedgerRevaluation?: boolean; connectionId?: string | null },
 ): Promise<RateImportResult> {
   const fetched = await provider.fetchRates(dateISO);
   if (!fetched.ok || fetched.rateDate === null) {
@@ -64,12 +75,26 @@ export async function importRates(
       queriedDate: fetched.queriedDate ?? dateISO,
       inserted: 0,
       skipped: 0,
+      payloadSha256: null,
+      rawPayloadId: null,
+      syncRunId: null,
       error: fetched.error,
     };
   }
 
   const bulletinDate = fetched.bulletinDate ?? fetched.rateDate;
   const queriedDate = fetched.queriedDate ?? dateISO;
+  const cleanActorId = typeof actorId === "string" && UUID_RE.test(actorId.trim()) ? actorId.trim() : null;
+
+  const rawXml = typeof fetched.rawXml === "string" && fetched.rawXml.length > 0 ? fetched.rawXml : null;
+  const payloadSha256 =
+    typeof fetched.payloadSha256 === "string" && SHA256_RE.test(fetched.payloadSha256)
+      ? fetched.payloadSha256
+      : rawXml
+        ? createHash("sha256").update(rawXml, "utf8").digest("hex")
+        : createHash("sha256")
+            .update(JSON.stringify({ source: provider.source, bulletinDate, rates: fetched.rates }), "utf8")
+            .digest("hex");
 
   const wanted = onlyCurrencies && onlyCurrencies.length > 0
     ? new Set(onlyCurrencies.map((c) => c.toUpperCase()))
@@ -78,11 +103,14 @@ export async function importRates(
   const client = await pool.connect();
   let inserted = 0;
   let skipped = 0;
+  let rawPayloadId: string | null = null;
+  let syncRunId: string | null = null;
   try {
     await client.query("begin");
     for (const r of fetched.rates) {
       if (wanted && !wanted.has(r.baseCurrency)) continue;
-      const sourceRef = `unit=${r.unit};bulletin_date=${bulletinDate};queried_date=${queriedDate}`;
+      const sourceRef =
+        `unit=${r.unit};bulletin_date=${bulletinDate};queried_date=${queriedDate};sha256=${payloadSha256}`;
       const res = await client.query(
         `insert into public.fx_rate_snapshots
            (base_currency, quote_currency, rate_date, rate, forex_buying, forex_selling,
@@ -92,12 +120,110 @@ export async function importRates(
          returning id`,
         [r.baseCurrency, fetched.rateDate, r.rate, r.forexBuying, r.forexSelling,
          r.banknoteBuying, r.banknoteSelling, provider.source,
-         sourceRef, actorId]);
+         sourceRef, cleanActorId]);
       if ((res.rowCount ?? 0) > 0) inserted += 1; else skipped += 1;
     }
 
+    // CSG-05: Persist TCMB raw bulletin XML + SHA-256 into `integration_raw_payloads` append-only vault
+    if (provider.source === "tcmb" && SHA256_RE.test(payloadSha256)) {
+      let spArmed = false;
+      try {
+        await client.query("savepoint tcmb_raw_vault_sp");
+        spArmed = true;
+
+        let tcmbConnId =
+          options?.connectionId && UUID_RE.test(options.connectionId) ? options.connectionId : null;
+        if (!tcmbConnId) {
+          const existingConn = await client.query<{ id: string }>(
+            `select id::text as id
+               from public.integration_connections
+              where integration_kind = 'fx_rate'
+              order by (lower(coalesce(provider, '')) = 'tcmb') desc, created_at asc
+              limit 1`,
+          );
+          tcmbConnId = existingConn.rows?.[0]?.id ?? null;
+        }
+        if (!tcmbConnId) {
+          const roleProbe = await client.query<{ ok: boolean }>(
+            `select coalesce(rolsuper or rolbypassrls or rolname = 'mas_radar_admin', false) as ok
+               from pg_roles
+              where rolname = current_user`,
+          );
+          if (roleProbe.rows?.[0]?.ok) {
+            const createdConn = await client.query<{ id: string }>(
+              `insert into public.integration_connections
+                 (integration_kind, name, provider, status, config)
+               values ('fx_rate', 'TCMB Resmi Kur Bülteni', 'tcmb', 'enabled', '{}'::jsonb)
+               on conflict (integration_kind, name) do update set provider = excluded.provider
+               returning id::text as id`,
+            );
+            tcmbConnId = createdConn.rows?.[0]?.id ?? null;
+          }
+        }
+
+        if (tcmbConnId) {
+          const runIns = await client.query<{ id: string }>(
+            `insert into public.integration_sync_runs
+               (integration_id, started_at, finished_at, watermark_from, watermark_to,
+                status, fetched_count, upserted_count)
+             values ($1::uuid, now(), now(), $2::timestamptz, $2::timestamptz,
+                     'succeeded', $3, $4)
+             returning id::text as id`,
+            [tcmbConnId, `${bulletinDate}T15:30:00+03:00`, fetched.rates.length, inserted],
+          );
+          syncRunId = runIns.rows?.[0]?.id ?? null;
+
+          if (syncRunId) {
+            const payloadEnvelope = JSON.stringify({
+              provider: "tcmb",
+              bulletinDate,
+              queriedDate,
+              rateDate: fetched.rateDate,
+              rateCount: fetched.rates.length,
+              payloadSha256,
+              rawXml,
+            });
+            const rawIns = await client.query<{ id: string }>(
+              `insert into public.integration_raw_payloads
+                 (sync_run_id, resource_type, external_id, external_updated_at, payload_sha256, payload_json)
+               values ($1::uuid, 'tcmb_bulletin', $2, $3::timestamptz, $4, $5::jsonb)
+               on conflict (resource_type, external_id, payload_sha256) do nothing
+               returning id::text as id`,
+              [
+                syncRunId,
+                bulletinDate,
+                `${bulletinDate}T15:30:00+03:00`,
+                payloadSha256,
+                payloadEnvelope,
+              ],
+            );
+            rawPayloadId = rawIns.rows?.[0]?.id ?? null;
+            if (!rawPayloadId) {
+              const existingRaw = await client.query<{ id: string }>(
+                `select id::text as id
+                   from public.integration_raw_payloads
+                  where resource_type = 'tcmb_bulletin'
+                    and external_id = $1
+                    and payload_sha256 = $2
+                  limit 1`,
+                [bulletinDate, payloadSha256],
+              );
+              rawPayloadId = existingRaw.rows?.[0]?.id ?? null;
+            }
+          }
+        }
+
+        await client.query("release savepoint tcmb_raw_vault_sp").catch(() => undefined);
+      } catch {
+        if (spArmed) {
+          await client.query("rollback to savepoint tcmb_raw_vault_sp").catch(() => undefined);
+          await client.query("release savepoint tcmb_raw_vault_sp").catch(() => undefined);
+        }
+      }
+    }
+
     await audit(client, {
-      actor: actorId, action: "import_fx_rates",
+      actor: cleanActorId, action: "import_fx_rates",
       entityTable: "fx_rate_snapshots", entityId: null,
       after: {
         source: provider.source,
@@ -106,6 +232,10 @@ export async function importRates(
         queriedDate,
         inserted,
         skipped,
+        payloadSha256,
+        sourceRefSha256: `sha256=${payloadSha256}`,
+        rawPayloadId,
+        syncRunId,
         // Recorded explicitly: this reads a published bulletin, it does not open a live feed.
         liveFeed: false, automated: false,
       },
@@ -120,7 +250,7 @@ export async function importRates(
 
   let revaluedCount = 0;
   if (inserted > 0 && !options?.skipLedgerRevaluation) {
-    const rev = await revalueProvisionalFxEntries(pool, actorId).catch((err: unknown) => {
+    const rev = await revalueProvisionalFxEntries(pool, cleanActorId ?? "").catch((err: unknown) => {
       if (isMissingSchemaError(err)) return { revaluedCount: 0, stillProvisionalCount: 0 };
       throw err;
     });
@@ -135,6 +265,9 @@ export async function importRates(
     inserted,
     skipped,
     revaluedCount,
+    payloadSha256,
+    rawPayloadId,
+    syncRunId,
   };
 }
 

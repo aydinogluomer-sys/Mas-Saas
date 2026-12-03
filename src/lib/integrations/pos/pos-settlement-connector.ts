@@ -10,6 +10,10 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
+import {
+  cleanUuidOrNull,
+  resolveActiveIntegrationEntityScope,
+} from "@/lib/integrations/cross-source-guards";
 import { normalizeParasutCurrency } from "@/lib/integrations/parasut/mappers";
 import {
   defaultHttpClient,
@@ -359,6 +363,7 @@ async function resolvePosCashAccountId(
   client: PoolClient,
   provider: string,
   configuredCashAccountId: string | null,
+  legalEntityId: string | null,
 ): Promise<string | null> {
   if (configuredCashAccountId) return configuredCashAccountId;
 
@@ -375,12 +380,27 @@ async function resolvePosCashAccountId(
 
   const fallbackAcct = await client.query<{ id: string }>(
     `select id::text
-       from public.cash_accounts
-      where is_active = true
-      order by case when account_type = 'bank' then 0 else 1 end, created_at asc
-      limit 1`,
+       from public.cash_accounts ca
+      where ca.is_active = true
+        and (
+          $1::uuid is null
+          or ca.legal_entity_id = $1::uuid
+          or (
+            ca.legal_entity_id is null
+            and exists (
+              select 1 from public.legal_entities le
+               where le.id = $1::uuid and le.is_default = true
+            )
+          )
+        )
+      order by case when ca.account_type in ('bank', 'bank_account') then 0 else 1 end, ca.created_at asc
+      limit 2`,
+    [cleanUuidOrNull(legalEntityId)],
   );
-  return fallbackAcct.rows[0]?.id ?? null;
+  if ((fallbackAcct.rows ?? []).length === 1) {
+    return fallbackAcct.rows[0].id;
+  }
+  return null;
 }
 
 async function resolveOrCreatePosSyncRun(
@@ -452,11 +472,13 @@ export async function persistPosSettlementBatches(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const entityScope = await resolveActiveIntegrationEntityScope(client);
 
     const cashAccountId = await resolvePosCashAccountId(
       client,
       normalizedProvider,
       params.cashAccountId ?? null,
+      entityScope.legalEntityId,
     );
     if (!cashAccountId) {
       await client.query("rollback");

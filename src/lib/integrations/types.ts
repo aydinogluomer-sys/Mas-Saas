@@ -178,6 +178,10 @@ export interface SyncOutcome {
   skipped: number | null;
   stagedParties?: number;
   syncRunId?: string;
+  partial?: boolean;
+  conflictCount?: number;
+  unmappedExternalAccounts?: string[];
+  warnings?: string[];
   error?: string;
   permanent?: boolean;
 }
@@ -234,4 +238,33 @@ export function readCredential(envVarName: string | null): string | null {
   if (!envVarName || !isAllowedCredentialEnvVar(envVarName)) return null;
   const value = process.env[envVarName];
   return value && value.length > 0 ? value : null;
+}
+
+/**
+ * Checks whether the required credential(s) for an integration connection are present in the
+ * allowed environment seam without ever exposing secret values. Public bulletins (`fx_rate` / TCMB)
+ * require no secret and always return `true`.
+ */
+export function hasConnectionCredentialConfigured(conn: {
+  integrationKind: IntegrationKind;
+  provider: string | null;
+  credentialEnvVar: string | null;
+}): boolean {
+  if (conn.integrationKind === "fx_rate") return true;
+  if (conn.credentialEnvVar && readCredential(conn.credentialEnvVar) !== null) {
+    return true;
+  }
+  if (
+    conn.integrationKind === "accounting" &&
+    (conn.provider ?? "").trim().toLowerCase() === "parasut"
+  ) {
+    return Boolean(
+      readCredential("PARASUT_COMPANY_ID") &&
+        readCredential("PARASUT_CLIENT_ID") &&
+        readCredential("PARASUT_CLIENT_SECRET") &&
+        readCredential("PARASUT_USERNAME") &&
+        readCredential("PARASUT_PASSWORD"),
+    );
+  }
+  return false;
 }

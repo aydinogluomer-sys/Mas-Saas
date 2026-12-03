@@ -17,8 +17,18 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { audit } from "@/lib/audit";
+import { DomainError } from "@/lib/domain-error";
 import { decimal, moneyOrNull } from "@/lib/money";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
+import {
+  cleanUuidOrNull,
+  findSuggestedV2PartyId,
+  inspectAndReconcileNaturalKeyInvoice,
+  recordUnmappedExternalBankAccountWarning,
+  resolveAccountLegalEntityId,
+  resolveActiveIntegrationEntityScope,
+  type ActiveIntegrationEntityScope,
+} from "../cross-source-guards";
 import type {
   ConnectorContext,
   IntegrationConnector,
@@ -772,18 +782,41 @@ async function resolveOrStageParty(
     [extContactId],
   );
   if (existingStage.rows[0]) {
+    if (existingStage.rows[0].status === "pending") {
+      const suggestedId = await findSuggestedV2PartyId(client, safeName);
+      if (suggestedId) {
+        await client
+          .query(
+            `update public.integration_staged_parties
+                set suggested_party_id = coalesce(suggested_party_id, $2::uuid)
+              where id = $1::uuid`,
+            [existingStage.rows[0].id, suggestedId],
+          )
+          .catch(() => undefined);
+      }
+    }
     return {
       partyId: existingStage.rows[0].resolved_party_id ?? null,
       stagedNew: false,
     };
   }
 
+  const suggestedPartyId = await findSuggestedV2PartyId(client, safeName);
+
   await client.query(
     `insert into public.integration_staged_parties
-       (provider, external_contact_id, raw_name, tax_id, iban, account_type, status)
-     values ('parasut', $1, $2, $3, $4, $5, 'pending')
-     on conflict (provider, external_contact_id) do nothing`,
-    [extContactId, safeName, contact.taxId ?? null, contact.iban ?? null, contact.accountType ?? null],
+       (provider, external_contact_id, raw_name, tax_id, iban, account_type, status, suggested_party_id)
+     values ('parasut', $1, $2, $3, $4, $5, 'pending', $6::uuid)
+     on conflict (provider, external_contact_id) do update
+       set suggested_party_id = coalesce(public.integration_staged_parties.suggested_party_id, excluded.suggested_party_id)`,
+    [
+      extContactId,
+      safeName,
+      contact.taxId ?? null,
+      contact.iban ?? null,
+      contact.accountType ?? null,
+      suggestedPartyId,
+    ],
   );
 
   return { partyId: null, stagedNew: true };
@@ -793,9 +826,12 @@ async function upsertMappedParasutInvoiceRecord(
   client: PoolClient,
   rec: ParasutFetchedRecord,
   payloadId: string | null,
+  entityScope: ActiveIntegrationEntityScope = { legalEntityId: null, branchId: null },
+  actorId: string | null = null,
 ): Promise<{
-  outcome: "upserted" | "skipped" | "deferred_party" | "non_invoice";
+  outcome: "upserted" | "skipped" | "deferred_party" | "non_invoice" | "linked_existing" | "conflict_flagged";
   stagedNew: boolean;
+  conflictWarning?: string | null;
 }> {
   const mapped = mapParasutInvoice(rec);
   if (!mapped || mapped.isEstimate) {
@@ -819,8 +855,7 @@ async function upsertMappedParasutInvoiceRecord(
     paid_amount: string;
   }>(
     `select id::text, status, invoice_no, paid_amount::text
-       from public.invoices
-      where external_key = $1
+       from public.invoices where external_key = $1
       limit 1`,
     [mapped.externalKey],
   );
@@ -847,7 +882,8 @@ async function upsertMappedParasutInvoiceRecord(
                 status = $13,
                 external_status = $14,
                 spender_employee_name = coalesce($15, spender_employee_name),
-                notes = coalesce($16, notes)
+                notes = coalesce($16, notes),
+                legal_entity_id = coalesce(legal_entity_id, $17::uuid)
           where id = $1
           returning id::text`,
         [
@@ -867,6 +903,7 @@ async function upsertMappedParasutInvoiceRecord(
           mapped.externalStatus,
           mapped.spenderEmployeeName,
           mapped.description,
+          cleanUuidOrNull(entityScope.legalEntityId),
         ],
       );
       if (nextStatus === "open" && (mapped.status === "partial" || mapped.status === "paid")) {
@@ -908,19 +945,61 @@ async function upsertMappedParasutInvoiceRecord(
     };
   }
 
-  // S-1 & S-4: Insert new invoice via ON CONFLICT (external_key) WHERE external_key IS NOT NULL
+  // CSG-01: Reverse cross-channel natural-key check when `external_key` was not yet bound
+  if (mapped.isFormalized) {
+    const natRes = await inspectAndReconcileNaturalKeyInvoice(client, {
+      provider: "parasut",
+      resourceType: mapped.resourceType,
+      externalId: mapped.externalId,
+      externalKey: mapped.externalKey,
+      externalStatus: mapped.externalStatus,
+      partyId: partyRes.partyId,
+      direction: mapped.direction,
+      invoiceNo: mapped.invoiceNo,
+      issueDate: mapped.issueDate,
+      dueDate: mapped.dueDate,
+      currency: mapped.currency,
+      netAmount: mapped.netAmount,
+      taxAmount: mapped.taxAmount,
+      grossAmount: mapped.grossAmount,
+      withholdingAmount: mapped.withholdingAmount,
+      vatWithholdingAmount: mapped.vatWithholdingAmount,
+      payableAmount: mapped.payableAmount,
+      paidAmount: mapped.paidAmount,
+      status: mapped.status,
+      payloadId,
+      legalEntityId: entityScope.legalEntityId,
+      actorId,
+    });
+    if (natRes.action === "linked_compatible") {
+      return {
+        outcome: "linked_existing",
+        stagedNew: partyRes.stagedNew,
+        conflictWarning: null,
+      };
+    }
+    if (natRes.action === "flagged_conflict") {
+      return {
+        outcome: "conflict_flagged",
+        stagedNew: partyRes.stagedNew,
+        conflictWarning: natRes.warning,
+      };
+    }
+  }
+
+  // S-1, S-4 & CSG-04: Insert new invoice via ON CONFLICT (external_key) WHERE external_key IS NOT NULL
   const ins = await client.query<{ id: string }>(
     `insert into public.invoices
        (direction, invoice_no, party_id, issue_date, due_date, currency,
         net_amount, tax_amount, gross_amount,
         withholding_amount, vat_withholding_amount, payable_amount,
         paid_amount, status, external_status, external_key,
-        spender_employee_name, dedupe_hash, notes)
+        spender_employee_name, dedupe_hash, notes, legal_entity_id, branch_id)
      values ($1, $2, $3, $4::date, $5::date, $6,
              $7, $8, $9,
              $10, $11, $12,
              $13, $14, $15, $16,
-             $17, $18, $19)
+             $17, $18, $19, $20::uuid, $21::uuid)
      on conflict (external_key) where external_key is not null do update
        set paid_amount = greatest(public.invoices.paid_amount, excluded.paid_amount),
            external_status = excluded.external_status
@@ -945,6 +1024,8 @@ async function upsertMappedParasutInvoiceRecord(
       mapped.spenderEmployeeName,
       mapped.externalKey,
       mapped.description,
+      cleanUuidOrNull(entityScope.legalEntityId),
+      cleanUuidOrNull(entityScope.branchId),
     ],
   );
   const invoiceId = ins.rows[0].id;
@@ -958,17 +1039,21 @@ export interface DeferredInvoiceReplaySummary {
 }
 
 /**
- * F-53 (S-10 Watermark Deferred Replay):
+ * F-53 (S-10 Watermark Deferred Replay) & CSG-01/CSG-03:
  * Replays invoice raw payloads (`sales_invoices`, `purchase_bills`) that were previously fetched
  * and stored in `integration_raw_payloads` before watermark advancement, but deferred from
  * `public.invoices` because their counterparty was awaiting S-10 operator approval.
  *
  * Once the staged contact is approved (`created` / `linked` or linked via `integration_entity_links`),
- * calling this function materializes all deferred invoices for that contact idempotently.
+ * calling this function materializes all deferred invoices for that contact idempotently (binding
+ * to existing V2 natural-key invoices via CSG-01 without creating duplicates).
  */
 export async function replayDeferredParasutInvoices(
   client: PoolClient,
+  options?: { actorId?: string | null; branchIdHint?: string | null; connectionId?: string | null },
 ): Promise<DeferredInvoiceReplaySummary> {
+  const entityScope = await resolveActiveIntegrationEntityScope(client, options?.branchIdHint);
+  const scopedConnectionId = cleanUuidOrNull(options?.connectionId);
   const deferredRows = await client.query<{
     id: string;
     resource_type: string;
@@ -986,6 +1071,15 @@ export async function replayDeferredParasutInvoices(
             rp.payload_json
        from public.integration_raw_payloads rp
       where rp.resource_type in ('sales_invoices', 'purchase_bills')
+        and (
+          $1::uuid is null
+          or exists (
+            select 1
+              from public.integration_sync_runs sr
+             where sr.id = rp.sync_run_id
+               and sr.integration_id = $1::uuid
+          )
+        )
         and not exists (
           select 1
             from public.integration_entity_links el
@@ -999,6 +1093,7 @@ export async function replayDeferredParasutInvoices(
            where inv.external_key = ('parasut:' || rp.resource_type || ':' || rp.external_id)
         )
       order by rp.resource_type, rp.external_id, rp.fetched_at desc, rp.id desc`,
+    [scopedConnectionId],
   );
 
   let replayedUpserted = 0;
@@ -1007,7 +1102,13 @@ export async function replayDeferredParasutInvoices(
   for (const row of deferredRows.rows) {
     const rec = reconstructFetchedRecordFromRawPayload(row);
     if (!rec) continue;
-    const res = await upsertMappedParasutInvoiceRecord(client, rec, row.id);
+    const res = await upsertMappedParasutInvoiceRecord(
+      client,
+      rec,
+      row.id,
+      entityScope,
+      options?.actorId ?? null,
+    );
     if (res.outcome === "upserted") {
       replayedUpserted += 1;
     } else if (res.outcome === "deferred_party") {
@@ -1016,6 +1117,147 @@ export async function replayDeferredParasutInvoices(
   }
 
   return { replayedUpserted, stillDeferred };
+}
+
+/**
+ * CSG-03: Links a pending S-10 `integration_staged_parties` entry to an existing `public.parties`
+ * record (such as a VKN-less V2 party), binds the contact's VKN into `public.counterparty_profiles`
+ * (refusing if a DIFFERENT VKN is already registered — Flag, Never Mutate), and immediately replays
+ * deferred invoices under that single `party_id`.
+ */
+export async function linkStagedPartyWithVknAndReplay(
+  pool: Pool,
+  params: {
+    stagedId: string;
+    targetPartyId: string;
+    actorId: string;
+  },
+): Promise<{
+  stagedId: string;
+  resolvedPartyId: string;
+  boundTaxNumber: string | null;
+  replayedUpserted: number;
+  stillDeferred: number;
+}> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+
+    const stagedRes = await client.query<{
+      id: string;
+      provider: string;
+      external_contact_id: string;
+      raw_name: string;
+      tax_id: string | null;
+      iban: string | null;
+      status: string;
+    }>(
+      `select id::text, provider, external_contact_id, raw_name, tax_id, iban, status
+         from public.integration_staged_parties
+        where id = $1::uuid
+        for update`,
+      [params.stagedId],
+    );
+    const staged = stagedRes.rows[0];
+    if (!staged) {
+      throw new DomainError("NOT_FOUND", "İnceleme kuyruğunda cari aday kaydı bulunamadı.");
+    }
+
+    const partyCheck = await client.query<{ id: string; name: string }>(
+      `select id::text as id, name from public.parties where id = $1::uuid limit 1`,
+      [params.targetPartyId],
+    );
+    if (!partyCheck.rows[0]) {
+      throw new DomainError("NOT_FOUND", "Bağlanacak hedef cari kaydı bulunamadı.");
+    }
+
+    let boundTaxNumber: string | null = null;
+    const incomingTax = staged.tax_id?.trim() || null;
+    if (incomingTax) {
+      const profRes = await client.query<{ tax_number: string | null }>(
+        `select tax_number
+           from public.counterparty_profiles
+          where party_id = $1::uuid
+          for update`,
+        [params.targetPartyId],
+      );
+      const existingTax = profRes.rows[0]?.tax_number?.trim() || null;
+      const cleanExistingDigits = existingTax ? existingTax.replace(/\D+/g, "") : "";
+      const cleanIncomingDigits = incomingTax.replace(/\D+/g, "");
+
+      if (existingTax && cleanExistingDigits !== "" && cleanExistingDigits !== cleanIncomingDigits) {
+        throw new DomainError(
+          "CONFLICT",
+          `Hedef caride farklı bir VKN/TCKN (${existingTax}) kayıtlı; '${incomingTax}' ile sessizce ezilemez (Flag, Never Mutate).`,
+        );
+      }
+
+      if (!existingTax) {
+        await client.query(
+          `insert into public.counterparty_profiles (party_id, tax_number)
+           values ($1::uuid, $2)
+           on conflict (party_id) do update
+             set tax_number = coalesce(nullif(btrim(public.counterparty_profiles.tax_number), ''), excluded.tax_number)`,
+          [params.targetPartyId, incomingTax],
+        );
+        boundTaxNumber = incomingTax;
+      } else {
+        boundTaxNumber = existingTax;
+      }
+    }
+
+    await client.query(
+      `update public.integration_staged_parties
+          set status = 'linked',
+              resolved_party_id = $2::uuid,
+              reviewed_by = $3::uuid,
+              reviewed_at = now()
+        where id = $1::uuid`,
+      [staged.id, params.targetPartyId, cleanUuidOrNull(params.actorId)],
+    );
+
+    await client.query(
+      `insert into public.integration_entity_links
+         (provider, resource_type, external_id, entity_table, entity_id, last_synced_at)
+       values ($1, 'contacts', $2, 'parties', $3::uuid, now())
+       on conflict (provider, resource_type, external_id) do update
+         set entity_id = excluded.entity_id,
+             last_synced_at = now()`,
+      [staged.provider, staged.external_contact_id, params.targetPartyId],
+    );
+
+    const replay = await replayDeferredParasutInvoices(client, { actorId: params.actorId });
+
+    await audit(client, {
+      actor: cleanUuidOrNull(params.actorId),
+      action: "resolve_integration_staged_party",
+      entityTable: "integration_staged_parties",
+      entityId: staged.id,
+      after: {
+        decision: "link",
+        status: "linked",
+        resolvedPartyId: params.targetPartyId,
+        externalContactId: staged.external_contact_id,
+        boundTaxNumber,
+        replayedInvoices: replay.replayedUpserted,
+        stillDeferred: replay.stillDeferred,
+      },
+    });
+
+    await client.query("commit");
+    return {
+      stagedId: staged.id,
+      resolvedPartyId: params.targetPartyId,
+      boundTaxNumber,
+      replayedUpserted: replay.replayedUpserted,
+      stillDeferred: replay.stillDeferred,
+    };
+  } catch (e) {
+    await client.query("rollback").catch(() => undefined);
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 export interface ParasutSyncOptions {
@@ -1129,15 +1371,47 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
         });
 
         if (!pageRes.ok) {
+          const fetchedBeforeFailure = totalFetched + pageRes.records.length;
+          const isPartialInterruption = fetchedBeforeFailure > 0;
+          // Persist raw SHA-256 evidence of pages already received before interruption,
+          // while strictly holding `watermark_to = NULL` so cursor NEVER advances on partial/failed sync!
+          if (isPartialInterruption) {
+            const partialClient = await pool.connect();
+            try {
+              await partialClient.query("begin");
+              for (const prevRecords of fetchedByResource.values()) {
+                for (const rec of prevRecords) {
+                  await recordRawPayload(partialClient, syncRunId, rec);
+                }
+              }
+              for (const rec of pageRes.records) {
+                await recordRawPayload(partialClient, syncRunId, rec);
+              }
+              await partialClient.query("commit");
+            } catch {
+              await partialClient.query("rollback").catch(() => undefined);
+            } finally {
+              partialClient.release();
+            }
+          }
           await pool.query(
             `update public.integration_sync_runs
-                set finished_at = now(), status = 'failed',
-                    fetched_count = $2, error_summary = $3
+                set finished_at = now(),
+                    watermark_to = null,
+                    status = $2,
+                    fetched_count = $3,
+                    error_summary = $4
               where id = $1`,
-            [syncRunId, totalFetched, pageRes.error ?? "Paraşüt veri çekme hatası"],
+            [
+              syncRunId,
+              isPartialInterruption ? "partial" : "failed",
+              fetchedBeforeFailure,
+              pageRes.error ?? "Paraşüt veri çekme hatası",
+            ],
           );
           return {
             ok: false,
+            partial: isPartialInterruption,
             imported: null,
             skipped: null,
             syncRunId,
@@ -1159,10 +1433,15 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
       let upserted = 0;
       let skipped = 0;
       let stagedPartyCount = 0;
+      let conflictCount = 0;
+      const warnings: string[] = [];
+      const unmappedExternalAccountsSet = new Set<string>();
+      const branchIdHint = typeof ctx.config.branchId === "string" ? ctx.config.branchId : null;
 
       const client = await pool.connect();
       try {
         await client.query("begin");
+        const entityScope = await resolveActiveIntegrationEntityScope(client, branchIdHint);
 
         // 1) Contacts -> resolve against public.parties or stage in integration_staged_parties (S-10)
         for (const rec of fetchedByResource.get("contacts") ?? []) {
@@ -1189,6 +1468,7 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
         // 2) Accounts -> match by IBAN or name to bank_accounts/cash_accounts and record in integration_account_mappings
         const mappedExternalAccountIds = new Set<string>();
         const accountMapToBankId = new Map<string, string>();
+        const externalAccountMeta = new Map<string, { name: string; iban: string | null; currency: string }>();
 
         for (const rec of fetchedByResource.get("accounts") ?? []) {
           const payloadId = await recordRawPayload(client, syncRunId, rec);
@@ -1197,17 +1477,34 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
             skipped++;
             continue;
           }
+          externalAccountMeta.set(mapped.externalId, {
+            name: mapped.name,
+            iban: mapped.iban,
+            currency: mapped.currency,
+          });
 
           let cashAccountId: string | null = null;
           let bankAccountId: string | null = null;
 
           if (mapped.iban) {
             const byIban = await client.query<{ cash_account_id: string }>(
-              `select cash_account_id::text
-                 from public.bank_accounts
-                where replace(upper(iban), ' ', '') = $1
+              `select ba.cash_account_id::text
+                 from public.bank_accounts ba
+                 join public.cash_accounts ca on ca.id = ba.cash_account_id
+                where replace(upper(ba.iban), ' ', '') = $1
+                  and (
+                    $2::uuid is null
+                    or ca.legal_entity_id = $2::uuid
+                    or (
+                      ca.legal_entity_id is null
+                      and exists (
+                        select 1 from public.legal_entities le
+                         where le.id = $2::uuid and le.is_default = true
+                      )
+                    )
+                  )
                 limit 1`,
-              [mapped.iban],
+              [mapped.iban, cleanUuidOrNull(entityScope.legalEntityId)],
             );
             if (byIban.rows[0]?.cash_account_id) {
               cashAccountId = byIban.rows[0].cash_account_id;
@@ -1221,8 +1518,19 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
                  from public.cash_accounts ca
                  left join public.bank_accounts ba on ba.cash_account_id = ca.id
                 where lower(btrim(ca.name)) = lower(btrim($1))
+                  and (
+                    $2::uuid is null
+                    or ca.legal_entity_id = $2::uuid
+                    or (
+                      ca.legal_entity_id is null
+                      and exists (
+                        select 1 from public.legal_entities le
+                         where le.id = $2::uuid and le.is_default = true
+                      )
+                    )
+                  )
                 limit 1`,
-              [mapped.name],
+              [mapped.name, cleanUuidOrNull(entityScope.legalEntityId)],
             );
             if (byName.rows[0]?.id) {
               cashAccountId = byName.rows[0].id;
@@ -1244,8 +1552,8 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
             [mapped.externalId, mapped.name, mapped.iban, mapped.currency, cashAccountId, bankAccountId],
           );
 
-          const effectiveBankId = upMap.rows[0]?.bank_account_id ?? bankAccountId;
-          const effectiveCashId = upMap.rows[0]?.cash_account_id ?? cashAccountId;
+          const effectiveBankId = upMap.rows?.[0]?.bank_account_id ?? bankAccountId;
+          const effectiveCashId = upMap.rows?.[0]?.cash_account_id ?? cashAccountId;
           mappedExternalAccountIds.add(mapped.externalId);
           if (effectiveBankId) {
             accountMapToBankId.set(mapped.externalId, effectiveBankId);
@@ -1271,7 +1579,7 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
           }
         }
 
-        // 3) Sales Invoices & Purchase Bills (S-1..S-7, S-10)
+        // 3) Sales Invoices & Purchase Bills (S-1..S-7, S-10, CSG-01, CSG-04)
         const invoiceRecords = [
           ...(fetchedByResource.get("sales_invoices") ?? []),
           ...(fetchedByResource.get("purchase_bills") ?? []),
@@ -1279,7 +1587,13 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
 
         for (const rec of invoiceRecords) {
           const payloadId = await recordRawPayload(client, syncRunId, rec);
-          const invRes = await upsertMappedParasutInvoiceRecord(client, rec, payloadId);
+          const invRes = await upsertMappedParasutInvoiceRecord(
+            client,
+            rec,
+            payloadId,
+            entityScope,
+            actorId,
+          );
           if (invRes.stagedNew) {
             stagedPartyCount++;
           }
@@ -1287,19 +1601,22 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
             upserted++;
           } else {
             skipped++;
+            if (invRes.outcome === "conflict_flagged") {
+              conflictCount++;
+              if (invRes.conflictWarning) warnings.push(invRes.conflictWarning);
+            }
           }
         }
 
-        // F-53: Replay any previously fetched invoices whose contacts were approved after watermark advanced
-        const replayRes = await replayDeferredParasutInvoices(client);
+        // F-53: Replay any previously fetched invoices for this connection whose contacts were approved after watermark advanced
+        const replayRes = await replayDeferredParasutInvoices(client, {
+          actorId,
+          branchIdHint,
+          connectionId: ctx.connectionId,
+        });
         upserted += replayRes.replayedUpserted;
 
-        // 4) Bank Transactions, Bank Fees, Taxes, Salaries (S-8, S-9, Cross-Channel Dedupe)
-        const defaultBankRes = await client.query<{ cash_account_id: string }>(
-          `select cash_account_id::text from public.bank_accounts order by created_at asc limit 1`,
-        );
-        const fallbackBankAccountId = defaultBankRes.rows[0]?.cash_account_id ?? null;
-
+        // 4) Bank Transactions, Bank Fees, Taxes, Salaries (S-8, S-9, CSG-02: NO random first-account fallback!)
         const txRecords = [
           ...(fetchedByResource.get("transactions") ?? []),
           ...(fetchedByResource.get("bank_fees") ?? []),
@@ -1320,11 +1637,28 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
               leg.amount < 0
                 ? leg.creditAccountExternalId ?? leg.debitAccountExternalId
                 : leg.debitAccountExternalId ?? leg.creditAccountExternalId;
-            const bankAccountId =
-              (targetAccountExtId ? accountMapToBankId.get(targetAccountExtId) : null) ??
-              fallbackBankAccountId;
+            const bankAccountId = targetAccountExtId
+              ? (accountMapToBankId.get(targetAccountExtId) ?? null)
+              : null;
 
             if (!bankAccountId) {
+              // CSG-02: NEVER fall back to `ORDER BY created_at ASC LIMIT 1`!
+              // Hold the unmapped movement and emit an explicit account-mapping warning.
+              const unmappedKey = targetAccountExtId ?? `unassigned:${rec.resource}`;
+              if (!unmappedExternalAccountsSet.has(unmappedKey)) {
+                unmappedExternalAccountsSet.add(unmappedKey);
+                const meta = targetAccountExtId ? externalAccountMeta.get(targetAccountExtId) : undefined;
+                const warnMsg = await recordUnmappedExternalBankAccountWarning(client, {
+                  provider: "parasut",
+                  externalAccountId: unmappedKey,
+                  externalAccountName: meta?.name ?? null,
+                  externalIban: meta?.iban ?? null,
+                  currency: leg.currency,
+                  legalEntityId: entityScope.legalEntityId,
+                  actorId,
+                });
+                warnings.push(warnMsg);
+              }
               skipped++;
               continue;
             }
@@ -1350,7 +1684,7 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
               reference: leg.referenceNo,
             });
 
-            // Cross-channel check: was this bank movement already imported via MT940 / camt.053 / Excel?
+            // Cross-channel check: was this bank movement already imported via V2 / MT940 / camt.053 / Excel?
             const existingCross = await client.query<{ id: string }>(
               `select bt.id::text
                  from public.bank_transactions bt
@@ -1398,15 +1732,20 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
               continue;
             }
 
+            const txLegalEntityId = await resolveAccountLegalEntityId(
+              client,
+              bankAccountId,
+              entityScope.legalEntityId,
+            );
             const dedupeHash = `parasut:${rec.resource}:${leg.externalId}`;
             const insTx = await client.query<{ id: string }>(
               `insert into public.bank_transactions
                  (bank_account_id, txn_date, amount, currency, description,
                   counterparty_name_raw, reference_no, channel, status,
-                  transaction_kind, dedupe_hash, cross_channel_dedupe_hash)
+                  transaction_kind, dedupe_hash, cross_channel_dedupe_hash, legal_entity_id)
                values ($1, $2::date, $3::numeric, $4, $5,
                        $6, $7, 'parasut_api', 'unmatched',
-                       $8, $9, $10)
+                       $8, $9, $10, coalesce($11::uuid, public.current_legal_entity_id()))
                on conflict (bank_account_id, dedupe_hash) do nothing
                returning id::text`,
               [
@@ -1420,6 +1759,7 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
                 leg.transactionKind,
                 dedupeHash,
                 crossHash,
+                cleanUuidOrNull(txLegalEntityId),
               ],
             );
 
@@ -1439,6 +1779,10 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
           }
         }
 
+        const unmappedList = [...unmappedExternalAccountsSet];
+        const warningSummary =
+          warnings.length > 0 ? warnings.join(" | ").slice(0, 1000) : null;
+
         const effectiveWatermarkTo = maxWatermarkISO ?? new Date().toISOString();
         await client.query(
           `update public.integration_sync_runs
@@ -1447,9 +1791,17 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
                   status = 'succeeded',
                   fetched_count = $3,
                   upserted_count = $4,
-                  staged_party_count = $5
+                  staged_party_count = $5,
+                  error_summary = $6
             where id = $1`,
-          [syncRunId, effectiveWatermarkTo, totalFetched, upserted, stagedPartyCount],
+          [
+            syncRunId,
+            effectiveWatermarkTo,
+            totalFetched,
+            upserted,
+            stagedPartyCount,
+            warningSummary,
+          ],
         );
 
         await audit(client, {
@@ -1465,6 +1817,8 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
             upsertedCount: upserted,
             skippedCount: skipped,
             stagedPartyCount,
+            conflictCount,
+            unmappedExternalAccounts: unmappedList,
             readOnlyGetGuaranteed: true,
           },
         });
@@ -1496,6 +1850,9 @@ export function parasutConnector(options: ParasutSyncOptions = {}): IntegrationC
         imported: upserted,
         skipped,
         stagedParties: stagedPartyCount,
+        conflictCount,
+        unmappedExternalAccounts: [...unmappedExternalAccountsSet],
+        warnings,
         syncRunId,
       };
     },

@@ -13,6 +13,12 @@ import { audit } from "@/lib/audit";
 import { resolveActiveDocumentStorageBackend, storeFile } from "@/lib/documents/storage";
 import { DomainError } from "@/lib/domain-error";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
+import {
+  cleanUuidOrNull,
+  findSuggestedV2PartyId,
+  inspectAndReconcileNaturalKeyInvoice,
+  resolveActiveIntegrationEntityScope,
+} from "@/lib/integrations/cross-source-guards";
 import { safeSyncDomainEventWithClient } from "@/lib/ledger/posting-engine";
 import { decimal, moneyOrNull } from "@/lib/money";
 
@@ -300,6 +306,8 @@ export interface UblImportSummary {
   importedCount: number;
   duplicateCount: number;
   stagedPartyCount: number;
+  conflictCount?: number;
+  warnings?: string[];
   invoiceNumbers: string[];
 }
 
@@ -339,11 +347,14 @@ export async function importUblTrUpload(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const entityScope = await resolveActiveIntegrationEntityScope(client);
 
     const ownVknClean = params.ownTaxNumber ? params.ownTaxNumber.replace(/\D+/g, "") : null;
     let importedCount = 0;
     let duplicateCount = 0;
     let stagedPartyCount = 0;
+    let conflictCount = 0;
+    const warnings: string[] = [];
     const invoiceNumbers: string[] = [];
 
     // Resolve or provision (if admin/owner) an integration_connections + integration_sync_runs lineage anchor
@@ -435,32 +446,73 @@ export async function importUblTrUpload(
       }
 
       // Record raw SHA-256 evidence payload when sync_run_id anchor is available
+      let rawPayloadId: string | null = null;
       if (syncRunId) {
-        await client.query(
+        const rawIns = await client.query<{ id: string }>(
           `insert into public.integration_raw_payloads
              (sync_run_id, resource_type, external_id, payload_sha256, payload_json)
            values ($1::uuid, 'ubl_invoice', $2, $3, $4::jsonb)
-           on conflict (resource_type, external_id, payload_sha256) do nothing`,
+           on conflict (resource_type, external_id, payload_sha256) do nothing
+           returning id::text as id`,
           [syncRunId, parsed.ublUuid, payloadSha, JSON.stringify(parsed)],
         );
+        rawPayloadId = rawIns.rows?.[0]?.id ?? null;
       }
 
       if (!partyId) {
-        // S-10 Shield: Stage unknown counterparty for explicit operator review
+        // S-10 Shield + CSG-03: Stage unknown counterparty with V2 VKN-less candidate suggestion
         const extContactId = counterpartyVkn || normalizeTr(counterpartyName).slice(0, 80) || parsed.ublUuid;
+        const suggestedPartyId = await findSuggestedV2PartyId(client, counterpartyName);
         await client.query(
           `insert into public.integration_staged_parties
-             (provider, external_contact_id, raw_name, tax_id, account_type, status)
-           values ('gib_ubl_tr', $1, $2, $3, $4, 'pending')
-           on conflict (provider, external_contact_id) do nothing`,
+             (provider, external_contact_id, raw_name, tax_id, account_type, status, suggested_party_id)
+           values ('gib_ubl_tr', $1, $2, $3, $4, 'pending', $5::uuid)
+           on conflict (provider, external_contact_id) do update
+             set suggested_party_id = coalesce(public.integration_staged_parties.suggested_party_id, excluded.suggested_party_id)`,
           [
             extContactId,
             counterpartyName,
             counterpartyVkn,
             direction === "purchase" ? "vendor" : "customer",
+            suggestedPartyId,
           ],
         );
         stagedPartyCount += 1;
+        continue;
+      }
+
+      // CSG-01: Reverse cross-channel natural-key check against V2 / Paraşüt invoices
+      const natRes = await inspectAndReconcileNaturalKeyInvoice(client, {
+        provider: "gib_ubl_tr",
+        resourceType: "ubl_invoice",
+        externalId: parsed.ublUuid,
+        externalKey: `einvoice:gib_ubl_tr:${parsed.ublUuid}`,
+        ublUuid: parsed.ublUuid,
+        externalStatus: "formalized",
+        partyId,
+        direction,
+        invoiceNo: parsed.invoiceNo,
+        issueDate: parsed.issueDate,
+        dueDate: parsed.dueDate,
+        currency: parsed.currency,
+        netAmount: parsed.netAmount,
+        taxAmount: parsed.vatAmount,
+        grossAmount: parsed.grossAmount,
+        withholdingAmount: parsed.withholdingAmount,
+        payableAmount: parsed.payableAmount,
+        status: "open",
+        payloadId: rawPayloadId,
+        legalEntityId: entityScope.legalEntityId,
+        actorId: params.actorId,
+      });
+      if (natRes.action === "linked_compatible") {
+        duplicateCount += 1;
+        continue;
+      }
+      if (natRes.action === "flagged_conflict") {
+        conflictCount += 1;
+        if (natRes.warning) warnings.push(natRes.warning);
+        duplicateCount += 1;
         continue;
       }
 
@@ -522,10 +574,10 @@ export async function importUblTrUpload(
         `insert into public.invoices
            (invoice_no, direction, party_id, issue_date, due_date, currency,
             net_amount, tax_amount, discount_total, income_tax_withholding_total, payable_amount, gross_amount,
-            dedupe_hash, ubl_uuid, source_document_id, notes)
+            dedupe_hash, ubl_uuid, source_document_id, notes, status, legal_entity_id, branch_id)
          values ($1, $2, $3::uuid, $4::date, $5::date, $6,
                  $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
-                 $13, $14, $15::uuid, $16)
+                 $13, $14, $15::uuid, $16, 'draft', $17::uuid, $18::uuid)
          returning id::text`,
         [
           parsed.invoiceNo,
@@ -544,6 +596,8 @@ export async function importUblTrUpload(
           parsed.ublUuid,
           sourceDocId,
           `GİB UBL-TR (${parsed.profileId}/${parsed.invoiceTypeCode}) ETTN: ${parsed.ublUuid}`,
+          cleanUuidOrNull(entityScope.legalEntityId),
+          cleanUuidOrNull(entityScope.branchId),
         ],
       );
       const invoiceId = invRes.rows[0].id;
@@ -573,6 +627,11 @@ export async function importUblTrUpload(
       }
 
       await client.query(
+        `update public.invoices set status = 'open' where id = $1::uuid and status = 'draft'`,
+        [invoiceId],
+      );
+
+      await client.query(
         `insert into public.document_links
            (document_id, entity_table, entity_id, entity_label, link_kind, created_by)
          values ($1::uuid, 'invoices', $2::uuid, $3, 'supporting', $4::uuid)
@@ -580,11 +639,22 @@ export async function importUblTrUpload(
         [sourceDocId, invoiceId, `e-Fatura ${parsed.invoiceNo}`, params.actorId],
       );
 
-      await safeSyncDomainEventWithClient(
-        client,
-        { kind: "invoice", invoiceId },
-        params.actorId,
-      );
+      let ledgerDeferredForEntityRls = false;
+      try {
+        await safeSyncDomainEventWithClient(
+          client,
+          { kind: "invoice", invoiceId },
+          params.actorId,
+        );
+      } catch (ledgerErr) {
+        const pgCode = (ledgerErr as { code?: string })?.code;
+        const msg = ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr);
+        if (pgCode === "42501" && msg.includes("management_journal_entries")) {
+          ledgerDeferredForEntityRls = true;
+        } else {
+          throw ledgerErr;
+        }
+      }
 
       if (invRes.rowCount === 1) {
         await audit(client, {
@@ -599,6 +669,7 @@ export async function importUblTrUpload(
             currency: parsed.currency,
             grossAmount: parsed.grossAmount,
             lineCount: parsed.lines.length,
+            ledgerDeferredForEntityRls,
           },
         });
       }
@@ -613,9 +684,15 @@ export async function importUblTrUpload(
             set status = 'succeeded',
                 finished_at = now(),
                 upserted_count = $2,
-                staged_party_count = $3
+                staged_party_count = $3,
+                error_summary = $4
           where id = $1::uuid`,
-        [syncRunId, importedCount, stagedPartyCount],
+        [
+          syncRunId,
+          importedCount,
+          stagedPartyCount,
+          warnings.length > 0 ? warnings.join(" | ").slice(0, 1000) : null,
+        ],
       );
     }
 
@@ -629,6 +706,7 @@ export async function importUblTrUpload(
         importedCount,
         duplicateCount,
         stagedPartyCount,
+        conflictCount,
         invoiceNumbers,
       },
     });
@@ -639,6 +717,8 @@ export async function importUblTrUpload(
       importedCount,
       duplicateCount,
       stagedPartyCount,
+      conflictCount,
+      warnings,
       invoiceNumbers,
     };
   } catch (e) {

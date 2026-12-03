@@ -1,0 +1,320 @@
+{
+  "schema_version": "mas-f4.5-integrations-and-f4-gate-evidence-v1",
+  "metadata": {
+    "phase": "F4",
+    "feature": "F4.5",
+    "gate": "FAZ_F4_KAPISI",
+    "agent_roles": ["IMP-F45", "QA-CFO-F4"],
+    "title": "Salt-Okunur Entegrasyon Hattı (Paraşüt API v4 · GİB Özel Entegratör UBL-TR · Türk Açık Bankacılık CAMT.053 · POS 108 · TCMB Bülteni), Çapraz-Kaynak Kalkanları (CSG-01..CSG-05), Ek B G11 Kesinti Kurtarma ve Bağımsız Faz F4 Kapısı (F4.1 · F4.2 · F4.3 · F4.4 · FIN-03) Doğrulaması",
+    "executed_at": "2026-12-03T13:02:30+03:00",
+    "base_sha": "2d47e37895b9573a11156d76d283268ef88df542",
+    "branch": "release/production-readiness-2026-11-28",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_cluster_5432_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "ephemeral_pg16_cluster": {
+      "postgres_version": "16.14",
+      "host": "127.0.0.1",
+      "port": 55445,
+      "databases_provisioned": [
+        "mas_radar_f45_verify",
+        "mas_radar_p27_verify",
+        "mas_radar_p37_verify"
+      ],
+      "migrations_applied_per_db": 125,
+      "post_drop_pg_database_count": 0,
+      "scratch_pgdata_deleted": true
+    },
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#f4-likidite-yonetim-defteri-mutabakat",
+      "docs/production-readiness-plan.md#ek-a",
+      "docs/production-readiness-plan.md#ek-b",
+      "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md",
+      "docs/release-evidence/pr-2026-11-28/F4.4-smmm-and-four-way-reconciliation.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/integrations/types.ts",
+      "src/lib/integrations/cross-source-guards.ts",
+      "src/lib/integrations/engine.ts",
+      "src/lib/integrations/connectors.ts",
+      "src/lib/integrations/parasut/mappers.ts",
+      "src/lib/integrations/einvoice/integrator-connector.ts",
+      "src/lib/integrations/einvoice/ubl-tr-parser.ts",
+      "src/lib/integrations/open-banking/turkish-bank-connector.ts",
+      "src/lib/integrations/pos/pos-settlement-connector.ts",
+      "src/lib/fx/provider.ts",
+      "src/lib/fx/engine.ts",
+      "src/app/(dashboard)/data/integrations/actions.ts",
+      "src/app/(dashboard)/data/integrations/page.tsx",
+      "tests/integrations/f45-integrations-and-f4-gate.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F4.5-integrations-and-f4-gate.json",
+      "docs/release-evidence/pr-2026-11-28/F4.5-integrations-and-f4-gate.md"
+    ],
+    "untouched_reserved_paths": [
+      "supabase/migrations/**",
+      "src/lib/ledger/**",
+      "src/lib/reconciliation/**",
+      "src/lib/cashflow/**"
+    ]
+  },
+  "status": "PASS",
+  "f45_deliverables": {
+    "csg01_reverse_cross_channel_invoice_dedupe_and_flag_never_mutate": {
+      "status": "PASS",
+      "natural_key": "(legal_entity_id, party_id / normalized_name, direction, upper(btrim(invoice_no))) WHERE archived_at IS NULL AND status <> 'cancelled'",
+      "synthetic_draft_numbers_excluded": ["TASLAK-PARASUT-*", "TEKLIF-*", "(NUMARASIZ-*"],
+      "compatible_arrival_verified": {
+        "invoice_no": "F45GIB2026000101",
+        "gross_amount_try": 24000.0,
+        "channels_tested": ["V2_08_FATURALAR", "PARASUT_V4", "GIB_SPECIAL_INTEGRATOR_FITBULUT"],
+        "resulting_invoice_row_count": 1,
+        "resulting_management_journal_entry_count": 1,
+        "immutability_trigger_0104_respected": true,
+        "external_key_bound": "parasut:sales_invoices:ps-inv-101",
+        "ubl_uuid_bound": "10100000-0000-4000-8000-000000000101"
+      },
+      "conflicting_arrival_flag_never_mutate_verified": {
+        "invoice_no": "F45ALIS202600202",
+        "preserved_gross_amount_try": 18000.0,
+        "preserved_currency": "TRY",
+        "preserved_due_date": "2026-11-30",
+        "parasut_conflicting_gross_try": 19500.0,
+        "parasut_conflicting_due_date": "2026-12-15",
+        "einvoice_conflicting_currency": "USD",
+        "mutated_existing_invoice": false,
+        "aborted_sync_batch": false,
+        "control_alerts_check_code": "cross_source_invoice_conflict",
+        "mapping_reviews_issue_type": "cross_source_invoice_conflict"
+      }
+    },
+    "csg02_unmapped_bank_account_guard_and_bidirectional_dedupe": {
+      "status": "PASS",
+      "random_first_account_fallback_removed": [
+        "src/lib/integrations/parasut/mappers.ts",
+        "src/lib/integrations/connectors.ts",
+        "src/lib/integrations/open-banking/turkish-bank-connector.ts",
+        "src/app/(dashboard)/data/integrations/actions.ts"
+      ],
+      "unmapped_external_accounts_held": {
+        "active_mas_bank_accounts_seeded": 2,
+        "rows_written_to_first_account": 0,
+        "control_alerts_check_code": "unmapped_external_bank_account",
+        "ui_mapping_badge_rendered": "Eşleme Bekliyor (CSG-02)"
+      },
+      "bidirectional_cross_channel_dedupe_xch": {
+        "order_a_camt053_then_openbanking_and_parasut_rows": 1,
+        "order_b_parasut_then_camt053_rows": 1,
+        "secondary_bank_account_untouched_rows": 0
+      }
+    },
+    "csg03_s10_vkn_less_v2_party_candidate_matching_and_replay": {
+      "status": "PASS",
+      "turkish_suffix_stripping_verified": true,
+      "v2_party_name": "Anadolu Hassas Metal",
+      "parasut_contact_name": "ANADOLU HASSAS METAL SAN. VE TİC. A.Ş.",
+      "staged_suggested_party_matched": true,
+      "conflicting_vkn_link_refused_code": "CONFLICT",
+      "bound_tax_number_on_counterparty_profile": "6120445566",
+      "resulting_party_count": 1,
+      "resulting_invoices_under_single_party": 2,
+      "duplicate_invoices_created": 0
+    },
+    "csg04_multi_legal_entity_isolation_and_rls": {
+      "status": "PASS",
+      "secondary_entity_code": "MAS-SUB-F45",
+      "is_default": false,
+      "db_role_tested": "mas_radar_finance_operator",
+      "restrictive_policy_verified": "matches_active_legal_entity",
+      "connectors_verified": [
+        "parasutConnector",
+        "turkishBankConnector",
+        "persistPosSettlementBatches"
+      ],
+      "cross_connection_deferred_replay_isolated": true,
+      "hq_visibility_of_sub_entity_rows": 0
+    },
+    "csg05_tcmb_raw_xml_sha256_vault_and_live_probe": {
+      "status": "PASS",
+      "vault_table": "public.integration_raw_payloads",
+      "resource_type": "tcmb_bulletin",
+      "unique_constraint": "(resource_type, external_id, payload_sha256)",
+      "idempotent_second_import_raw_rows": 1,
+      "fx_rate_snapshots_source_ref_carries_sha256": true,
+      "audit_logs_carries_payload_sha256": true,
+      "ui_card_testid": "tcmb-bulletin-sha256-card",
+      "local_parasut_credentials_configured": false,
+      "live_public_tcmb_probe": {
+        "endpoint": "https://www.tcmb.gov.tr/kurlar/today.xml",
+        "ok": true,
+        "bulletin_date": "2026-12-02",
+        "rate_count": 22,
+        "payload_sha256": "746245733728beedd0bb68b4dc584302dad384d1b74d6e98a5b4ccd7c7f2d15a",
+        "usd_selling_try": 50.8592,
+        "eur_selling_try": 55.2432,
+        "reflected_in_fx_exposure_summary": true
+      }
+    },
+    "resilience_partial_sync_and_g11_recovery": {
+      "status": "PASS",
+      "parasut_read_only_get_enforced": true,
+      "two_page_partial_sync": {
+        "page2_failure_status": "partial",
+        "watermark_advanced_on_failure": false,
+        "partial_invoices_committed": 0,
+        "subsequent_recovery_imported": 2,
+        "subsequent_watermark_to": "2026-11-15T11:00:00Z"
+      },
+      "g11_worker_crash_and_429_recovery": {
+        "duplicate_enqueue_prevented": true,
+        "stale_running_job_reaped": 1,
+        "http_429_sets_connection_status": "error",
+        "freshness_never_fabricates_zero_minutes": true,
+        "frozen_13w_snapshot_preserved_during_outage": true,
+        "recovery_transitions_error_to_enabled_cleanly": true,
+        "final_job_status": "succeeded",
+        "resulting_business_invoice_count": 1
+      },
+      "production_bugs_caught_and_fixed_during_pg16_verification": [
+        "src/lib/integrations/engine.ts: markSuccess transitioned last_error=null without resetting status='error'->'enabled', violating PostgreSQL 23514 integration_connections_error_has_reason on G11 recovery.",
+        "src/lib/integrations/einvoice/integrator-connector.ts & ubl-tr-parser.ts: inserted public.invoices with status='open' before inserting public.invoice_lines, tripping migration 0045 invoice_lines_immutability_guard on real PostgreSQL 16.",
+        "src/lib/integrations/parasut/mappers.ts: replayDeferredParasutInvoices scanned integration_raw_payloads globally without scoping to integration_id, risking cross-entity replay under CSG-04.",
+        "src/lib/integrations/cross-source-guards.ts: stripTurkishCorporateSuffixes folded Turkish 'ş' before stripping 'A.Ş.' corporate suffix tokens."
+      ]
+    }
+  },
+  "phase_f4_gate_cfo_verification": {
+    "status": "PASS",
+    "oracle_implementation": "Independent pure JavaScript BigInt kurus (1 TRY = 100n kurus, 0 runtime arithmetic imports from src/lib/**)",
+    "cutoff_date": "2026-11-09",
+    "verified_pillars": {
+      "f4_1_rolling_13_week_forecast": {
+        "opening_cash_try": 250000.0,
+        "seeded_open_try_ar": 10000.0,
+        "seeded_open_try_ap": 36000.0,
+        "consolidated_usd_ar_at_tcmb_34_50_try": 34500.0,
+        "week_to_week_continuity_drift_kurus": 0
+      },
+      "f4_2_monthly_hybrid_cashflow": {
+        "period_ym": "2026-11",
+        "opening_try": 200000.0,
+        "actual_inflow_try": 50000.0,
+        "single_count_bank_actual_lines": 1,
+        "opening_plus_delta_minus_closing_drift_kurus": 0
+      },
+      "f4_3_management_ledger": {
+        "provisional_fx_before_tcmb_rate": 1,
+        "provisional_fx_after_tcmb_import": 0,
+        "total_debit_try": 380500.0,
+        "total_credit_try": 380500.0,
+        "tdhp_102_net_try": 250000.0,
+        "tdhp_500_99_net_try": -200000.0,
+        "tdhp_120_net_try": 44500.0,
+        "tdhp_320_net_try": -36000.0,
+        "debit_minus_credit_drift_kurus": 0
+      },
+      "f4_4_four_way_and_smmm_mizan_bridge": {
+        "four_way_aligned_count": 4,
+        "four_way_divergent_count": 0,
+        "bank_102_delta_kurus": 0,
+        "ar_ap_120_320_pure_try_delta_kurus": 0,
+        "ar_ap_usd_fx_bucket_gl_book_try": 34500.0,
+        "smmm_mizan_csg06_idempotent_replay": true,
+        "smmm_mizan_discrepancy_group_count": 0,
+        "clean_reconciliation_signoff_accepted": true
+      },
+      "fin03_missing_cash_anchor_decision_gate": {
+        "null_opening_account_injected": true,
+        "forecast_13w_opening_cash": null,
+        "forecast_13w_ending_cash": null,
+        "monthly_hybrid_opening": null,
+        "monthly_hybrid_closing": null,
+        "four_way_bank_102_status": "unknown_opening_balance",
+        "four_way_bank_102_subledger_try": null,
+        "fake_signed_clean_signoff_rejected_code": "VALIDATION"
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit": 0,
+      "result": "0 TypeScript errors"
+    },
+    {
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <14 touched/created TS/TSX files>",
+      "exit": 0,
+      "result": "0 errors, 0 warnings"
+    },
+    {
+      "command": "vitest run --fileParallelism=false tests/integrations/f45-integrations-and-f4-gate.test.ts",
+      "exit": 0,
+      "assertions": 11,
+      "result": "11/11 tests passed against isolated PostgreSQL 16.14 (127.0.0.1:55445/mas_radar_f45_verify)"
+    },
+    {
+      "command": "vitest run --fileParallelism=false tests/integrations/parasut-v4-and-hybrid-bank.test.ts",
+      "exit": 0,
+      "assertions": 5,
+      "result": "5/5 tests passed"
+    },
+    {
+      "command": "vitest run --fileParallelism=false src/lib/fx/rules.test.ts src/lib/integrations/einvoice/ubl-tr-parser.test.ts tests/unit/live-connectors-and-multichannel.test.ts tests/unit/wave4a-engines.test.ts src/lib/money.test.ts src/lib/audit.test.ts src/lib/validation/validation.test.ts",
+      "exit": 0,
+      "assertions": 121,
+      "result": "7 files, 121/121 tests passed"
+    },
+    {
+      "command": "node --import tsx scripts/phase27-verify.ts",
+      "exit": 0,
+      "assertions": 53,
+      "result": "53/53 passed (PHASE27 VERIFY: ALL PASS)"
+    },
+    {
+      "command": "node --import tsx scripts/phase37-verify.ts",
+      "exit": 0,
+      "assertions": 59,
+      "result": "59/59 passed (PHASE37 VERIFY: ALL PASS)"
+    },
+    {
+      "command": "node --import tsx scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9,
+      "result": "9/9 passed (PHASE17 VERIFY: ALL PASS)"
+    },
+    {
+      "command": "node --import tsx scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13,
+      "result": "13/13 passed (PHASE18 VERIFY: ALL PASS)"
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8,
+      "result": "8/8 passed (BOUNDARY VERIFY: ALL PASS)"
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "assertions": 12,
+      "result": "SECRET EXPOSURE SCAN: ALL PASS (0 leaks)"
+    }
+  ],
+  "external_verification": {
+    "testsprite": {
+      "status": "NOT_RUN",
+      "cli_version": "0.3.0",
+      "auth_verified": true,
+      "reason": "Worktree changes are local and per Master Plan §2.6 local financial hosts are never exposed to external tunnels; public staging deploy required before TestSprite execution."
+    }
+  },
+  "residuals": [
+    "F8.1 / F4.3 mock alignment: tests/integrations/closed-loop-daily-pipeline.test.ts (outside F4.5 write_paths) uses a strict SQL-string whitelist mock that throws on 'select pg_advisory_xact_lock(hashtext(''mas_nakit_radar:management_ledger_sync''))' added to src/lib/ledger/posting-engine.ts:1753 in F4.3; allowlisting pg_advisory_xact_lock in that mock resolves all 4 assertions.",
+    "F8.1: migration 0116 management_journal_entries.legal_entity_id lacks a DB-level DEFAULT public.current_legal_entity_id(); src/lib/ledger/posting-engine.ts explicit legal_entity_id propagation remains tracked under F8.1."
+  ]
+}

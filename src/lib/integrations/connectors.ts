@@ -25,6 +25,13 @@ import {
   posSettlementConnector,
 } from "@/lib/integrations/pos/pos-settlement-connector";
 import {
+  cleanUuidOrNull,
+  inspectAndReconcileNaturalKeyInvoice,
+  recordUnmappedExternalBankAccountWarning,
+  resolveAccountLegalEntityId,
+  resolveActiveIntegrationEntityScope,
+} from "./cross-source-guards";
+import {
   computeCrossChannelDedupeHash,
   normalizeParasutCurrency,
   parasutConnector,
@@ -58,12 +65,15 @@ export function tcmbConnector(): IntegrationConnector {
       const currencies = Array.isArray(ctx.config.currencies)
         ? (ctx.config.currencies as string[])
         : undefined;
-      const provider = providerFor("tcmb", url);
-      const result = await importRates(pool, provider, ctx.asOfISO, actorId ?? "", currencies);
+      const provider = providerFor("tcmb", url, ctx.http);
+      const result = await importRates(pool, provider, ctx.asOfISO, actorId ?? "", currencies, {
+        connectionId: ctx.connectionId ?? null,
+      });
       return {
         ok: result.ok,
         imported: result.ok ? result.inserted : null,
         skipped: result.ok ? result.skipped : null,
+        syncRunId: result.syncRunId ?? undefined,
         error: result.error,
         permanent: false,
       };
@@ -85,6 +95,7 @@ export interface BankTransactionPayload {
   counterparty: string | null;
   currency: string;
   externalAccountId?: string | null;
+  iban?: string | null;
 }
 
 function numericOrNull(value: unknown): string | number | null {
@@ -106,6 +117,7 @@ export function mapBankPayload(raw: unknown): BankTransactionPayload[] {
     const date =
       typeof r.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(r.date) ? r.date.slice(0, 10) : null;
     if (!id || !date) continue;
+    const rawIban = typeof r.iban === "string" && r.iban.trim() ? r.iban.replace(/\s+/g, "").toUpperCase() : null;
     out.push({
       externalId: id,
       date,
@@ -113,7 +125,13 @@ export function mapBankPayload(raw: unknown): BankTransactionPayload[] {
       description: typeof r.description === "string" ? r.description : null,
       counterparty: typeof r.counterparty === "string" ? r.counterparty : null,
       currency: normalizeParasutCurrency(r.currency),
-      externalAccountId: typeof r.accountId === "string" ? r.accountId : null,
+      externalAccountId:
+        typeof r.accountId === "string"
+          ? r.accountId
+          : typeof r.externalAccountId === "string"
+            ? r.externalAccountId
+            : null,
+      iban: rawIban,
     });
   }
   return out;
@@ -176,21 +194,37 @@ export function bankApiConnector(provider = "generic"): IntegrationConnector {
       const rows = mapBankPayload(payload);
       let imported = 0;
       let skipped = 0;
+      const warnings: string[] = [];
+      const unmappedAccountsSet = new Set<string>();
+      const configuredBankId =
+        typeof ctx.config.bankAccountId === "string" ? cleanUuidOrNull(ctx.config.bankAccountId) : null;
       const client = await pool.connect();
       try {
         await client.query("begin");
-        const mappedAcct = await client.query<{ bank_account_id: string }>(
-          `select bank_account_id::text
-             from public.integration_account_mappings
-            where provider = $1 and bank_account_id is not null
-            order by updated_at desc limit 1`,
-          [provider],
+        const entityScope = await resolveActiveIntegrationEntityScope(client);
+
+        const totalBanksRes = await client.query<{ cash_account_id: string; currency: string; iban: string | null }>(
+          `select ba.cash_account_id::text as cash_account_id,
+                  ca.currency,
+                  ba.iban
+             from public.bank_accounts ba
+             join public.cash_accounts ca on ca.id = ba.cash_account_id
+            where ca.is_active = true
+              and (
+                $1::uuid is null
+                or ca.legal_entity_id = $1::uuid
+                or (
+                  ca.legal_entity_id is null
+                  and exists (
+                    select 1 from public.legal_entities le
+                     where le.id = $1::uuid and le.is_default = true
+                  )
+                )
+              )`,
+          [cleanUuidOrNull(entityScope.legalEntityId)],
         );
-        const acct = mappedAcct.rows[0]?.bank_account_id
-          ? { rows: [{ cash_account_id: mappedAcct.rows[0].bank_account_id }] }
-          : await client.query(`select cash_account_id from public.bank_accounts order by created_at asc limit 1`);
-        const accountId = acct.rows[0]?.cash_account_id as string | undefined;
-        if (!accountId) {
+        const scopedBanks = totalBanksRes.rows ?? [];
+        if (scopedBanks.length === 0 && !configuredBankId) {
           await client.query("rollback");
           return {
             ok: false,
@@ -200,11 +234,83 @@ export function bankApiConnector(provider = "generic"): IntegrationConnector {
             permanent: true,
           };
         }
+
+        const providerMappingsRes = await client.query<{
+          external_account_id: string;
+          external_iban: string | null;
+          bank_account_id: string | null;
+        }>(
+          `select external_account_id, external_iban, bank_account_id::text as bank_account_id
+             from public.integration_account_mappings
+            where provider = $1 and bank_account_id is not null`,
+          [provider],
+        );
+        const providerMappings = providerMappingsRes.rows ?? [];
+
         for (const row of rows) {
           if (row.amount == null) {
             skipped++;
             continue;
           }
+
+          // CSG-02: Strict account resolution — NEVER fall back to `ORDER BY created_at ASC LIMIT 1`!
+          let accountId: string | null = null;
+          if (row.externalAccountId) {
+            const byExt = providerMappings.find((m) => m.external_account_id === row.externalAccountId);
+            if (byExt?.bank_account_id) {
+              accountId = byExt.bank_account_id;
+            }
+          }
+          if (!accountId && row.iban) {
+            const normIban = row.iban.replace(/\s+/g, "").toUpperCase();
+            const byMapIban = providerMappings.find(
+              (m) => (m.external_iban ?? "").replace(/\s+/g, "").toUpperCase() === normIban,
+            );
+            if (byMapIban?.bank_account_id) {
+              accountId = byMapIban.bank_account_id;
+            } else {
+              const byBankIban = scopedBanks.find(
+                (b) => (b.iban ?? "").replace(/\s+/g, "").toUpperCase() === normIban,
+              );
+              if (byBankIban) {
+                accountId = byBankIban.cash_account_id;
+              }
+            }
+          }
+          // Only when the external payload carries NO explicit externalAccountId/IBAN may we use
+          // an explicit connection `bankAccountId`, a single unambiguous provider mapping, or a
+          // strictly unique (`count === 1`) currency-matched bank account.
+          if (!accountId && !row.externalAccountId && !row.iban) {
+            if (configuredBankId) {
+              accountId = configuredBankId;
+            } else if (providerMappings.length === 1 && providerMappings[0].bank_account_id) {
+              accountId = providerMappings[0].bank_account_id;
+            } else if (providerMappings.length === 0) {
+              const ccyMatches = scopedBanks.filter((b) => b.currency === row.currency);
+              if (ccyMatches.length === 1 && scopedBanks.length === 1) {
+                accountId = ccyMatches[0].cash_account_id;
+              }
+            }
+          }
+
+          if (!accountId) {
+            const unmappedKey = row.externalAccountId ?? row.iban ?? `${provider}:unmapped`;
+            if (!unmappedAccountsSet.has(unmappedKey)) {
+              unmappedAccountsSet.add(unmappedKey);
+              const warn = await recordUnmappedExternalBankAccountWarning(client, {
+                provider,
+                externalAccountId: unmappedKey,
+                externalIban: row.iban ?? null,
+                currency: row.currency,
+                legalEntityId: entityScope.legalEntityId,
+                actorId,
+              });
+              warnings.push(warn);
+            }
+            skipped++;
+            continue;
+          }
+
           const hash = `api:${provider}:${row.externalId}`;
           const crossHash = computeCrossChannelDedupeHash({
             bankAccountId: accountId,
@@ -213,11 +319,32 @@ export function bankApiConnector(provider = "generic"): IntegrationConnector {
             currency: row.currency,
             reference: row.externalId,
           });
+
+          // CSG-02: Bidirectional cross-channel deduplication against V2 / MT940 / camt.053
+          const existingCross = await client.query<{ id: string }>(
+            `select id::text as id
+               from public.bank_transactions
+              where bank_account_id = $1::uuid
+                and cross_channel_dedupe_hash = $2
+              limit 1`,
+            [accountId, crossHash],
+          );
+          if (existingCross.rows?.[0]?.id) {
+            skipped++;
+            continue;
+          }
+
+          const txLegalEntityId = await resolveAccountLegalEntityId(
+            client,
+            accountId,
+            entityScope.legalEntityId,
+          );
           const ins = await client.query(
             `insert into public.bank_transactions
                (bank_account_id, txn_date, amount, currency, description,
-                counterparty_name_raw, status, dedupe_hash, cross_channel_dedupe_hash)
-             values ($1,$2::date,$3,$4,$5,$6,'unmatched',$7,$8)
+                counterparty_name_raw, reference_no, channel, status,
+                dedupe_hash, cross_channel_dedupe_hash, legal_entity_id)
+             values ($1,$2::date,$3,$4,$5,$6,$7,'bank_api','unmatched',$8,$9,coalesce($10::uuid, public.current_legal_entity_id()))
              on conflict do nothing returning id`,
             [
               accountId,
@@ -226,8 +353,10 @@ export function bankApiConnector(provider = "generic"): IntegrationConnector {
               row.currency,
               row.description ?? "",
               row.counterparty,
+              row.externalId,
               hash,
               crossHash,
+              cleanUuidOrNull(txLegalEntityId),
             ],
           );
           if (ins.rowCount) imported++;
@@ -245,6 +374,7 @@ export function bankApiConnector(provider = "generic"): IntegrationConnector {
             imported,
             skipped,
             offered: rows.length,
+            unmappedExternalAccounts: [...unmappedAccountsSet],
             liveTested: false,
           },
         });
@@ -256,7 +386,13 @@ export function bankApiConnector(provider = "generic"): IntegrationConnector {
         client.release();
       }
 
-      return { ok: true, imported, skipped };
+      return {
+        ok: true,
+        imported,
+        skipped,
+        unmappedExternalAccounts: [...unmappedAccountsSet],
+        warnings,
+      };
     },
   };
 }
@@ -351,9 +487,12 @@ export function eInvoiceConnector(provider = "generic"): IntegrationConnector {
       let imported = 0;
       let skipped = 0;
       let unknownSupplier = 0;
+      let conflictCount = 0;
+      const warnings: string[] = [];
       const client = await pool.connect();
       try {
         await client.query("begin");
+        const entityScope = await resolveActiveIntegrationEntityScope(client);
         for (const row of rows) {
           if (row.grossAmount == null) {
             skipped++;
@@ -371,11 +510,49 @@ export function eInvoiceConnector(provider = "generic"): IntegrationConnector {
             continue;
           }
           const extKey = `efatura:${row.uuid}`;
+          const existingExt = await client.query<{ id: string }>(
+            `select id::text as id from public.invoices where external_key = $1 limit 1`,
+            [extKey],
+          );
+          if ((existingExt.rowCount ?? 0) > 0) {
+            skipped++;
+            continue;
+          }
+          const natRes = await inspectAndReconcileNaturalKeyInvoice(client, {
+            provider,
+            resourceType: "einvoice_inbox",
+            externalId: row.uuid,
+            externalKey: extKey,
+            partyId: String(party.rows[0].id),
+            direction: "purchase",
+            invoiceNo: row.invoiceNo,
+            issueDate: row.issueDate,
+            dueDate: null,
+            currency: row.currency,
+            netAmount: row.grossAmount,
+            taxAmount: 0,
+            grossAmount: row.grossAmount,
+            status: "open",
+            payloadId: null,
+            legalEntityId: entityScope.legalEntityId,
+            actorId,
+          });
+          if (natRes.action === "linked_compatible") {
+            skipped++;
+            continue;
+          }
+          if (natRes.action === "flagged_conflict") {
+            conflictCount++;
+            if (natRes.warning) warnings.push(natRes.warning);
+            skipped++;
+            continue;
+          }
           const ins = await client.query(
             `insert into public.invoices
                (direction, invoice_no, party_id, issue_date, currency,
-                net_amount, tax_amount, gross_amount, status, dedupe_hash, external_key)
-             values ('purchase',$1,$2,$3::date,$4,$5,0,$5,'open',$6,$6)
+                net_amount, tax_amount, gross_amount, status, dedupe_hash, external_key,
+                legal_entity_id, branch_id)
+             values ('purchase',$1,$2,$3::date,$4,$5,0,$5,'open',$6,$6,$7::uuid,$8::uuid)
              on conflict (external_key) where external_key is not null do nothing
              returning id`,
             [
@@ -385,6 +562,8 @@ export function eInvoiceConnector(provider = "generic"): IntegrationConnector {
               row.currency,
               row.grossAmount,
               extKey,
+              cleanUuidOrNull(entityScope.legalEntityId),
+              cleanUuidOrNull(entityScope.branchId),
             ],
           );
           if (ins.rowCount) imported++;
@@ -402,6 +581,7 @@ export function eInvoiceConnector(provider = "generic"): IntegrationConnector {
             skipped,
             offered: rows.length,
             unknownSupplier,
+            conflictCount,
             liveTested: false,
           },
         });
@@ -413,7 +593,7 @@ export function eInvoiceConnector(provider = "generic"): IntegrationConnector {
         client.release();
       }
 
-      return { ok: true, imported, skipped };
+      return { ok: true, imported, skipped, conflictCount, warnings };
     },
   };
 }

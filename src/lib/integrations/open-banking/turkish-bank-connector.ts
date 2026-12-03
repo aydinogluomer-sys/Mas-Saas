@@ -11,6 +11,12 @@ import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import { parseCamt053StatementBuffer } from "@/lib/importers/mt940-camt053-parser";
 import {
+  cleanUuidOrNull,
+  recordUnmappedExternalBankAccountWarning,
+  resolveAccountLegalEntityId,
+  resolveActiveIntegrationEntityScope,
+} from "@/lib/integrations/cross-source-guards";
+import {
   computeCrossChannelDedupeHash,
   normalizeParasutCurrency,
 } from "@/lib/integrations/parasut/mappers";
@@ -587,6 +593,7 @@ async function resolveBankAccountForMovement(
   provider: string,
   tx: NormalizedOpenBankingTransaction,
   configuredBankAccountId: string | null,
+  legalEntityId: string | null,
 ): Promise<string | null> {
   if (tx.externalAccountId) {
     const byExtId = await client.query<{ bank_account_id: string }>(
@@ -619,11 +626,23 @@ async function resolveBankAccountForMovement(
     }
 
     const byBankIban = await client.query<{ cash_account_id: string }>(
-      `select cash_account_id::text
-         from public.bank_accounts
-        where replace(upper(coalesce(iban, '')), ' ', '') = $1
+      `select ba.cash_account_id::text as cash_account_id
+         from public.bank_accounts ba
+         left join public.cash_accounts ca on ca.id = ba.cash_account_id
+        where replace(upper(coalesce(ba.iban, '')), ' ', '') = $1
+          and (
+            $2::uuid is null
+            or ca.legal_entity_id = $2::uuid
+            or (
+              ca.legal_entity_id is null
+              and exists (
+                select 1 from public.legal_entities le
+                 where le.id = $2::uuid and le.is_default = true
+              )
+            )
+          )
         limit 1`,
-      [tx.accountIban],
+      [tx.accountIban, cleanUuidOrNull(legalEntityId)],
     );
     if (byBankIban.rows[0]?.cash_account_id) {
       const resolvedId = byBankIban.rows[0].cash_account_id;
@@ -645,21 +664,22 @@ async function resolveBankAccountForMovement(
     return configuredBankAccountId;
   }
 
-  const fallbackMapped = await client.query<{ bank_account_id: string }>(
-    `select bank_account_id::text
-       from public.integration_account_mappings
-      where provider = $1 and bank_account_id is not null
-      order by updated_at desc limit 1`,
-    [provider],
-  );
-  if (fallbackMapped.rows[0]?.bank_account_id) {
-    return fallbackMapped.rows[0].bank_account_id;
+  // CSG-02: Only if the movement carries NO explicit externalAccountId/IBAN may a single unambiguous
+  // provider mapping be used. NEVER fall back to `ORDER BY created_at ASC LIMIT 1`!
+  if (!tx.externalAccountId && !tx.accountIban) {
+    const fallbackMapped = await client.query<{ bank_account_id: string }>(
+      `select bank_account_id::text
+         from public.integration_account_mappings
+        where provider = $1 and bank_account_id is not null
+        order by updated_at desc limit 2`,
+      [provider],
+    );
+    if (fallbackMapped.rows.length === 1 && fallbackMapped.rows[0]?.bank_account_id) {
+      return fallbackMapped.rows[0].bank_account_id;
+    }
   }
 
-  const firstBank = await client.query<{ cash_account_id: string }>(
-    `select cash_account_id::text from public.bank_accounts order by created_at asc limit 1`,
-  );
-  return firstBank.rows[0]?.cash_account_id ?? null;
+  return null;
 }
 
 async function recordRawPayloadEvidence(
@@ -798,12 +818,15 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
 
       let imported = 0;
       let skipped = 0;
+      const warnings: string[] = [];
+      const unmappedAccountsSet = new Set<string>();
       const configuredBankAccountId =
         typeof ctx.config.bankAccountId === "string" ? ctx.config.bankAccountId : null;
 
       const client = await pool.connect();
       try {
         await client.query("begin");
+        const entityScope = await resolveActiveIntegrationEntityScope(client);
 
         // Record envelope-level SHA-256 lineage
         await recordRawPayloadEvidence(
@@ -822,32 +845,6 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
         );
 
         for (const tx of parsedPayload.transactions) {
-          const bankAccountId = await resolveBankAccountForMovement(
-            client,
-            normalizedProvider,
-            tx,
-            configuredBankAccountId,
-          );
-          if (!bankAccountId) {
-            await client.query("rollback");
-            await pool
-              .query(
-                `update public.integration_sync_runs
-                    set finished_at = now(), status = 'failed', error_summary = $2
-                  where id = $1::uuid`,
-                [syncRunId, "Tanımlı veya eşleşen banka hesabı bulunamadı"],
-              )
-              .catch(() => undefined);
-            return {
-              ok: false,
-              imported: null,
-              skipped: null,
-              syncRunId,
-              error: "Tanımlı banka hesabı yok — önce hesap veya IBAN eşlemesi tanımlanmalı",
-              permanent: true,
-            };
-          }
-
           const payloadId = await recordRawPayloadEvidence(
             client,
             syncRunId,
@@ -855,6 +852,33 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
             tx.externalId,
             tx.rawItem,
           );
+
+          const bankAccountId = await resolveBankAccountForMovement(
+            client,
+            normalizedProvider,
+            tx,
+            configuredBankAccountId,
+            entityScope.legalEntityId,
+          );
+          if (!bankAccountId) {
+            // CSG-02: Hold movement and record explicit unmapped-account warning instead of random fallback!
+            const unmappedKey =
+              tx.externalAccountId ?? tx.accountIban ?? `${normalizedProvider}:unmapped`;
+            if (!unmappedAccountsSet.has(unmappedKey)) {
+              unmappedAccountsSet.add(unmappedKey);
+              const warn = await recordUnmappedExternalBankAccountWarning(client, {
+                provider: normalizedProvider,
+                externalAccountId: unmappedKey,
+                externalIban: tx.accountIban,
+                currency: tx.currency,
+                legalEntityId: entityScope.legalEntityId,
+                actorId,
+              });
+              warnings.push(warn);
+            }
+            skipped += 1;
+            continue;
+          }
 
           const crossHash = computeCrossChannelDedupeHash({
             bankAccountId,
@@ -877,15 +901,20 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
             continue;
           }
 
+          const txLegalEntityId = await resolveAccountLegalEntityId(
+            client,
+            bankAccountId,
+            entityScope.legalEntityId,
+          );
           const dedupeHash = `openbanking:${normalizedProvider}:${tx.externalId}`;
           const ins = await client.query<{ id: string }>(
             `insert into public.bank_transactions
                (bank_account_id, txn_date, amount, currency, description,
                 counterparty_name_raw, reference_no, channel, status,
-                transaction_kind, dedupe_hash, cross_channel_dedupe_hash)
+                transaction_kind, dedupe_hash, cross_channel_dedupe_hash, legal_entity_id)
              values ($1::uuid, $2::date, $3::numeric, $4, $5,
                      $6, $7, 'open_banking_api', 'unmatched',
-                     $8, $9, $10)
+                     $8, $9, $10, coalesce($11::uuid, public.current_legal_entity_id()))
              on conflict (bank_account_id, dedupe_hash) do nothing
              returning id::text`,
             [
@@ -899,6 +928,7 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
               tx.transactionKind,
               dedupeHash,
               crossHash,
+              cleanUuidOrNull(txLegalEntityId),
             ],
           );
 
@@ -919,15 +949,25 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
           }
         }
 
+        const warningSummary =
+          warnings.length > 0 ? warnings.join(" | ").slice(0, 1000) : null;
+
         const updRun = await client.query(
           `update public.integration_sync_runs
               set finished_at = now(),
                   watermark_to = $2::timestamptz,
                   status = 'succeeded',
                   fetched_count = $3,
-                  upserted_count = $4
+                  upserted_count = $4,
+                  error_summary = $5
             where id = $1::uuid`,
-          [syncRunId, `${ctx.asOfISO}T23:59:59Z`, parsedPayload.transactions.length, imported],
+          [
+            syncRunId,
+            `${ctx.asOfISO}T23:59:59Z`,
+            parsedPayload.transactions.length,
+            imported,
+            warningSummary,
+          ],
         );
 
         if ((updRun.rowCount ?? 0) > 0) {
@@ -945,6 +985,7 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
               fetchedCount: parsedPayload.transactions.length,
               imported,
               skipped,
+              unmappedExternalAccounts: [...unmappedAccountsSet],
             },
           });
         }
@@ -975,6 +1016,8 @@ export function turkishBankConnector(provider = "open_banking"): IntegrationConn
         ok: true,
         imported,
         skipped,
+        unmappedExternalAccounts: [...unmappedAccountsSet],
+        warnings,
         syncRunId,
       };
     },

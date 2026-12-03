@@ -13,6 +13,12 @@ import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import { normalizeTr } from "@/lib/importers/workbook-parser";
 import {
+  cleanUuidOrNull,
+  findSuggestedV2PartyId,
+  inspectAndReconcileNaturalKeyInvoice,
+  resolveActiveIntegrationEntityScope,
+} from "@/lib/integrations/cross-source-guards";
+import {
   parseUblTrInvoiceXml,
   type ParsedUblTrInvoice,
   type UblInvoiceLineParsed,
@@ -488,17 +494,20 @@ async function resolveOrStageCounterparty(
     }
 
     // VKN explicitly supplied on official GİB invoice but unknown in MAS -> stage in integration_staged_parties!
+    const suggestedPartyId = await findSuggestedV2PartyId(client, counterpartyName);
     await client.query(
       `insert into public.integration_staged_parties
-         (provider, external_contact_id, raw_name, tax_id, account_type, status)
-       values ($1, $2, $3, $4, $5, 'pending')
-       on conflict (provider, external_contact_id) do nothing`,
+         (provider, external_contact_id, raw_name, tax_id, account_type, status, suggested_party_id)
+       values ($1, $2, $3, $4, $5, 'pending', $6::uuid)
+       on conflict (provider, external_contact_id) do update
+         set suggested_party_id = coalesce(public.integration_staged_parties.suggested_party_id, excluded.suggested_party_id)`,
       [
         provider,
         extContactId,
         counterpartyName,
         counterpartyVkn,
         direction === "purchase" ? "vendor" : "customer",
+        suggestedPartyId,
       ],
     );
     return { partyId: null, staged: true };
@@ -516,16 +525,19 @@ async function resolveOrStageCounterparty(
     }
   }
 
+  const suggestedPartyId = await findSuggestedV2PartyId(client, counterpartyName);
   await client.query(
     `insert into public.integration_staged_parties
-       (provider, external_contact_id, raw_name, tax_id, account_type, status)
-     values ($1, $2, $3, null, $4, 'pending')
-     on conflict (provider, external_contact_id) do nothing`,
+       (provider, external_contact_id, raw_name, tax_id, account_type, status, suggested_party_id)
+     values ($1, $2, $3, null, $4, 'pending', $5::uuid)
+     on conflict (provider, external_contact_id) do update
+       set suggested_party_id = coalesce(public.integration_staged_parties.suggested_party_id, excluded.suggested_party_id)`,
     [
       provider,
       extContactId,
       counterpartyName,
       direction === "purchase" ? "vendor" : "customer",
+      suggestedPartyId,
     ],
   );
   return { partyId: null, staged: true };
@@ -682,10 +694,14 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
       let imported = 0;
       let skipped = 0;
       let stagedParties = 0;
+      let conflictCount = 0;
+      const warnings: string[] = [];
+      const branchIdHint = typeof ctx.config.branchId === "string" ? ctx.config.branchId : null;
 
       const client = await pool.connect();
       try {
         await client.query("begin");
+        const entityScope = await resolveActiveIntegrationEntityScope(client, branchIdHint);
 
         for (const inv of invoices) {
           const payloadId = await recordInvoiceRawPayload(client, syncRunId, inv);
@@ -727,30 +743,61 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
           }
 
           const externalKey = `einvoice:${normalizedProvider}:${inv.ublUuid}`;
+
+          // CSG-01: Reverse cross-channel natural-key check against V2 / Paraşüt invoices
+          const natRes = await inspectAndReconcileNaturalKeyInvoice(client, {
+            provider: normalizedProvider,
+            resourceType: "einvoice_document",
+            externalId: inv.ublUuid,
+            externalKey,
+            ublUuid: inv.ublUuid,
+            externalStatus: "formalized",
+            partyId: partyRes.partyId,
+            direction,
+            invoiceNo: inv.invoiceNo,
+            issueDate: inv.issueDate,
+            dueDate: inv.dueDate,
+            currency: inv.currency,
+            netAmount: inv.netAmount,
+            taxAmount: inv.vatAmount,
+            grossAmount: inv.grossAmount,
+            withholdingAmount: inv.withholdingAmount,
+            payableAmount: inv.payableAmount,
+            status: "open",
+            payloadId,
+            legalEntityId: entityScope.legalEntityId,
+            actorId,
+          });
+          if (natRes.action === "linked_compatible") {
+            skipped += 1;
+            continue;
+          }
+          if (natRes.action === "flagged_conflict") {
+            conflictCount += 1;
+            if (natRes.warning) warnings.push(natRes.warning);
+            skipped += 1;
+            continue;
+          }
+
           const dedupeHash = createHash("sha256")
             .update(
               `einvoice|${normalizedProvider}|${partyRes.partyId}|${inv.invoiceNo}|${inv.issueDate}|${inv.grossAmount.toFixed(2)}`,
             )
             .digest("hex");
 
-          const insInv = await client.query<{ id: string }>(
+          const insInv = await client.query<{ id: string; status?: string }>(
             `insert into public.invoices
                (direction, invoice_no, party_id, issue_date, due_date, currency,
                 net_amount, tax_amount, discount_total, income_tax_withholding_total,
-                payable_amount, gross_amount, status, dedupe_hash, external_key, ubl_uuid, notes)
+                payable_amount, gross_amount, status, dedupe_hash, external_key, ubl_uuid, notes,
+                legal_entity_id, branch_id)
              values ($1, $2, $3::uuid, $4::date, $5::date, $6,
                      $7::numeric, $8::numeric, $9::numeric, $10::numeric,
-                     $11::numeric, $12::numeric, 'open', $13, $14, $15, $16)
+                     $11::numeric, $12::numeric, 'draft', $13, $14, $15, $16,
+                     $17::uuid, $18::uuid)
              on conflict (external_key) where external_key is not null do update
-               set due_date = coalesce(excluded.due_date, public.invoices.due_date),
-                   net_amount = excluded.net_amount,
-                   tax_amount = excluded.tax_amount,
-                   discount_total = excluded.discount_total,
-                   income_tax_withholding_total = excluded.income_tax_withholding_total,
-                   payable_amount = excluded.payable_amount,
-                   gross_amount = excluded.gross_amount,
-                   ubl_uuid = coalesce(public.invoices.ubl_uuid, excluded.ubl_uuid)
-             returning id::text`,
+               set ubl_uuid = coalesce(public.invoices.ubl_uuid, excluded.ubl_uuid)
+             returning id::text, status`,
             [
               direction,
               inv.invoiceNo,
@@ -768,14 +815,17 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
               externalKey,
               inv.ublUuid,
               `GİB Özel Entegratör (${normalizedProvider}) · ${inv.profileId}/${inv.invoiceTypeCode} · ETTN: ${inv.ublUuid}`,
+              cleanUuidOrNull(entityScope.legalEntityId),
+              cleanUuidOrNull(entityScope.branchId),
             ],
           );
 
           if ((insInv.rowCount ?? 0) > 0 && insInv.rows[0]?.id) {
             const invoiceId = insInv.rows[0].id;
+            const currentInvStatus = insInv.rows[0].status ?? "draft";
             imported += 1;
 
-            if (inv.lines.length > 0) {
+            if (inv.lines.length > 0 && currentInvStatus === "draft") {
               await client.query(
                 `delete from public.invoice_lines where invoice_id = $1::uuid`,
                 [invoiceId],
@@ -803,6 +853,13 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
                   ],
                 );
               }
+            }
+
+            if (currentInvStatus === "draft") {
+              await client.query(
+                `update public.invoices set status = 'open' where id = $1::uuid and status = 'draft'`,
+                [invoiceId],
+              );
             }
 
             await client.query(
@@ -837,6 +894,9 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
           }
         }
 
+        const warningSummary =
+          warnings.length > 0 ? warnings.join(" | ").slice(0, 1000) : null;
+
         const updRun = await client.query(
           `update public.integration_sync_runs
               set finished_at = now(),
@@ -844,9 +904,17 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
                   status = 'succeeded',
                   fetched_count = $3,
                   upserted_count = $4,
-                  staged_party_count = $5
+                  staged_party_count = $5,
+                  error_summary = $6
             where id = $1::uuid`,
-          [syncRunId, `${ctx.asOfISO}T23:59:59Z`, invoices.length, imported, stagedParties],
+          [
+            syncRunId,
+            `${ctx.asOfISO}T23:59:59Z`,
+            invoices.length,
+            imported,
+            stagedParties,
+            warningSummary,
+          ],
         );
 
         if ((updRun.rowCount ?? 0) > 0) {
@@ -863,6 +931,8 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
               imported,
               skipped,
               stagedParties,
+              conflictCount,
+              warnings,
             },
           });
         }
@@ -894,6 +964,8 @@ export function integratorEInvoiceConnector(provider = "fitbulut"): IntegrationC
         imported,
         skipped,
         stagedParties,
+        conflictCount,
+        warnings,
         syncRunId,
       };
     },

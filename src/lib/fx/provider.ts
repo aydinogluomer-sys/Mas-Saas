@@ -1,9 +1,45 @@
-// Faz 27, Faz 40 (A2), Faz 46 (C3) & Faz 60 (M-64) — FX rate providers with TCMB archive fallback.
+// Faz 27, Faz 40 (A2), Faz 46 (C3), Faz 60 (M-64) & F4.5 (CSG-05) — FX rate providers with TCMB archive fallback & XML SHA-256 lineage.
 //
 // NO ENVIRONMENT VARIABLES AT MODULE SCOPE. Keeping this module free of `@/lib/env` lets
 // verify gates and pure tests import `mockRateProvider` / `tcmbProvider` without a database.
 
+import { createHash } from "node:crypto";
 import { parseTcmbBulletinDate, parseTcmbXml, type TcmbRate } from "./rules";
+
+/** Minimal HTTP transport seam compatible with `HttpClient` without coupling `provider.ts` to env/DB modules. */
+export interface FxHttpTransport {
+  send(request: {
+    url: string;
+    method?: "GET" | "POST";
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+  }): Promise<{
+    ok: boolean;
+    status: number;
+    body: string;
+    headers?: Record<string, string>;
+    error?: string;
+  }>;
+}
+
+export function computeTcmbPayloadSha256(xml: string): string {
+  return createHash("sha256").update(xml, "utf8").digest("hex");
+}
+
+function synthesizeDeterministicTcmbXml(bulletinDate: string, rates: readonly TcmbRate[]): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(bulletinDate);
+  const trDate = m ? `${m[3]}.${m[2]}.${m[1]}` : bulletinDate;
+  const usDate = m ? `${m[2]}/${m[3]}/${m[1]}` : bulletinDate;
+  const items = rates
+    .map(
+      (r) =>
+        `<Currency Kod="${r.baseCurrency}" CurrencyCode="${r.baseCurrency}"><Unit>${r.unit}</Unit>` +
+        `<ForexBuying>${r.forexBuying ?? ""}</ForexBuying><ForexSelling>${r.forexSelling ?? r.rate}</ForexSelling>` +
+        `<BanknoteBuying>${r.banknoteBuying ?? ""}</BanknoteBuying><BanknoteSelling>${r.banknoteSelling ?? ""}</BanknoteSelling></Currency>`,
+    )
+    .join("");
+  return `<?xml version="1.0" encoding="UTF-8"?><Tarih_Date Tarih="${trDate}" Date="${usDate}">${items}</Tarih_Date>`;
+}
 
 /** The published daily bulletin. Public, no credential. */
 export const TCMB_TODAY_URL = "https://www.tcmb.gov.tr/kurlar/today.xml";
@@ -48,6 +84,10 @@ export interface RateFetchResult {
   /** Date requested by the caller (`dateISO`) — preserved separately when querying on weekends/holidays. */
   queriedDate?: string | null;
   rates: TcmbRate[];
+  /** Raw TCMB bulletin XML (or deterministic synthetic XML on mock providers) for CSG-05 vaulting. */
+  rawXml?: string | null;
+  /** 64-char lowercase hex SHA-256 digest of `rawXml` (CSG-05). */
+  payloadSha256?: string | null;
   error?: string;
 }
 
@@ -58,16 +98,40 @@ export interface RateProvider {
 
 export function mockRateProvider(
   rates: TcmbRate[],
-  opts: { failWith?: string; source?: RateProvider["source"]; bulletinDate?: string } = {},
+  opts: {
+    failWith?: string;
+    source?: RateProvider["source"];
+    bulletinDate?: string;
+    rawXml?: string;
+  } = {},
 ): RateProvider {
   return {
     source: opts.source ?? "tcmb",
     async fetchRates(dateISO: string): Promise<RateFetchResult> {
       if (opts.failWith) {
-        return { ok: false, rateDate: null, bulletinDate: null, queriedDate: dateISO, rates: [], error: opts.failWith };
+        return {
+          ok: false,
+          rateDate: null,
+          bulletinDate: null,
+          queriedDate: dateISO,
+          rates: [],
+          rawXml: null,
+          payloadSha256: null,
+          error: opts.failWith,
+        };
       }
       const bulletinDate = opts.bulletinDate ?? dateISO;
-      return { ok: true, rateDate: bulletinDate, bulletinDate, queriedDate: dateISO, rates };
+      const rawXml = opts.rawXml ?? synthesizeDeterministicTcmbXml(bulletinDate, rates);
+      const payloadSha256 = computeTcmbPayloadSha256(rawXml);
+      return {
+        ok: true,
+        rateDate: bulletinDate,
+        bulletinDate,
+        queriedDate: dateISO,
+        rates,
+        rawXml,
+        payloadSha256,
+      };
     },
   };
 }
@@ -75,22 +139,49 @@ export function mockRateProvider(
 async function fetchSingleTcmbXml(
   targetUrl: string,
   queriedDate: string,
+  http?: FxHttpTransport,
 ): Promise<RateFetchResult> {
-  const res = await fetch(targetUrl, {
-    headers: { accept: "application/xml,text/xml" },
-    signal: AbortSignal.timeout(TCMB_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    return {
-      ok: false,
-      rateDate: null,
-      bulletinDate: null,
-      queriedDate,
-      rates: [],
-      error: `TCMB HTTP ${res.status}`,
-    };
+  let xml = "";
+  if (http) {
+    const res = await http.send({
+      url: targetUrl,
+      method: "GET",
+      headers: { accept: "application/xml,text/xml" },
+      timeoutMs: TCMB_TIMEOUT_MS,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        rateDate: null,
+        bulletinDate: null,
+        queriedDate,
+        rates: [],
+        rawXml: null,
+        payloadSha256: null,
+        error: res.error ? `TCMB HTTP ${res.status || "ağ"}: ${res.error}` : `TCMB HTTP ${res.status}`,
+      };
+    }
+    xml = res.body;
+  } else {
+    const res = await fetch(targetUrl, {
+      headers: { accept: "application/xml,text/xml" },
+      signal: AbortSignal.timeout(TCMB_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        rateDate: null,
+        bulletinDate: null,
+        queriedDate,
+        rates: [],
+        rawXml: null,
+        payloadSha256: null,
+        error: `TCMB HTTP ${res.status}`,
+      };
+    }
+    xml = await res.text();
   }
-  const xml = await res.text();
+
   const rates = parseTcmbXml(xml);
   if (rates.length === 0) {
     return {
@@ -99,15 +190,26 @@ async function fetchSingleTcmbXml(
       bulletinDate: null,
       queriedDate,
       rates: [],
+      rawXml: null,
+      payloadSha256: null,
       error: "TCMB bülteni boş döndü (tatil/hafta sonu olabilir) — kayıt yapılmadı",
     };
   }
   const bulletinDate = parseTcmbBulletinDate(xml);
   const rateDate = bulletinDate ?? queriedDate;
-  return { ok: true, rateDate, bulletinDate, queriedDate, rates };
+  const payloadSha256 = computeTcmbPayloadSha256(xml);
+  return {
+    ok: true,
+    rateDate,
+    bulletinDate,
+    queriedDate,
+    rates,
+    rawXml: xml,
+    payloadSha256,
+  };
 }
 
-export function tcmbProvider(url: string = TCMB_TODAY_URL): RateProvider {
+export function tcmbProvider(url: string = TCMB_TODAY_URL, http?: FxHttpTransport): RateProvider {
   return {
     source: "tcmb",
     async fetchRates(dateISO: string): Promise<RateFetchResult> {
@@ -118,11 +220,13 @@ export function tcmbProvider(url: string = TCMB_TODAY_URL): RateProvider {
           bulletinDate: null,
           queriedDate: dateISO,
           rates: [],
+          rawXml: null,
+          payloadSha256: null,
           error: "TCMB adresi yalnız 'https://www.tcmb.gov.tr' alan adını kullanabilir.",
         };
       }
       try {
-        const primary = await fetchSingleTcmbXml(url, dateISO);
+        const primary = await fetchSingleTcmbXml(url, dateISO, http);
         if (primary.ok) {
           return primary;
         }
@@ -135,7 +239,7 @@ export function tcmbProvider(url: string = TCMB_TODAY_URL): RateProvider {
             if (!candidateDate) continue;
             const archiveUrl = buildTcmbArchiveUrl(candidateDate);
             if (!archiveUrl || !isAllowedTcmbUrl(archiveUrl)) continue;
-            const fallbackRes = await fetchSingleTcmbXml(archiveUrl, dateISO);
+            const fallbackRes = await fetchSingleTcmbXml(archiveUrl, dateISO, http);
             if (fallbackRes.ok) {
               return fallbackRes;
             }
@@ -150,6 +254,8 @@ export function tcmbProvider(url: string = TCMB_TODAY_URL): RateProvider {
           bulletinDate: null,
           queriedDate: dateISO,
           rates: [],
+          rawXml: null,
+          payloadSha256: null,
           error: `TCMB erişilemedi: ${(e as Error).message}`,
         };
       }
@@ -157,6 +263,10 @@ export function tcmbProvider(url: string = TCMB_TODAY_URL): RateProvider {
   };
 }
 
-export function providerFor(source: RateProvider["source"], url?: string): RateProvider {
-  return source === "tcmb" ? tcmbProvider(url) : mockRateProvider([], { source });
+export function providerFor(
+  source: RateProvider["source"],
+  url?: string,
+  http?: FxHttpTransport,
+): RateProvider {
+  return source === "tcmb" ? tcmbProvider(url, http) : mockRateProvider([], { source });
 }

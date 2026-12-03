@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { StackedRibbonSvg } from "@/components/charts/folio-visuals";
 import { getRequestUser } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
@@ -6,9 +7,15 @@ import { Badge } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
 import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/shell";
 import { getPool } from "@/lib/db";
+import {
+  formatIntegrationFreshness,
+  manualFallbackForIntegration,
+  rankV2PartyCandidates,
+} from "@/lib/integrations/cross-source-guards";
+import { listConnections } from "@/lib/integrations/engine";
+import { hasConnectionCredentialConfigured } from "@/lib/integrations/types";
 import { decimal, money, moneyOrNull } from "@/lib/money";
 import { formatMoney } from "@/lib/money-format";
-import { listConnections } from "@/lib/integrations/engine";
 import {
   createIntegrationConnectionAction,
   importHybridBankStatementAction,
@@ -54,6 +61,10 @@ export default async function DataIntegrationsPage({
     productsCountRes,
     productsRes,
     posBatchesRes,
+    tcmbBulletinRes,
+    tcmbSnapshotRes,
+    guardAlertsRes,
+    conflictReviewsRes,
   ] = await Promise.all([
     listConnections(pool),
     pool
@@ -98,6 +109,8 @@ export default async function DataIntegrationsPage({
         external_account_name: string | null;
         external_iban: string | null;
         external_currency: string;
+        cash_account_id: string | null;
+        bank_account_id: string | null;
         cash_account_name: string | null;
         bank_iban: string | null;
       }>(
@@ -107,12 +120,14 @@ export default async function DataIntegrationsPage({
                 m.external_account_name,
                 m.external_iban,
                 m.external_currency,
+                m.cash_account_id::text as cash_account_id,
+                m.bank_account_id::text as bank_account_id,
                 ca.name as cash_account_name,
                 ba.iban as bank_iban
            from public.integration_account_mappings m
            left join public.cash_accounts ca on ca.id = coalesce(m.cash_account_id, m.bank_account_id)
            left join public.bank_accounts ba on ba.cash_account_id = m.bank_account_id
-          order by m.provider, m.external_account_id`,
+          order by (ca.id is null) desc, m.provider, m.external_account_id`,
       )
       .catch(() => ({ rows: [] })),
     pool
@@ -125,6 +140,8 @@ export default async function DataIntegrationsPage({
         iban: string | null;
         account_type: string | null;
         status: string;
+        suggested_party_id: string | null;
+        suggested_party_name: string | null;
         resolved_party_name: string | null;
       }>(
         `select sp.id::text,
@@ -135,8 +152,11 @@ export default async function DataIntegrationsPage({
                 sp.iban,
                 sp.account_type,
                 sp.status,
+                sp.suggested_party_id::text as suggested_party_id,
+                psug.name as suggested_party_name,
                 p.name as resolved_party_name
            from public.integration_staged_parties sp
+           left join public.parties psug on psug.id = sp.suggested_party_id
            left join public.parties p on p.id = sp.resolved_party_id
           order by (sp.status = 'pending') desc, sp.created_at desc
           limit 50`,
@@ -149,12 +169,23 @@ export default async function DataIntegrationsPage({
         where ca.is_active = true
         order by ca.name`,
     ),
-    pool.query<{ id: string; name: string; party_type: string }>(
-      `select id::text, name, party_type
-         from public.parties
-        where is_active = true
-        order by name
-        limit 200`,
+    pool.query<{
+      id: string;
+      name: string;
+      normalized_name: string;
+      party_type: string;
+      tax_number: string | null;
+    }>(
+      `select p.id::text as id,
+              p.name,
+              p.normalized_name,
+              p.party_type,
+              cp.tax_number
+         from public.parties p
+         left join public.counterparty_profiles cp on cp.party_id = p.id
+        where p.is_active = true
+        order by (cp.tax_number is null) desc, p.name
+        limit 250`,
     ),
     pool
       .query<{ total: number; active_count: number }>(
@@ -241,6 +272,80 @@ export default async function DataIntegrationsPage({
           limit 40`,
       )
       .catch(() => ({ rows: [] })),
+    pool
+      .query<{
+        bulletin_date: string;
+        payload_sha256: string;
+        fetched_at: string;
+        rate_count: string | null;
+        source_url: string | null;
+      }>(
+        `select external_id as bulletin_date,
+                payload_sha256,
+                to_char(fetched_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as fetched_at,
+                payload_json->>'rateCount' as rate_count,
+                payload_json->>'sourceUrl' as source_url
+           from public.integration_raw_payloads
+          where resource_type = 'tcmb_bulletin'
+          order by fetched_at desc, id desc
+          limit 1`,
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query<{
+        rate_date: string;
+        source_ref: string | null;
+        fetched_at: string;
+      }>(
+        `select to_char(rate_date, 'YYYY-MM-DD') as rate_date,
+                source_ref,
+                to_char(fetched_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as fetched_at
+           from public.fx_rate_snapshots
+          where source = 'tcmb'
+          order by rate_date desc, fetched_at desc
+          limit 1`,
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query<{
+        id: string;
+        check_code: string;
+        severity: string;
+        subject_label: string;
+        title: string;
+        detail: string;
+        last_seen_at: string;
+      }>(
+        `select id::text as id,
+                check_code,
+                severity,
+                subject_label,
+                title,
+                detail,
+                to_char(last_seen_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as last_seen_at
+           from public.control_alerts
+          where check_code in ('unmapped_external_bank_account', 'cross_source_invoice_conflict')
+            and status in ('open', 'acknowledged', 'snoozed')
+          order by last_seen_at desc
+          limit 20`,
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query<{
+        id: string;
+        message: string;
+        created_at: string;
+      }>(
+        `select id::text as id,
+                message,
+                to_char(created_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as created_at
+           from public.mapping_reviews
+          where issue_type = 'cross_source_invoice_conflict'
+            and status = 'open'
+          order by created_at desc
+          limit 20`,
+      )
+      .catch(() => ({ rows: [] })),
   ]);
 
   const pendingStagedCount = stagedPartiesRes.rows.filter((r) => r.status === "pending").length;
@@ -248,6 +353,29 @@ export default async function DataIntegrationsPage({
   const rawPayloadCount = rawCountRes.rows[0]?.n ?? 0;
   const totalProductsCount = productsCountRes.rows[0]?.total ?? 0;
   const activeProductsCount = productsCountRes.rows[0]?.active_count ?? 0;
+  const unmappedMappings = mappingsRes.rows.filter((m) => !m.cash_account_name);
+  const guardAlerts = guardAlertsRes.rows;
+  const conflictReviews = conflictReviewsRes.rows;
+  const latestTcmbBulletin = tcmbBulletinRes.rows[0] ?? null;
+  const latestTcmbSnap = tcmbSnapshotRes.rows[0] ?? null;
+  const fallbackShaFromSnap =
+    latestTcmbSnap?.source_ref?.match(/sha256=([0-9a-f]{64})/i)?.[1] ?? null;
+  const effectiveTcmbSha256 = latestTcmbBulletin?.payload_sha256 ?? fallbackShaFromSnap;
+  const effectiveTcmbDate = latestTcmbBulletin?.bulletin_date ?? latestTcmbSnap?.rate_date ?? null;
+  const effectiveTcmbFetchedAt =
+    latestTcmbBulletin?.fetched_at ?? latestTcmbSnap?.fetched_at ?? null;
+  const partyCandidateInputs = partiesRes.rows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    normalizedName: p.normalized_name,
+    taxNumber: p.tax_number,
+    partyType: p.party_type,
+  }));
+  const inactiveOrMissingCredConnections = connections.filter(
+    (c) => c.status !== "enabled" || !hasConnectionCredentialConfigured(c) || c.isOverdue,
+  );
+  const showManualFallbackBanner =
+    connections.length === 0 || inactiveOrMissingCredConnections.length > 0;
 
   // Exact @/lib/money reconciliation of POS settlement batches (TDHP 108)
   const posRows = posBatchesRes.rows.map((row) => {
@@ -449,10 +577,173 @@ export default async function DataIntegrationsPage({
         </div>
       </div>
 
+      {/* CSG-05 TCMB Bülten XML SHA-256 Özeti & Kapalı Sağlayıcı Manuel Yedek Yol Kalkanı */}
+      <div className="grid gap-3 lg:grid-cols-2">
+        <div
+          data-testid="tcmb-bulletin-sha256-card"
+          className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-1)] p-3.5 text-xs shadow-[var(--shadow-xs)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-tone-2">
+              CSG-05 · TCMB Resmi Bülten XML SHA-256 Kasası
+            </span>
+            <Badge tone={effectiveTcmbSha256 ? "green" : "neutral"} dot>
+              {effectiveTcmbDate ? `Bülten: ${effectiveTcmbDate}` : "Henüz bülten çekilmedi"}
+            </Badge>
+          </div>
+          {effectiveTcmbSha256 ? (
+            <div className="mt-2 space-y-1">
+              <div className="font-mono text-[11px] break-all text-tone-1">
+                <span className="text-tone-3">payload_sha256: </span>
+                <code>{effectiveTcmbSha256}</code>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-tone-3">
+                <span>
+                  Çekim: <span className="font-mono">{effectiveTcmbFetchedAt ?? "—"}</span>
+                  {latestTcmbBulletin?.rate_count ? ` · ${latestTcmbBulletin.rate_count} kur` : ""}
+                </span>
+                <Link href="/finance/fx" className="underline hover:text-tone-1">
+                  Döviz &amp; Kur Ekranı (/finance/fx)
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <p className="mt-2 text-[11px] leading-relaxed text-tone-3">
+              Henüz <code>integration_raw_payloads</code> kasasına kaydedilmiş TCMB bülten XML özeti yok (BLANK ≠ ZERO).{" "}
+              <Link href="/finance/fx" className="underline hover:text-tone-1">
+                Manuel Kur / TCMB Çekimi (/finance/fx)
+              </Link>
+            </p>
+          )}
+        </div>
+
+        {showManualFallbackBanner ? (
+          <div
+            data-testid="integrations-manual-fallback-banner"
+            className="rounded-[var(--radius-md)] border p-3.5 text-xs shadow-[var(--shadow-xs)]"
+            style={{
+              background: "color-mix(in srgb, var(--warn, #d97706) 8%, var(--surface-1))",
+              borderColor: "color-mix(in srgb, var(--warn, #d97706) 35%, var(--border))",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-tone-1">
+                Kapalı / Kimliği Eksik Sağlayıcı — Manuel Yedek Yollar Aktif
+              </span>
+              <Badge tone="amber" dot>
+                {connections.length === 0
+                  ? "0 canlı bağlantı"
+                  : `${inactiveOrMissingCredConnections.length} sağlayıcı manuel yedekte`}
+              </Badge>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-tone-2">
+              Canlı API kimlik bilgileri tanımlı olmadığında veya sağlayıcı devre dışı/gecikmiş olduğunda sahte tazelik (0 dk) üretilmez; verileri doğrudan kanonik manuel yollardan yükleyebilirsiniz:
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-medium">
+              <Link href="/data/imports/v2" className="rounded border border-[var(--border)] bg-[var(--surface-1)] px-2 py-1 underline">
+                Standart Import V2 (/data/imports/v2)
+              </Link>
+              <Link href="/finance/bank" className="rounded border border-[var(--border)] bg-[var(--surface-1)] px-2 py-1 underline">
+                Banka &amp; Ekstre (/finance/bank)
+              </Link>
+              <Link href="/finance/fx" className="rounded border border-[var(--border)] bg-[var(--surface-1)] px-2 py-1 underline">
+                Manuel Kur (/finance/fx)
+              </Link>
+              <Link href="/finance/invoices" className="rounded border border-[var(--border)] bg-[var(--surface-1)] px-2 py-1 underline">
+                Faturalar (/finance/invoices)
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="integrations-manual-fallback-banner"
+            className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-1)] p-3.5 text-xs shadow-[var(--shadow-xs)]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-tone-2">
+                Sağlayıcı Tazeliği &amp; Yedek Kanallar
+              </span>
+              <Badge tone="green" dot>
+                Tüm aktif sağlayıcılar güncel
+              </Badge>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-tone-3">
+              İstediğiniz an{" "}
+              <Link href="/data/imports/v2" className="underline">
+                Standart Import V2
+              </Link>
+              ,{" "}
+              <Link href="/finance/bank" className="underline">
+                Banka Ekstresi
+              </Link>{" "}
+              veya{" "}
+              <Link href="/finance/fx" className="underline">
+                Manuel Kur
+              </Link>{" "}
+              kanallarını yedek yol olarak kullanabilirsiniz.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* CSG-01 & CSG-02 Çapraz-Kaynak Çelişki ve Eşlenmemiş Hesap Kalkanı */}
+      {guardAlerts.length > 0 || conflictReviews.length > 0 || unmappedMappings.length > 0 ? (
+        <div
+          data-testid="integrations-guard-alerts-panel"
+          className="rounded-[var(--radius-md)] border p-3.5 text-xs"
+          style={{
+            background: "color-mix(in srgb, var(--neg) 6%, var(--surface-1))",
+            borderColor: "color-mix(in srgb, var(--neg) 32%, var(--border))",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-tone-1">
+              Çapraz-Kaynak Kalkanı (CSG-01 Flag, Never Mutate · CSG-02 Eşlenmemiş Hesap Koruması)
+            </span>
+            <Badge tone="red" dot>
+              {guardAlerts.length + conflictReviews.length} açık uyarı · {unmappedMappings.length} eşlenmemiş harici hesap
+            </Badge>
+          </div>
+          {unmappedMappings.length > 0 ? (
+            <div className="mt-2 rounded border border-[var(--border)] bg-[var(--surface-1)] p-2 text-[11px]">
+              <div className="font-semibold text-tone-1">
+                CSG-02 Eşleme Bekleyen Harici Banka/Kasa Hesapları (Rastgele İlk Hesaba Yazma Engellendi):
+              </div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-tone-2">
+                {unmappedMappings.map((um) => (
+                  <li key={um.id}>
+                    <code>{um.provider}:{um.external_account_id}</code> — {um.external_account_name ?? "Adsız Hesap"}{" "}
+                    ({um.external_currency}){um.external_iban ? ` · ${um.external_iban}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {guardAlerts.length > 0 ? (
+            <ul className="mt-2 space-y-1 text-[11px] text-tone-2">
+              {guardAlerts.map((ga) => (
+                <li
+                  key={ga.id}
+                  className="rounded border border-[var(--border)] bg-[var(--surface-1)] px-2.5 py-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-tone-1">{ga.title}</span>
+                    <span className="font-mono text-[10px] text-tone-3">
+                      {ga.check_code} · {ga.last_seen_at}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-tone-3">{ga.detail}</div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* 1) Bağlantılar */}
       <Panel
         title="ENTEGRASYON BAĞLANTILARI VE ZAMANLANMIŞ ÇEKİM"
-        subtitle="Kimlik bilgileri veritabanında tutulmaz; yalnız ortam değişkeni adı (PARASUT_*) referans alınır."
+        subtitle="Kimlik bilgileri veritabanında tutulmaz; yalnız ortam değişkeni adı (PARASUT_*) referans alınır. Salt-okunur GET kuralı zorunludur."
       >
         {connections.length > 0 ? (
           <TableShell>
@@ -465,71 +756,95 @@ export default async function DataIntegrationsPage({
                   <th className="py-1.5 pr-2">Durum</th>
                   <th className="py-1.5 pr-2">Env Değişkeni</th>
                   <th className="py-1.5 pr-2">Periyot (dk)</th>
-                  <th className="py-1.5 pr-2">Son Başarılı Çekim</th>
-                  <th className="py-1.5 pr-2">Son Hata</th>
+                  <th className="py-1.5 pr-2">Son Başarılı Çekim / Tazelik</th>
+                  <th className="py-1.5 pr-2">Son Hata / Manuel Yedek</th>
                   <th className="py-1.5">İşlem</th>
                 </tr>
               </thead>
               <tbody>
-                {connections.map((c) => (
-                  <tr key={c.id} className="border-t border-line-faint">
-                    <td className="py-1.5 pr-2 font-mono text-xs">{c.integrationKind}</td>
-                    <td className="py-1.5 pr-2 font-medium" style={{ color: "var(--text-1)" }}>
-                      {c.name}
-                    </td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{c.provider ?? "—"}</td>
-                    <td className="py-1.5 pr-2">
-                      <Badge
-                        tone={
-                          c.status === "enabled"
-                            ? "green"
-                            : c.status === "error"
-                              ? "red"
-                              : "neutral"
-                        }
-                      >
-                        {c.status}
-                      </Badge>
-                    </td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{c.credentialEnvVar ?? "(PARASUT_* varsayılan)"}</td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{c.syncIntervalMinutes ?? "Manuel"}</td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{c.lastSuccessAt ?? "Henüz yok"}</td>
-                    <td className="max-w-xs truncate py-1.5 pr-2 text-xs" style={{ color: c.lastError ? "var(--neg)" : "var(--text-3)" }}>
-                      {c.lastError ?? "—"}
-                    </td>
-                    <td className="py-1.5">
-                      <div className="flex flex-wrap gap-1.5">
-                        {canTriggerSync && c.status === "enabled" ? (
-                          <form action={triggerIntegrationSyncAction}>
-                            <input type="hidden" name="connectionId" value={c.id} />
-                            <button
-                              type="submit"
-                              className="button-accent px-2 py-1 text-[11px] font-medium"
-                            >
-                              Şimdi Çek
-                            </button>
-                          </form>
+                {connections.map((c) => {
+                  const freshness = formatIntegrationFreshness(c);
+                  const credConfigured = hasConnectionCredentialConfigured(c);
+                  const fallbacks = manualFallbackForIntegration(c.integrationKind, c.provider);
+                  return (
+                    <tr key={c.id} className="border-t border-line-faint">
+                      <td className="py-1.5 pr-2 font-mono text-xs">{c.integrationKind}</td>
+                      <td className="py-1.5 pr-2 font-medium" style={{ color: "var(--text-1)" }}>
+                        {c.name}
+                      </td>
+                      <td className="py-1.5 pr-2 font-mono text-xs">{c.provider ?? "—"}</td>
+                      <td className="py-1.5 pr-2">
+                        <Badge
+                          tone={
+                            c.status === "enabled"
+                              ? "green"
+                              : c.status === "error"
+                                ? "red"
+                                : "neutral"
+                          }
+                        >
+                          {c.status}
+                        </Badge>
+                      </td>
+                      <td className="py-1.5 pr-2 font-mono text-xs">
+                        <div>{c.credentialEnvVar ?? (c.integrationKind === "fx_rate" ? "(Kamuya açık XML)" : "(PARASUT_* varsayılan)")}</div>
+                        <span className="text-[10px] text-tone-3">
+                          {credConfigured ? "Kimlik hazır" : "Kimlik tanımsız"}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pr-2 font-mono text-xs">{c.syncIntervalMinutes ?? "Manuel"}</td>
+                      <td className="py-1.5 pr-2 text-xs">
+                        <Badge tone={freshness.tone}>{freshness.ageLabel}</Badge>
+                        {c.lastSuccessAt ? (
+                          <div className="mt-0.5 font-mono text-[10px] text-tone-3">{c.lastSuccessAt}</div>
                         ) : null}
-                        {canManageConnections && c.status !== "revoked" ? (
-                          <form action={toggleIntegrationStatusAction}>
-                            <input type="hidden" name="connectionId" value={c.id} />
-                            <input
-                              type="hidden"
-                              name="nextStatus"
-                              value={c.status === "enabled" ? "disabled" : "enabled"}
-                            />
-                            <button
-                              type="submit"
-                              className="button-ghost px-2 py-1 text-[11px]"
-                            >
-                              {c.status === "enabled" ? "Durdur" : "Etkinleştir"}
-                            </button>
-                          </form>
+                      </td>
+                      <td className="max-w-xs py-1.5 pr-2 text-xs" style={{ color: c.lastError ? "var(--neg)" : "var(--text-3)" }}>
+                        <div className="truncate">{c.lastError ?? "—"}</div>
+                        {c.status !== "enabled" || !credConfigured ? (
+                          <div className="mt-0.5 flex flex-wrap gap-1.5 text-[10px] text-tone-2">
+                            {fallbacks.map((fb) => (
+                              <Link key={fb.href} href={fb.href} className="underline">
+                                {fb.label}
+                              </Link>
+                            ))}
+                          </div>
                         ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-1.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {canTriggerSync && c.status === "enabled" ? (
+                            <form action={triggerIntegrationSyncAction}>
+                              <input type="hidden" name="connectionId" value={c.id} />
+                              <button
+                                type="submit"
+                                className="button-accent px-2 py-1 text-[11px] font-medium"
+                              >
+                                Şimdi Çek
+                              </button>
+                            </form>
+                          ) : null}
+                          {canManageConnections && c.status !== "revoked" ? (
+                            <form action={toggleIntegrationStatusAction}>
+                              <input type="hidden" name="connectionId" value={c.id} />
+                              <input
+                                type="hidden"
+                                name="nextStatus"
+                                value={c.status === "enabled" ? "disabled" : "enabled"}
+                              />
+                              <button
+                                type="submit"
+                                className="button-ghost px-2 py-1 text-[11px]"
+                              >
+                                {c.status === "enabled" ? "Durdur" : "Etkinleştir"}
+                              </button>
+                            </form>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </TableShell>
@@ -627,18 +942,18 @@ export default async function DataIntegrationsPage({
         ) : null}
       </Panel>
 
-      {/* 2) Yeni Cari Aday İnceleme Kuyruğu (S-10) */}
+      {/* 2) Yeni Cari Aday İnceleme Kuyruğu (S-10 & CSG-03) */}
       <Panel
-        title="YENİ CARİ ADAY İNCELEME KUYRUĞU (S-10 KALKANI)"
-        subtitle="Paraşüt'ten gelen ve kanonik cari listesinde bulunmayan karşı taraflar otomatik yaratılmaz; operatör onayıyla createCounterparty kapısından açılır veya mevcut cariye bağlanır ve ertelenen faturalar anında içeri alınır."
+        title="YENİ CARİ ADAY İNCELEME KUYRUĞU (S-10 & CSG-03 V2 CARİ EŞLEŞTİRME)"
+        subtitle="Paraşüt veya e-Fatura'dan gelen ve VKN eşleşmesi bulunmayan karşı taraflar otomatik yaratılmaz; VKN'si boş V2 carileri çekirdek unvan benzerliğiyle aday önerilir. Bağla seçildiğinde VKN mevcut cariye bağlanır ve bekleyen faturalar tek cari altında toplanır."
       >
         {stagedPartiesRes.rows.length > 0 ? (
           <TableShell>
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
-                  <th className="py-1.5 pr-2">Paraşüt Cari ID</th>
-                  <th className="py-1.5 pr-2">Ham Ünvan</th>
+                  <th className="py-1.5 pr-2">Harici Cari ID</th>
+                  <th className="py-1.5 pr-2">Ham Ünvan &amp; V2 Önerisi</th>
                   <th className="py-1.5 pr-2">VKN / TCKN</th>
                   <th className="py-1.5 pr-2">IBAN</th>
                   <th className="py-1.5 pr-2">Tür</th>
@@ -648,84 +963,115 @@ export default async function DataIntegrationsPage({
                 </tr>
               </thead>
               <tbody>
-                {stagedPartiesRes.rows.map((spRow) => (
-                  <tr key={spRow.id} className="border-t border-line-faint">
-                    <td className="py-1.5 pr-2 font-mono text-xs">{spRow.external_contact_id}</td>
-                    <td className="py-1.5 pr-2 font-medium" style={{ color: "var(--text-1)" }}>
-                      {spRow.raw_name}
-                    </td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{spRow.tax_id ?? "—"}</td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">{spRow.iban ?? "—"}</td>
-                    <td className="py-1.5 pr-2 text-xs">{spRow.account_type ?? "company"}</td>
-                    <td className="py-1.5 pr-2">
-                      <Badge
-                        tone={
-                          spRow.status === "pending"
-                            ? "amber"
-                            : spRow.status === "ignored"
-                              ? "neutral"
-                              : "green"
-                        }
-                      >
-                        {spRow.status}
-                      </Badge>
-                    </td>
-                    <td className="py-1.5 pr-2 text-xs">{spRow.resolved_party_name ?? "—"}</td>
-                    <td className="py-1.5">
-                      {spRow.status === "pending" && canResolveParties ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {canCreateParties ? (
+                {stagedPartiesRes.rows.map((spRow) => {
+                  const ranked = rankV2PartyCandidates(spRow.raw_name, partyCandidateInputs);
+                  const rankedById = new Map(ranked.map((rc) => [rc.id, rc]));
+                  const bestCandidateId =
+                    spRow.suggested_party_id ?? ranked[0]?.id ?? partiesRes.rows[0]?.id ?? "";
+                  const topSuggestionName =
+                    spRow.suggested_party_name ?? ranked[0]?.name ?? null;
+                  const sortedPartyOptions = [...partiesRes.rows].sort((a, b) => {
+                    const sa = rankedById.get(a.id)?.score ?? (a.id === spRow.suggested_party_id ? 95 : 0);
+                    const sb = rankedById.get(b.id)?.score ?? (b.id === spRow.suggested_party_id ? 95 : 0);
+                    if (sb !== sa) return sb - sa;
+                    return a.name.localeCompare(b.name, "tr");
+                  });
+                  return (
+                    <tr key={spRow.id} className="border-t border-line-faint">
+                      <td className="py-1.5 pr-2 font-mono text-xs">{spRow.external_contact_id}</td>
+                      <td className="py-1.5 pr-2 font-medium" style={{ color: "var(--text-1)" }}>
+                        <div>{spRow.raw_name}</div>
+                        {spRow.status === "pending" && topSuggestionName ? (
+                          <div className="mt-0.5 text-[10px] font-normal text-tone-2">
+                            ★ V2 Aday Önerisi: <span className="font-semibold">{topSuggestionName}</span>
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-1.5 pr-2 font-mono text-xs">{spRow.tax_id ?? "—"}</td>
+                      <td className="py-1.5 pr-2 font-mono text-xs">{spRow.iban ?? "—"}</td>
+                      <td className="py-1.5 pr-2 text-xs">{spRow.account_type ?? "company"}</td>
+                      <td className="py-1.5 pr-2">
+                        <Badge
+                          tone={
+                            spRow.status === "pending"
+                              ? "amber"
+                              : spRow.status === "ignored"
+                                ? "neutral"
+                                : "green"
+                          }
+                        >
+                          {spRow.status}
+                        </Badge>
+                      </td>
+                      <td className="py-1.5 pr-2 text-xs">{spRow.resolved_party_name ?? "—"}</td>
+                      <td className="py-1.5">
+                        {spRow.status === "pending" && canResolveParties ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {canCreateParties ? (
+                              <form action={resolveStagedPartyAction}>
+                                <input type="hidden" name="stagedId" value={spRow.id} />
+                                <input type="hidden" name="decision" value="create" />
+                                <button
+                                  type="submit"
+                                  className="button-accent px-2 py-1 text-[11px] font-medium"
+                                >
+                                  Yeni Cari Aç
+                                </button>
+                              </form>
+                            ) : null}
+                            {sortedPartyOptions.length > 0 ? (
+                              <form action={resolveStagedPartyAction} className="flex items-center gap-1">
+                                <input type="hidden" name="stagedId" value={spRow.id} />
+                                <input type="hidden" name="decision" value="link" />
+                                <select
+                                  name="partyId"
+                                  defaultValue={bestCandidateId}
+                                  className="rounded border px-1.5 py-1 text-[11px]"
+                                  style={inputStyle}
+                                >
+                                  {sortedPartyOptions.map((p) => {
+                                    const cand = rankedById.get(p.id);
+                                    const prefix = cand
+                                      ? cand.isVknMissing
+                                        ? "★ [V2 VKN'siz Aday] "
+                                        : "★ [Unvan Adayı] "
+                                      : "";
+                                    const suffix = p.tax_number ? ` (VKN: ${p.tax_number})` : " (VKN yok)";
+                                    return (
+                                      <option key={p.id} value={p.id}>
+                                        {prefix}
+                                        {p.name}
+                                        {suffix}
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                                <button
+                                  type="submit"
+                                  className="button-ghost px-2 py-1 text-[11px]"
+                                >
+                                  Bağla
+                                </button>
+                              </form>
+                            ) : null}
                             <form action={resolveStagedPartyAction}>
                               <input type="hidden" name="stagedId" value={spRow.id} />
-                              <input type="hidden" name="decision" value="create" />
-                              <button
-                                type="submit"
-                                className="button-accent px-2 py-1 text-[11px] font-medium"
-                              >
-                                Yeni Cari Aç
-                              </button>
-                            </form>
-                          ) : null}
-                          {partiesRes.rows.length > 0 ? (
-                            <form action={resolveStagedPartyAction} className="flex items-center gap-1">
-                              <input type="hidden" name="stagedId" value={spRow.id} />
-                              <input type="hidden" name="decision" value="link" />
-                              <select
-                                name="partyId"
-                                className="rounded border px-1.5 py-1 text-[11px]"
-                                style={inputStyle}
-                              >
-                                {partiesRes.rows.map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name}
-                                  </option>
-                                ))}
-                              </select>
+                              <input type="hidden" name="decision" value="ignore" />
                               <button
                                 type="submit"
                                 className="button-ghost px-2 py-1 text-[11px]"
                               >
-                                Bağla
+                                Yoksay
                               </button>
                             </form>
-                          ) : null}
-                          <form action={resolveStagedPartyAction}>
-                            <input type="hidden" name="stagedId" value={spRow.id} />
-                            <input type="hidden" name="decision" value="ignore" />
-                            <button
-                              type="submit"
-                              className="button-ghost px-2 py-1 text-[11px]"
-                            >
-                              Yoksay
-                            </button>
-                          </form>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-tone-4">Tamamlandı</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-tone-4">Tamamlandı</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </TableShell>
@@ -739,15 +1085,15 @@ export default async function DataIntegrationsPage({
       {/* 3) Hesap Eşleme & Hibrit Banka İçe Aktarma */}
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel
-          title="PARAŞÜT HESABI ↔ MAS BANKA/KASA EŞLEME"
-          subtitle="Kendi hesaplarımız arası virmanların (own_transfer) doğru yakalanması ve doğru banka hesabına yazılması için eşleme tablosu."
+          title="PARAŞÜT / HARİCİ HESAP ↔ MAS BANKA/KASA EŞLEME (CSG-02)"
+          subtitle="Kendi hesaplarımız arası virmanların (own_transfer) doğru yakalanması ve eşlenmemiş hesapların ilk hesaba rastgele yazılmasının önlenmesi için eşleme tablosu."
         >
           {mappingsRes.rows.length > 0 ? (
             <TableShell>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
-                    <th className="py-1.5 pr-2">Paraşüt Hesap ID</th>
+                    <th className="py-1.5 pr-2">Harici Hesap ID</th>
                     <th className="py-1.5 pr-2">Ad / IBAN</th>
                     <th className="py-1.5 pr-2">Döviz</th>
                     <th className="py-1.5">MAS Hesabı</th>
@@ -756,13 +1102,24 @@ export default async function DataIntegrationsPage({
                 <tbody>
                   {mappingsRes.rows.map((m) => (
                     <tr key={m.id} className="border-t border-line-faint">
-                      <td className="py-1.5 pr-2 font-mono text-xs">{m.external_account_id}</td>
+                      <td className="py-1.5 pr-2 font-mono text-xs">
+                        {m.provider !== "parasut" ? `${m.provider}:` : ""}
+                        {m.external_account_id}
+                      </td>
                       <td className="py-1.5 pr-2 text-xs">
                         <div style={{ color: "var(--text-1)" }}>{m.external_account_name ?? "—"}</div>
                         <div className="font-mono text-[11px] text-tone-3">{m.external_iban ?? ""}</div>
                       </td>
                       <td className="py-1.5 pr-2 font-mono text-xs">{m.external_currency}</td>
-                      <td className="py-1.5 text-xs">{m.cash_account_name ?? "Eşlenmedi"}</td>
+                      <td className="py-1.5 text-xs">
+                        {m.cash_account_name ? (
+                          <span>{m.cash_account_name}</span>
+                        ) : (
+                          <Badge tone="amber" dot>
+                            Eşleme Bekliyor (CSG-02)
+                          </Badge>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

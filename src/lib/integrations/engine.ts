@@ -212,6 +212,10 @@ export async function runSyncJob(
       after: {
         integrationKind: connection.integrationKind, provider: connector.provider,
         ok: outcome.ok, imported: outcome.imported, skipped: outcome.skipped,
+        partial: outcome.partial ?? false,
+        conflictCount: outcome.conflictCount ?? 0,
+        unmappedExternalAccounts: outcome.unmappedExternalAccounts ?? [],
+        warnings: outcome.warnings ?? [],
         error: outcome.error ?? null, asOfISO,
         liveEndpointTested: false,
       },
@@ -228,7 +232,10 @@ export async function runSyncJob(
 async function markSuccess(pool: Pool, connectionId: string): Promise<void> {
   await pool.query(
     `update public.integration_connections
-        set last_sync_at = now(), last_success_at = now(), last_error = null
+        set last_sync_at = now(),
+            last_success_at = now(),
+            last_error = null,
+            status = case when status = 'error' then 'enabled' else status end
       where id = $1`, [connectionId]);
 }
 

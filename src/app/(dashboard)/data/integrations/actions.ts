@@ -10,9 +10,11 @@ import { createCounterparty } from "@/lib/counterparties/engine";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
 import { importHybridBankStatement } from "@/lib/importers/bank-formats/mt940-camt053-parasut";
+import { resolveActiveIntegrationEntityScope } from "@/lib/integrations/cross-source-guards";
 import { importUblTrUpload } from "@/lib/integrations/einvoice/ubl-tr-parser";
 import { createConnection, enqueueSync } from "@/lib/integrations/engine";
 import {
+  linkStagedPartyWithVknAndReplay,
   normalizeParasutCurrency,
   replayDeferredParasutInvoices,
 } from "@/lib/integrations/parasut/mappers";
@@ -222,100 +224,105 @@ export async function resolveStagedPartyAction(formData: FormData): Promise<void
 
   const pool = getPool();
   try {
-    const stagedRes = await pool.query<{
-      id: string;
-      provider: string;
-      external_contact_id: string;
-      raw_name: string;
-      tax_id: string | null;
-      account_type: string | null;
-    }>(
-      `select id::text, provider, external_contact_id, raw_name, tax_id, account_type
-         from public.integration_staged_parties
-        where id = $1`,
-      [stagedId],
-    );
-    const staged = stagedRes.rows[0];
-    if (!staged) {
-      throw new DomainError("İnceleme kuyruğunda cari aday kaydı bulunamadı.");
-    }
-
-    let resolvedPartyId: string | null = null;
-    let nextStatus: "created" | "linked" | "ignored" = "ignored";
-
-    if (decision === "create") {
-      await requireActionPermission("parties", "insert", BASE);
-      const partyType =
-        staged.account_type === "customer"
-          ? "customer"
-          : staged.account_type === "vendor"
-            ? "vendor"
-            : "company";
-      const created = await createCounterparty(
-        pool,
-        {
-          name: staged.raw_name,
-          partyType,
-          taxNumber: staged.tax_id ?? undefined,
-        },
-        session.id,
-      );
-      resolvedPartyId = created.partyId;
-      nextStatus = "created";
-    } else if (decision === "link") {
+    if (decision === "link") {
       const targetPartyId = strField(f.partyId);
       if (!targetPartyId) {
         throw new DomainError("Eşleştirilecek mevcut cari seçilmelidir.");
       }
-      resolvedPartyId = targetPartyId;
-      nextStatus = "linked";
-    }
-
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      await client.query(
-        `update public.integration_staged_parties
-            set status = $2,
-                resolved_party_id = $3,
-                reviewed_by = $4,
-                reviewed_at = now()
-          where id = $1`,
-        [staged.id, nextStatus, resolvedPartyId, session.id],
-      );
-      let replayedInvoices = 0;
-      if (resolvedPartyId) {
-        await client.query(
-          `insert into public.integration_entity_links
-             (provider, resource_type, external_id, entity_table, entity_id, last_synced_at)
-           values ($1, 'contacts', $2, 'parties', $3, now())
-           on conflict (provider, resource_type, external_id) do update
-             set entity_id = excluded.entity_id,
-                 last_synced_at = now()`,
-          [staged.provider, staged.external_contact_id, resolvedPartyId],
-        );
-        const replay = await replayDeferredParasutInvoices(client);
-        replayedInvoices = replay.replayedUpserted;
-      }
-      await audit(client, {
-        actor: session.id,
-        action: "resolve_integration_staged_party",
-        entityTable: "integration_staged_parties",
-        entityId: staged.id,
-        after: {
-          decision,
-          status: nextStatus,
-          resolvedPartyId,
-          externalContactId: staged.external_contact_id,
-          replayedInvoices,
-        },
+      await linkStagedPartyWithVknAndReplay(pool, {
+        stagedId,
+        targetPartyId,
+        actorId: session.id,
       });
-      await client.query("commit");
-    } catch (e) {
-      await client.query("rollback").catch(() => undefined);
-      throw e;
-    } finally {
-      client.release();
+    } else {
+      const stagedRes = await pool.query<{
+        id: string;
+        provider: string;
+        external_contact_id: string;
+        raw_name: string;
+        tax_id: string | null;
+        account_type: string | null;
+      }>(
+        `select id::text, provider, external_contact_id, raw_name, tax_id, account_type
+           from public.integration_staged_parties
+          where id = $1`,
+        [stagedId],
+      );
+      const staged = stagedRes.rows[0];
+      if (!staged) {
+        throw new DomainError("İnceleme kuyruğunda cari aday kaydı bulunamadı.");
+      }
+
+      let resolvedPartyId: string | null = null;
+      let nextStatus: "created" | "ignored" = "ignored";
+
+      if (decision === "create") {
+        await requireActionPermission("parties", "insert", BASE);
+        const partyType =
+          staged.account_type === "customer"
+            ? "customer"
+            : staged.account_type === "vendor"
+              ? "vendor"
+              : "company";
+        const created = await createCounterparty(
+          pool,
+          {
+            name: staged.raw_name,
+            partyType,
+            taxNumber: staged.tax_id ?? undefined,
+          },
+          session.id,
+        );
+        resolvedPartyId = created.partyId;
+        nextStatus = "created";
+      }
+
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        await client.query(
+          `update public.integration_staged_parties
+              set status = $2,
+                  resolved_party_id = $3,
+                  reviewed_by = $4,
+                  reviewed_at = now()
+            where id = $1`,
+          [staged.id, nextStatus, resolvedPartyId, session.id],
+        );
+        let replayedInvoices = 0;
+        if (resolvedPartyId) {
+          await client.query(
+            `insert into public.integration_entity_links
+               (provider, resource_type, external_id, entity_table, entity_id, last_synced_at)
+             values ($1, 'contacts', $2, 'parties', $3, now())
+             on conflict (provider, resource_type, external_id) do update
+               set entity_id = excluded.entity_id,
+                   last_synced_at = now()`,
+            [staged.provider, staged.external_contact_id, resolvedPartyId],
+          );
+          const replay = await replayDeferredParasutInvoices(client, { actorId: session.id });
+          replayedInvoices = replay.replayedUpserted;
+        }
+        await audit(client, {
+          actor: session.id,
+          action: "resolve_integration_staged_party",
+          entityTable: "integration_staged_parties",
+          entityId: staged.id,
+          after: {
+            decision,
+            status: nextStatus,
+            resolvedPartyId,
+            externalContactId: staged.external_contact_id,
+            replayedInvoices,
+          },
+        });
+        await client.query("commit");
+      } catch (e) {
+        await client.query("rollback").catch(() => undefined);
+        throw e;
+      } finally {
+        client.release();
+      }
     }
   } catch (e) {
     domainRedirect(e);
@@ -539,15 +546,34 @@ export async function importPosSettlementBatchAction(formData: FormData): Promis
       let discCount = 0;
       try {
         await client.query("begin");
+        const entityScope = await resolveActiveIntegrationEntityScope(client);
         let targetAccountId = parsedInput.cashAccountId ?? null;
         if (!targetAccountId) {
           const fallbackAcct = await client.query<{ id: string }>(
-            `select id::text
-               from public.cash_accounts
-              where is_active = true
-              order by case when account_type = 'bank' then 0 else 1 end, created_at asc
-              limit 1`,
+            `select ca.id::text as id
+               from public.cash_accounts ca
+              where ca.is_active = true
+                and (
+                  $1::uuid is null
+                  or ca.legal_entity_id = $1::uuid
+                  or (
+                    ca.legal_entity_id is null
+                    and exists (
+                      select 1 from public.legal_entities le
+                       where le.id = $1::uuid and le.is_default = true
+                    )
+                  )
+                )
+              order by case when ca.account_type = 'bank' then 0 else 1 end, ca.created_at asc
+              limit 2`,
+            [entityScope.legalEntityId],
           );
+          if (fallbackAcct.rows.length > 1) {
+            throw new DomainError(
+              "VALIDATION",
+              "Birden fazla aktif banka/kasa hesabı bulunduğundan POS hakedişi için hedef valör hesabı açıkça seçilmelidir.",
+            );
+          }
           targetAccountId = fallbackAcct.rows[0]?.id ?? null;
         }
         if (!targetAccountId) {
