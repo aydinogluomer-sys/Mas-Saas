@@ -11,6 +11,7 @@ import { DomainError } from "@/lib/domain-error";
 import { isMissingSchemaError } from "@/lib/ledger/accounts";
 import { revalueProvisionalFxEntries } from "@/lib/ledger/posting-engine";
 import { moneyOrNull, rateOrNull } from "@/lib/money";
+import { assertISODateString } from "@/lib/time/istanbul";
 import { parseOrThrow } from "@/lib/validation";
 import type { RateProvider } from "./provider";
 import { revalue, type FxRevaluation } from "./rules";
@@ -188,11 +189,32 @@ export async function recordRate(pool: Pool, raw: unknown, actorId: string): Pro
 
 /* ── reads ────────────────────────────────────────────────────────────────────────────── */
 
-export async function loadLatestRates(pool: Pool) {
-  const r = await pool.query(
-    `select base_currency, quote_currency, to_char(rate_date,'YYYY-MM-DD') as rate_date,
-            rate, source
-     from public.fx_latest_rates order by base_currency`);
+export async function loadLatestRates(pool: Pool, asOfISO?: string) {
+  if (asOfISO !== undefined) {
+    assertISODateString(asOfISO);
+  }
+  const r = asOfISO
+    ? await pool.query(
+        `select distinct on (base_currency, quote_currency)
+                base_currency,
+                quote_currency,
+                to_char(rate_date, 'YYYY-MM-DD') as rate_date,
+                rate,
+                source
+           from public.fx_rate_snapshots
+          where rate_date <= $1::date
+          order by base_currency,
+                   quote_currency,
+                   rate_date desc,
+                   case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                   fetched_at desc`,
+        [asOfISO],
+      )
+    : await pool.query(
+        `select base_currency, quote_currency, to_char(rate_date,'YYYY-MM-DD') as rate_date,
+                rate, source
+           from public.fx_latest_rates order by base_currency`,
+      );
   return r.rows.map((x) => ({
     baseCurrency: x.base_currency,
     quoteCurrency: x.quote_currency,
@@ -202,12 +224,64 @@ export async function loadLatestRates(pool: Pool) {
   }));
 }
 
-export async function loadExposureSummary(pool: Pool) {
-  const r = await pool.query(
-    `select currency, position_count, net_amount_fx, net_value_try, net_unrealized_gain_loss,
-            worst_case_20_delta, to_char(rate_date,'YYYY-MM-DD') as rate_date,
-            positions_without_rate, positions_without_entry_rate
-     from public.fx_exposure_summary order by currency`);
+export async function loadExposureSummary(pool: Pool, asOfISO?: string) {
+  if (asOfISO !== undefined) {
+    assertISODateString(asOfISO);
+  }
+  const r = asOfISO
+    ? await pool.query(
+        `with latest_as_of as (
+           select distinct on (base_currency, quote_currency)
+             base_currency,
+             quote_currency,
+             rate_date,
+             rate
+           from public.fx_rate_snapshots
+           where rate_date <= $1::date
+           order by base_currency,
+                    quote_currency,
+                    rate_date desc,
+                    case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                    fetched_at desc
+         ),
+         revalued as (
+           select
+             p.currency,
+             p.amount as amount_fx,
+             p.entry_rate,
+             lr.rate as current_rate,
+             lr.rate_date,
+             case when lr.rate is null then null else round(p.amount * lr.rate, 2) end as current_value_try,
+             case when p.entry_rate is null or lr.rate is null then null
+                  else round(p.amount * (lr.rate - p.entry_rate), 2) end as unrealized_gain_loss,
+             case when lr.rate is null then null
+                  else round(p.amount * lr.rate * (case when p.amount >= 0 then -0.20 else 0.20 end), 2) end as worst_case_20_delta
+           from public.fx_positions p
+           left join latest_as_of lr
+             on lr.base_currency = p.currency and lr.quote_currency = 'TRY'
+           where p.is_active
+         )
+         select
+           v.currency,
+           count(*) as position_count,
+           sum(v.amount_fx) as net_amount_fx,
+           sum(v.current_value_try) as net_value_try,
+           sum(v.unrealized_gain_loss) as net_unrealized_gain_loss,
+           sum(v.worst_case_20_delta) as worst_case_20_delta,
+           to_char(max(v.rate_date), 'YYYY-MM-DD') as rate_date,
+           count(*) filter (where v.current_rate is null) as positions_without_rate,
+           count(*) filter (where v.entry_rate is null) as positions_without_entry_rate
+         from revalued v
+         group by v.currency
+         order by v.currency`,
+        [asOfISO],
+      )
+    : await pool.query(
+        `select currency, position_count, net_amount_fx, net_value_try, net_unrealized_gain_loss,
+                worst_case_20_delta, to_char(rate_date,'YYYY-MM-DD') as rate_date,
+                positions_without_rate, positions_without_entry_rate
+           from public.fx_exposure_summary order by currency`,
+      );
   return r.rows.map((x) => ({
     currency: x.currency,
     positionCount: Number(x.position_count),
@@ -229,14 +303,41 @@ export async function loadExposureSummary(pool: Pool) {
  * disagree — the same two-independent-computations check Faz 26 used for the treasury
  * reconciliation, and the reason a rounding change in either layer cannot pass unnoticed.
  */
-export async function loadRevaluations(pool: Pool): Promise<FxRevaluation[]> {
-  const r = await pool.query(
-    `select p.currency, p.amount, p.entry_rate, l.rate as current_rate
-     from public.fx_positions p
-     left join public.fx_latest_rates l
-       on l.base_currency = p.currency and l.quote_currency = 'TRY'
-     where p.is_active
-     order by p.currency, p.id`);
+export async function loadRevaluations(pool: Pool, asOfISO?: string): Promise<FxRevaluation[]> {
+  if (asOfISO !== undefined) {
+    assertISODateString(asOfISO);
+  }
+  const r = asOfISO
+    ? await pool.query(
+        `with latest_as_of as (
+           select distinct on (base_currency, quote_currency)
+             base_currency,
+             quote_currency,
+             rate
+           from public.fx_rate_snapshots
+           where rate_date <= $1::date
+           order by base_currency,
+                    quote_currency,
+                    rate_date desc,
+                    case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                    fetched_at desc
+         )
+         select p.currency, p.amount, p.entry_rate, l.rate as current_rate
+           from public.fx_positions p
+           left join latest_as_of l
+             on l.base_currency = p.currency and l.quote_currency = 'TRY'
+          where p.is_active
+          order by p.currency, p.id`,
+        [asOfISO],
+      )
+    : await pool.query(
+        `select p.currency, p.amount, p.entry_rate, l.rate as current_rate
+           from public.fx_positions p
+           left join public.fx_latest_rates l
+             on l.base_currency = p.currency and l.quote_currency = 'TRY'
+          where p.is_active
+          order by p.currency, p.id`,
+      );
   return r.rows.map((x) => revalue({
     currency: x.currency,
     amount: x.amount,

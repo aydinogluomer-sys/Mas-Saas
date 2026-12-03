@@ -16,8 +16,42 @@ import {
   runPeriodEndVuk280Revaluation,
 } from "@/lib/financing/fx-ops";
 import { recordRate } from "@/lib/fx/engine";
+import { formatMoney as formatDecimalFixed, moneyOrNull, rateOrNull } from "@/lib/money";
 
 const PAGE = "/finance/fx";
+
+function normalizeFormDecimalText(raw: FormDataEntryValue | null): string | null {
+  if (raw == null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  if (trimmed.includes(",") && trimmed.includes(".")) {
+    return trimmed.replace(/\./g, "").replace(",", ".");
+  }
+  if (trimmed.includes(",")) {
+    return trimmed.replace(",", ".");
+  }
+  return trimmed;
+}
+
+function parseFormRateOrNull(raw: FormDataEntryValue | null): number | null {
+  const normalized = normalizeFormDecimalText(raw);
+  if (normalized === null) return null;
+  try {
+    return rateOrNull(normalized);
+  } catch {
+    return null;
+  }
+}
+
+function parseFormMoneyOrNull(raw: FormDataEntryValue | null): number | null {
+  const normalized = normalizeFormDecimalText(raw);
+  if (normalized === null) return null;
+  try {
+    return moneyOrNull(normalized);
+  } catch {
+    return null;
+  }
+}
 
 function redirectWithFxError(e: unknown): never {
   if (isPgPeriodLockedError(e)) {
@@ -45,15 +79,16 @@ function revalidateFxSurfaces(): void {
 
 export async function recordRateAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("fx_rate_snapshots", "insert", PAGE);
-  const rate = Number(formData.get("rate"));
+  await requireActionPermission("management_journal_entries", "insert", PAGE);
+  const parsedRate = parseFormRateOrNull(formData.get("rate"));
   try {
     await recordRate(
       getPool(),
       {
         baseCurrency: String(formData.get("baseCurrency") ?? "").trim().toUpperCase(),
         quoteCurrency: "TRY",
-        rateDate: String(formData.get("rateDate") ?? ""),
-        rate: Number.isFinite(rate) ? rate : 0,
+        rateDate: String(formData.get("rateDate") ?? "").trim(),
+        rate: parsedRate ?? 0,
         source: String(formData.get("source") ?? "manual"),
         sourceRef: "elle girildi",
       },
@@ -68,8 +103,8 @@ export async function recordRateAction(formData: FormData): Promise<void> {
 
 export async function createFxPositionAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("fx_positions", "insert", PAGE);
-  const entryRateRaw = String(formData.get("entryRate") ?? "").trim();
-  const entryRate = entryRateRaw ? Number(entryRateRaw) : null;
+  const entryRate = parseFormRateOrNull(formData.get("entryRate"));
+  const amount = parseFormMoneyOrNull(formData.get("amount"));
   const partyRaw = String(formData.get("counterpartyPartyId") ?? "").trim();
   try {
     await createFxPosition(
@@ -77,14 +112,14 @@ export async function createFxPositionAction(formData: FormData): Promise<void> 
       {
         currency: String(formData.get("currency") ?? "").trim().toUpperCase(),
         direction: String(formData.get("direction") ?? "long") === "short" ? "short" : "long",
-        amount: Number(formData.get("amount")),
+        amount: amount ?? 0,
         instrumentSubtype: (String(formData.get("instrumentSubtype") ?? "forward") || "forward") as
           | "forward"
           | "option"
           | "swap"
           | "manual",
         asOfDate: String(formData.get("asOfDate") ?? "").trim(),
-        entryRate: entryRate != null && Number.isFinite(entryRate) ? entryRate : null,
+        entryRate,
         counterpartyPartyId: partyRaw || null,
         sourceNote: String(formData.get("sourceNote") ?? "").trim() || undefined,
       },
@@ -122,7 +157,7 @@ export async function runPeriodEndVuk280RevaluationAction(formData: FormData): P
     );
     msg =
       res.adjustedLinesCount > 0
-        ? `VUK 280 dönem sonu kur değerleme fişi oluşturuldu (${res.adjustedLinesCount} hesap · 646 Kâr: ${res.totalGainTry.toFixed(2)} TL · 656 Zarar: ${res.totalLossTry.toFixed(2)} TL).`
+        ? `VUK 280 dönem sonu kur değerleme fişi oluşturuldu (${res.adjustedLinesCount} hesap · 646 Kâr: ${formatDecimalFixed(res.totalGainTry, 2)} TL · 656 Zarar: ${formatDecimalFixed(res.totalLossTry, 2)} TL).`
         : `Seçilen tarihte (${res.asOfDate}) değerleme farkı oluşan parasal döviz bakiyesi bulunmadı (${res.revaluedProvisionalCount} geçici fiş kesinleştirildi).`;
   } catch (e) {
     redirectWithFxError(e);

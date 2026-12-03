@@ -4,6 +4,7 @@
 import type { Pool, PoolClient } from "pg";
 import { isMissingSchemaError } from "@/lib/ledger/accounts";
 import { decimal, money, moneyOrNull, rateOrNull } from "@/lib/money";
+import { assertISODateString, istanbulDateISO } from "@/lib/time/istanbul";
 
 export interface LatestFxRateInfo {
   currency: string;
@@ -25,6 +26,8 @@ export type CurrencyBreakdownItem = CurrencyConsolidationSlice;
 
 export interface ConsolidatedMoneySummary {
   consolidatedTry: number;
+  /** G06 & BLANK != ZERO: `null` when any foreign currency lacks an FX rate or all items are null-amount. */
+  consolidatedTryComplete: number | null;
   knownTryItemCount: number;
   missingFxCount: number;
   missingFxCurrencies: string[];
@@ -35,11 +38,14 @@ export async function loadLatestTryFxRateMap(
   pool: Pick<Pool, "query"> | PoolClient,
   asOfISO?: string,
 ): Promise<Map<string, LatestFxRateInfo>> {
+  const effectiveAsOfISO = asOfISO ?? istanbulDateISO();
+  assertISODateString(effectiveAsOfISO);
+
   const map = new Map<string, LatestFxRateInfo>();
   map.set("TRY", {
     currency: "TRY",
     rate: 1,
-    rateDate: asOfISO ?? new Date().toISOString().slice(0, 10),
+    rateDate: effectiveAsOfISO,
     source: "parity",
   });
 
@@ -50,25 +56,20 @@ export async function loadLatestTryFxRateMap(
       rate_date: string;
       source: string;
     }>(
-      asOfISO
-        ? `select distinct on (base_currency)
-                  base_currency,
-                  rate::text as rate,
-                  to_char(rate_date, 'YYYY-MM-DD') as rate_date,
-                  source
-             from public.fx_rate_snapshots
-            where quote_currency = 'TRY'
-              and rate_date <= $1::date
-            order by base_currency, rate_date desc, created_at desc`
-        : `select distinct on (base_currency)
-                  base_currency,
-                  rate::text as rate,
-                  to_char(rate_date, 'YYYY-MM-DD') as rate_date,
-                  source
-             from public.fx_rate_snapshots
-            where quote_currency = 'TRY'
-            order by base_currency, rate_date desc, created_at desc`,
-      asOfISO ? [asOfISO] : [],
+      `select distinct on (base_currency)
+              base_currency,
+              rate::text as rate,
+              to_char(rate_date, 'YYYY-MM-DD') as rate_date,
+              source
+         from public.fx_rate_snapshots
+        where quote_currency = 'TRY'
+          and rate_date <= $1::date
+        order by base_currency,
+                 rate_date desc,
+                 case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                 fetched_at desc,
+                 created_at desc`,
+      [effectiveAsOfISO],
     )
     .catch((err: unknown) => {
       if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
@@ -100,9 +101,13 @@ export function consolidateCurrencyAmounts(
   rateMap: ReadonlyMap<string, LatestFxRateInfo>,
 ): ConsolidatedMoneySummary {
   const buckets = new Map<string, { sum: ReturnType<typeof decimal>; count: number }>();
+  let nullAmountCount = 0;
   for (const item of items) {
     const parsedAmt = moneyOrNull(item.amount);
-    if (parsedAmt == null) continue;
+    if (parsedAmt == null) {
+      nullAmountCount += 1;
+      continue;
+    }
     const curr = (item.currency ?? "TRY").trim().toUpperCase() || "TRY";
     const cur = buckets.get(curr) ?? { sum: decimal(0), count: 0 };
     cur.sum = cur.sum.plus(parsedAmt);
@@ -152,8 +157,14 @@ export function consolidateCurrencyAmounts(
     }
   }
 
+  const consolidatedTry = Number(consolidatedTryDec.round(2).toFixed(2));
+  const allNullAmounts = knownTryItemCount === 0 && missingFxCount === 0 && nullAmountCount > 0;
+  const consolidatedTryComplete =
+    missingFxCount > 0 || allNullAmounts ? null : consolidatedTry;
+
   return {
-    consolidatedTry: Number(consolidatedTryDec.round(2).toFixed(2)),
+    consolidatedTry,
+    consolidatedTryComplete,
     knownTryItemCount,
     missingFxCount,
     missingFxCurrencies,
@@ -246,7 +257,8 @@ export interface ExposureMatrixWorkspace {
     totalBankDebtTry: number;
     totalFacilityHeadroomTry: number;
     totalGuaranteesTry: number;
-    netFxOpenTry: number;
+    netFxOpenTry: number | null;
+    missingFxCurrencies: string[];
     overLimitCounterpartyCount: number;
     topCounterpartyConcentrationPct: number | null;
   };
@@ -256,9 +268,10 @@ export async function loadExposureMatrixWorkspace(
   pool: Pool,
   todayISO: string,
 ): Promise<ExposureMatrixWorkspace> {
+  assertISODateString(todayISO);
   const rateMap = await loadLatestTryFxRateMap(pool, todayISO);
 
-  const [cpRes, fxRes, bankCashRes, termDepRes, loanRes, facRes, lgRes] = await Promise.all([
+  const [cpRes, fxRes, fxSignedBucketsRes, bankCashRes, termDepRes, loanRes, facRes, lgRes] = await Promise.all([
     pool
       .query<{
         party_id: string;
@@ -356,6 +369,35 @@ export async function loadExposureMatrixWorkspace(
                 net_position_try::text
            from public.live_fx_exposure_v
           order by currency asc`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+        throw err;
+      }),
+    pool
+      .query<{ currency: string; checks_inflow_native: string; signed_hedge_native: string }>(
+        `select ccy.currency,
+                coalesce(chk.amt, 0)::numeric(14,2)::text as checks_inflow_native,
+                coalesce(hdg.amt, 0)::numeric(14,2)::text as signed_hedge_native
+           from (
+             select distinct currency from public.checks where currency <> 'TRY' and archived_at is null
+             union
+             select distinct currency from public.fx_positions where currency <> 'TRY' and is_active = true
+           ) ccy
+           left join lateral (
+             select sum(coalesce(c.amount, 0)) as amt
+               from public.checks c
+              where c.currency = ccy.currency
+                and c.archived_at is null
+                and c.direction = 'inflow'
+                and c.status in ('planned', 'in_portfolio', 'in_bank_collection', 'in_bank_collateral', 'issued_to_vendor')
+           ) chk on true
+           left join lateral (
+             select sum(coalesce(fp.amount, 0)) as amt
+               from public.fx_positions fp
+              where fp.currency = ccy.currency
+                and fp.is_active = true
+           ) hdg on true`,
       )
       .catch((err: unknown) => {
         if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
@@ -608,29 +650,45 @@ export async function loadExposureMatrixWorkspace(
           a.facilityDrawnTryEquivalent),
     );
 
+  const signedBucketsByCurr = new Map<string, { checksInflow: number; signedHedge: number }>();
+  for (const sb of fxSignedBucketsRes.rows) {
+    signedBucketsByCurr.set(sb.currency, {
+      checksInflow: money(sb.checks_inflow_native),
+      signedHedge: money(sb.signed_hedge_native),
+    });
+  }
+
+  const missingFxSet = new Set<string>();
   const fxRows: LiveFxMatrixRow[] = fxRes.rows.map((r) => {
-    const totalAssets = money(r.total_assets_native);
     const cashBank = money(r.cash_bank_native);
     const receivables = money(r.receivables_native);
-    const hedgeAmt = money(r.hedge_native);
-    const checksInflowEst = Math.max(
-      0,
-      money(decimal(totalAssets).minus(cashBank).minus(receivables).minus(Math.max(0, hedgeAmt))),
-    );
-    const netTry = moneyOrNull(r.net_position_try);
+    const sb = signedBucketsByCurr.get(r.currency);
+    const checksInflowExact = sb ? sb.checksInflow : 0;
+    const signedHedgeExact = sb ? sb.signedHedge : money(r.hedge_native);
+    const netNative = money(r.net_position_native);
+    const rateInfo = rateMap.get(r.currency) ?? null;
+    const spotRate = rateInfo && rateInfo.rate > 0 ? rateInfo.rate : null;
+    const rateDate = spotRate != null ? rateInfo!.rateDate : null;
+    const netTry =
+      spotRate != null
+        ? Number(decimal(netNative).times(spotRate).round(2).toFixed(2))
+        : null;
+    if (spotRate == null) {
+      missingFxSet.add(r.currency);
+    }
     return {
       currency: r.currency,
       cashBankFx: cashBank,
       receivablesFx: receivables,
-      checksInflowFx: checksInflowEst,
+      checksInflowFx: checksInflowExact,
       payablesFx: money(r.payables_native),
       checksOutflowFx: money(r.checks_payable_native),
       loansFx: money(r.loan_debt_native),
       facilitiesFx: 0,
-      derivativesHedgeFx: hedgeAmt,
-      netFxPosition: money(r.net_position_native),
-      latestTcmbRate: rateOrNull(r.spot_rate_to_try),
-      latestRateDate: r.rate_date ? String(r.rate_date).slice(0, 10) : null,
+      derivativesHedgeFx: signedHedgeExact,
+      netFxPosition: netNative,
+      latestTcmbRate: spotRate,
+      latestRateDate: rateDate,
       netTryEquivalent: netTry,
       shock10PctPnlTry:
         netTry != null ? Number(decimal(netTry).times("0.10").round(2).toFixed(2)) : null,
@@ -639,15 +697,29 @@ export async function loadExposureMatrixWorkspace(
     };
   });
 
+  for (const b of banks) {
+    for (const ccy of b.missingFxCurrencies) {
+      missingFxSet.add(ccy);
+    }
+  }
+  for (const c of counterparties) {
+    if (c.currency !== "TRY" && c.netExposureTry == null) {
+      missingFxSet.add(c.currency);
+    }
+  }
+
   const sumBank = (fn: (b: BankConcentrationRow) => number) =>
     Number(banks.reduce((acc, b) => acc.plus(fn(b)), decimal(0)).round(2).toFixed(2));
 
-  const netFxOpenTry = Number(
-    fxRows
-      .reduce((acc, f) => acc.plus(f.netTryEquivalent ?? 0), decimal(0))
-      .round(2)
-      .toFixed(2),
-  );
+  const allFxUnrated = fxRows.length > 0 && fxRows.every((f) => f.netTryEquivalent == null);
+  const netFxOpenTry = allFxUnrated
+    ? null
+    : Number(
+        fxRows
+          .reduce((acc, f) => acc.plus(f.netTryEquivalent ?? 0), decimal(0))
+          .round(2)
+          .toFixed(2),
+      );
 
   const topShare = counterparties.reduce<number | null>((best, c) => {
     if (c.shareOfReceivablesPct == null) return best;
@@ -678,6 +750,7 @@ export async function loadExposureMatrixWorkspace(
       totalFacilityHeadroomTry: sumBank((b) => b.facilityHeadroomTryEquivalent),
       totalGuaranteesTry: sumBank((b) => b.guaranteeLettersTryEquivalent),
       netFxOpenTry,
+      missingFxCurrencies: [...missingFxSet].sort(),
       overLimitCounterpartyCount: counterparties.filter((c) => c.overCreditLimit).length,
       topCounterpartyConcentrationPct: topShare,
     },

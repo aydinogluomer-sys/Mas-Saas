@@ -1,6 +1,8 @@
 import { Badge } from "@/components/ui/badge";
 import { fmtTL, Panel } from "@/components/ui/panel";
 import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/shell";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { loadLiveFxExposureWorkspace } from "@/lib/financing/fx-ops";
@@ -25,25 +27,37 @@ export default async function FxPage({
 }) {
   const denied = await requireRouteAccess("/finance/fx");
   if (denied) return denied;
+  const session = await getRequestUser();
+  const canCreateHedge = session ? can(session.role, "fx_positions", "insert") : false;
+  const canCloseHedge = session ? can(session.role, "fx_positions", "update") : false;
+  const canRunVuk280 = session ? can(session.role, "management_journal_entries", "insert") : false;
+  const canRecordRate = session
+    ? can(session.role, "fx_rate_snapshots", "insert") &&
+      can(session.role, "management_journal_entries", "insert")
+    : false;
+
   const sp = await searchParams;
   const pool = getPool();
   const today = istanbulDateISO();
 
   const [liveWorkspace, summary, rates] = await Promise.all([
-    loadLiveFxExposureWorkspace(pool),
-    loadExposureSummary(pool),
-    loadLatestRates(pool),
+    loadLiveFxExposureWorkspace(pool, today),
+    loadExposureSummary(pool, today),
+    loadLatestRates(pool, today),
   ]);
 
-  const unpriced =
-    liveWorkspace.missingRateCurrencies.length +
-    summary.reduce((s, r) => s + r.positionsWithoutRate, 0);
-  const shock20TotalTry = Number(
-    liveWorkspace.liveRows
-      .reduce((acc, r) => acc.plus(r.netPositionTry != null ? decimal(r.netPositionTry).times("0.20") : 0), decimal(0))
-      .round(2)
-      .toFixed(2),
-  );
+  const unpricedCurrencies = new Set<string>(liveWorkspace.missingRateCurrencies);
+  for (const r of summary) {
+    if (r.positionsWithoutRate > 0) {
+      unpricedCurrencies.add(r.currency);
+    }
+  }
+  const unpriced = unpricedCurrencies.size;
+  const shock20TotalTry = liveWorkspace.shock20TotalTry;
+  const missingScopeSubtitle =
+    liveWorkspace.missingRateCurrencies.length > 0
+      ? `Kapsam eksik: ${liveWorkspace.missingRateCurrencies.join(", ")} kuru bekleniyor`
+      : null;
 
   return (
     <>
@@ -86,15 +100,27 @@ export default async function FxPage({
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <KeyStat
           label="Canlı Net Döviz Pozisyonu (TL)"
-          value={fmtTL(liveWorkspace.totalNetPositionTry)}
-          tone={liveWorkspace.totalNetPositionTry < 0 ? "neg" : "pos"}
-          sub={`${liveWorkspace.liveRows.length} aktif yabancı para`}
+          value={liveWorkspace.totalNetPositionTry != null ? fmtTL(liveWorkspace.totalNetPositionTry) : "—"}
+          tone={
+            liveWorkspace.totalNetPositionTry == null
+              ? "warn"
+              : liveWorkspace.totalNetPositionTry < 0
+                ? "neg"
+                : "pos"
+          }
+          sub={missingScopeSubtitle ?? `${liveWorkspace.liveRows.length} aktif yabancı para`}
         />
         <KeyStat
           label="+%20 Kur Artışı P&L Etkisi"
-          value={fmtTL(shock20TotalTry)}
-          tone={shock20TotalTry < 0 ? "neg" : "pos"}
-          sub="Kısa pozisyonda kur artışı kambiyo zararı üretir"
+          value={shock20TotalTry != null ? fmtTL(shock20TotalTry) : "—"}
+          tone={
+            shock20TotalTry == null
+              ? "warn"
+              : shock20TotalTry < 0
+                ? "neg"
+                : "pos"
+          }
+          sub={missingScopeSubtitle ?? "Kısa pozisyonda kur artışı kambiyo zararı üretir"}
         />
         <KeyStat
           label="Aktif Forward / Hedge"
@@ -220,68 +246,74 @@ export default async function FxPage({
           subtitle="Türev ve vadeli döviz alım/satım sözleşmeleri canlı döviz maruziyetini dengeler"
         >
           <div className="space-y-3">
-            <form
-              action={createFxPositionAction}
-              className="grid grid-cols-1 gap-2 rounded border p-3 text-xs sm:grid-cols-3"
-              style={{ background: "var(--surface-2)", borderColor: "var(--line)" }}
-            >
-              <select name="currency" defaultValue="USD" className="field-control px-2 py-1.5 font-mono text-xs">
-                <option value="USD">USD</option>
-                <option value="EUR">EUR</option>
-                <option value="GBP">GBP</option>
-                <option value="CHF">CHF</option>
-              </select>
-              <select name="instrumentSubtype" defaultValue="forward" className="field-control px-2 py-1.5 text-xs">
-                <option value="forward">Forward Sözleşmesi</option>
-                <option value="option">Döviz Opsiyonu</option>
-                <option value="swap">Döviz Swap</option>
-                <option value="manual">Manuel Hedge</option>
-              </select>
-              <select name="direction" defaultValue="long" className="field-control px-2 py-1.5 text-xs">
-                <option value="long">Uzun / Alım (+)</option>
-                <option value="short">Kısa / Satım (−)</option>
-              </select>
-              <input
-                name="amount"
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                placeholder="Kontrat büyüklüğü"
-                className="field-control px-2 py-1.5 font-mono text-xs"
-              />
-              <input
-                name="entryRate"
-                type="number"
-                step="0.0001"
-                min="0.0001"
-                placeholder="Forward / uzlaşı kuru"
-                className="field-control px-2 py-1.5 font-mono text-xs"
-              />
-              <input
-                name="asOfDate"
-                type="date"
-                required
-                defaultValue={today}
-                className="field-control px-2 py-1.5 font-mono text-xs"
-              />
-              <select name="counterpartyPartyId" className="field-control px-2 py-1.5 text-xs">
-                <option value="">Banka / Karşı taraf (opsiyonel)</option>
-                {liveWorkspace.bankCounterparties.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                name="sourceNote"
-                placeholder="Sözleşme referansı / not"
-                className="field-control px-2 py-1.5 text-xs"
-              />
-              <button type="submit" className="button-primary px-3 py-1.5 text-xs">
-                Hedge kontratı ekle
-              </button>
-            </form>
+            {canCreateHedge ? (
+              <form
+                action={createFxPositionAction}
+                className="grid grid-cols-1 gap-2 rounded border p-3 text-xs sm:grid-cols-3"
+                style={{ background: "var(--surface-2)", borderColor: "var(--line)" }}
+              >
+                <select name="currency" defaultValue="USD" className="field-control px-2 py-1.5 font-mono text-xs">
+                  <option value="USD">USD</option>
+                  <option value="EUR">EUR</option>
+                  <option value="GBP">GBP</option>
+                  <option value="CHF">CHF</option>
+                </select>
+                <select name="instrumentSubtype" defaultValue="forward" className="field-control px-2 py-1.5 text-xs">
+                  <option value="forward">Forward Sözleşmesi</option>
+                  <option value="option">Döviz Opsiyonu</option>
+                  <option value="swap">Döviz Swap</option>
+                  <option value="manual">Manuel Hedge</option>
+                </select>
+                <select name="direction" defaultValue="long" className="field-control px-2 py-1.5 text-xs">
+                  <option value="long">Uzun / Alım (+)</option>
+                  <option value="short">Kısa / Satım (−)</option>
+                </select>
+                <input
+                  name="amount"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  placeholder="Kontrat büyüklüğü"
+                  className="field-control px-2 py-1.5 font-mono text-xs"
+                />
+                <input
+                  name="entryRate"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  placeholder="Forward / uzlaşı kuru"
+                  className="field-control px-2 py-1.5 font-mono text-xs"
+                />
+                <input
+                  name="asOfDate"
+                  type="date"
+                  required
+                  defaultValue={today}
+                  className="field-control px-2 py-1.5 font-mono text-xs"
+                />
+                <select name="counterpartyPartyId" className="field-control px-2 py-1.5 text-xs">
+                  <option value="">Banka / Karşı taraf (opsiyonel)</option>
+                  {liveWorkspace.bankCounterparties.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  name="sourceNote"
+                  placeholder="Sözleşme referansı / not"
+                  className="field-control px-2 py-1.5 text-xs"
+                />
+                <button type="submit" className="button-primary px-3 py-1.5 text-xs">
+                  Hedge kontratı ekle
+                </button>
+              </form>
+            ) : (
+              <p className="text-xs text-tone-3">
+                Salt Okunur Erişim: Yeni hedge / forward kontratı yalnızca finans operatörü, finans yöneticisi veya yönetici tarafından kaydedilebilir.
+              </p>
+            )}
 
             {liveWorkspace.hedgePositions.length === 0 ? (
               <EmptyState>Kayıtlı forward veya türev hedge pozisyonu yok.</EmptyState>
@@ -328,12 +360,16 @@ export default async function FxPage({
                         </td>
                         <td>
                           {hp.isActive ? (
-                            <form action={closeFxPositionAction}>
-                              <input type="hidden" name="positionId" value={hp.id} />
-                              <button type="submit" className="button-ghost px-2 py-0.5 text-[11px]">
-                                Kapat
-                              </button>
-                            </form>
+                            canCloseHedge ? (
+                              <form action={closeFxPositionAction}>
+                                <input type="hidden" name="positionId" value={hp.id} />
+                                <button type="submit" className="button-ghost px-2 py-0.5 text-[11px]">
+                                  Kapat
+                                </button>
+                              </form>
+                            ) : (
+                              <Badge tone="green">Aktif</Badge>
+                            )
                           ) : (
                             <Badge tone="neutral">Kapalı</Badge>
                           )}
@@ -352,27 +388,33 @@ export default async function FxPage({
           subtitle="100, 101, 102, 120, 121, 128, 300, 301, 309, 320, 321 dövizli parasal hesapların TCMB kuru ile değerlemesi"
         >
           <div className="space-y-3">
-            <form
-              action={runPeriodEndVuk280RevaluationAction}
-              className="flex flex-wrap items-end gap-2 rounded border p-3 text-xs"
-              style={{ background: "var(--surface-2)", borderColor: "var(--line)" }}
-            >
-              <label className="flex flex-col gap-1">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">
-                  Değerleme Tarihi
-                </span>
-                <input
-                  type="date"
-                  name="asOfDate"
-                  required
-                  defaultValue={today}
-                  className="field-control px-2.5 py-1.5 font-mono text-xs"
-                />
-              </label>
-              <button type="submit" className="button-accent px-3 py-1.5 text-xs">
-                VUK 280 Kur Değerleme Fişi Üret
-              </button>
-            </form>
+            {canRunVuk280 ? (
+              <form
+                action={runPeriodEndVuk280RevaluationAction}
+                className="flex flex-wrap items-end gap-2 rounded border p-3 text-xs"
+                style={{ background: "var(--surface-2)", borderColor: "var(--line)" }}
+              >
+                <label className="flex flex-col gap-1">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">
+                    Değerleme Tarihi
+                  </span>
+                  <input
+                    type="date"
+                    name="asOfDate"
+                    required
+                    defaultValue={today}
+                    className="field-control px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <button type="submit" className="button-accent px-3 py-1.5 text-xs">
+                  VUK 280 Kur Değerleme Fişi Üret
+                </button>
+              </form>
+            ) : (
+              <p className="text-xs text-tone-3">
+                Salt Okunur Erişim: VUK 280 kur değerleme fişi yalnızca finans operatörü, finans yöneticisi veya yönetici tarafından üretilebilir.
+              </p>
+            )}
 
             {liveWorkspace.recentRevaluations.length === 0 ? (
               <EmptyState>Henüz oluşturulmuş dönem sonu VUK 280 kur değerleme fişi bulunmuyor.</EmptyState>
@@ -409,53 +451,59 @@ export default async function FxPage({
       </div>
 
       <Panel title="TCMB / Manuel Döviz Kurları" subtitle="TCMB bülteni veya banka gişe kurları anlık görüntü tablosu">
-        <form action={recordRateAction} className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-5">
-          <label className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Para birimi</span>
-            <input
-              required
-              name="baseCurrency"
-              maxLength={3}
-              placeholder="USD"
-              className="field-control px-2 py-1.5 text-xs uppercase"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Tarih</span>
-            <input
-              required
-              type="date"
-              name="rateDate"
-              defaultValue={today}
-              className="field-control px-2 py-1.5 font-mono text-xs"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Kur (TRY)</span>
-            <input
-              required
-              type="number"
-              step="0.0001"
-              min="0.0001"
-              name="rate"
-              className="field-control px-2 py-1.5 font-mono text-xs"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Kaynak</span>
-            <select name="source" defaultValue="tcmb" className="field-control px-2 py-1.5 text-xs">
-              <option value="tcmb">TCMB</option>
-              <option value="manual">manuel</option>
-              <option value="bank">banka</option>
-              <option value="other">diğer</option>
-            </select>
-          </label>
-          <div className="flex items-end">
-            <button type="submit" className="button-primary px-3 py-1.5 text-xs">
-              Kuru kaydet
-            </button>
-          </div>
-        </form>
+        {canRecordRate ? (
+          <form action={recordRateAction} className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-5">
+            <label className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Para birimi</span>
+              <input
+                required
+                name="baseCurrency"
+                maxLength={3}
+                placeholder="USD"
+                className="field-control px-2 py-1.5 text-xs uppercase"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Tarih</span>
+              <input
+                required
+                type="date"
+                name="rateDate"
+                defaultValue={today}
+                className="field-control px-2 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Kur (TRY)</span>
+              <input
+                required
+                type="number"
+                step="0.0001"
+                min="0.0001"
+                name="rate"
+                className="field-control px-2 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-tone-3">Kaynak</span>
+              <select name="source" defaultValue="tcmb" className="field-control px-2 py-1.5 text-xs">
+                <option value="tcmb">TCMB</option>
+                <option value="manual">manuel</option>
+                <option value="bank">banka</option>
+                <option value="other">diğer</option>
+              </select>
+            </label>
+            <div className="flex items-end">
+              <button type="submit" className="button-primary px-3 py-1.5 text-xs">
+                Kuru kaydet
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="mb-3 text-xs text-tone-3">
+            Salt Okunur Erişim: Manuel kur kaydı yalnızca finans operatörü, finans yöneticisi veya yönetici tarafından girilebilir.
+          </p>
+        )}
 
         {rates.length === 0 ? (
           <EmptyState>Kayıtlı kur yok.</EmptyState>

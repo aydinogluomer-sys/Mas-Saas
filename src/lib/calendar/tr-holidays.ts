@@ -1,5 +1,19 @@
-// Faz 46 (C3) — Turkish official public holidays (2429 Sayılı Kanun) and VUK Md. 18
-// business-day roll-forward engine (2026–2030 deterministic table, pure TypeScript, zero IO).
+// Faz 46 (C3) & F3.6 — Turkish official public holidays (2429 Sayılı Kanun) and VUK Md. 18
+// business-day roll-forward engine (2025–2030 deterministic table, pure TypeScript, zero IO).
+
+import { assertISODateString } from "@/lib/time/istanbul";
+
+export const TR_HOLIDAYS_SOURCE_RULE_VERSION = "TR-2429-DIYANET-2025-2030.1" as const;
+
+export const TR_HOLIDAY_STATUTORY_BASIS = {
+  ruleVersion: TR_HOLIDAYS_SOURCE_RULE_VERSION,
+  nationalHolidaysLaw:
+    "2429 sayılı Ulusal Bayram ve Genel Tatiller Hakkında Kanun Md. 1–2 (28 Ekim 13:00'ten itibaren yarım gün arife dahil)",
+  religiousHolidaysAuthority:
+    "Diyanet İşleri Başkanlığı Vakit Hesaplama Dairesi Resmi Dini Günler Listesi (2025–2030 Ramazan ve Kurban Bayramı + Arife)",
+  deadlineRollForwardLaw:
+    "213 sayılı Vergi Usul Kanunu (VUK) Md. 18/4 ve 5510 sayılı Kanun Md. 88 — son günü resmi tatile veya hafta sonuna rastlayan vadeler tatili izleyen ilk iş gününe uzar",
+} as const;
 
 export interface TrHolidayInfo {
   isoDate: string;
@@ -26,9 +40,21 @@ const FIXED_HOLIDAYS: ReadonlyArray<{ mmdd: string; name: string; kind: TrHolida
 ];
 
 /**
- * Diyanet İşleri Başkanlığı 2026–2030 religious holiday table (Ramazan & Kurban Bayramı + Arife).
+ * Diyanet İşleri Başkanlığı 2025–2030 religious holiday table (Ramazan & Kurban Bayramı + Arife).
  */
-export const RELIGIOUS_HOLIDAYS_2026_2030: ReadonlyArray<TrHolidayInfo> = [
+export const RELIGIOUS_HOLIDAYS_2025_2030: ReadonlyArray<TrHolidayInfo> = [
+  // 2025 — Ramazan Bayramı
+  { isoDate: "2025-03-29", name: "Ramazan Bayramı Arifesi", kind: "arife", halfDay: true },
+  { isoDate: "2025-03-30", name: "Ramazan Bayramı 1. Gün", kind: "religious", halfDay: false },
+  { isoDate: "2025-03-31", name: "Ramazan Bayramı 2. Gün", kind: "religious", halfDay: false },
+  { isoDate: "2025-04-01", name: "Ramazan Bayramı 3. Gün", kind: "religious", halfDay: false },
+  // 2025 — Kurban Bayramı
+  { isoDate: "2025-06-05", name: "Kurban Bayramı Arifesi", kind: "arife", halfDay: true },
+  { isoDate: "2025-06-06", name: "Kurban Bayramı 1. Gün", kind: "religious", halfDay: false },
+  { isoDate: "2025-06-07", name: "Kurban Bayramı 2. Gün", kind: "religious", halfDay: false },
+  { isoDate: "2025-06-08", name: "Kurban Bayramı 3. Gün", kind: "religious", halfDay: false },
+  { isoDate: "2025-06-09", name: "Kurban Bayramı 4. Gün", kind: "religious", halfDay: false },
+
   // 2026 — Ramazan Bayramı
   { isoDate: "2026-03-19", name: "Ramazan Bayramı Arifesi", kind: "arife", halfDay: true },
   { isoDate: "2026-03-20", name: "Ramazan Bayramı 1. Gün", kind: "religious", halfDay: false },
@@ -90,9 +116,21 @@ export const RELIGIOUS_HOLIDAYS_2026_2030: ReadonlyArray<TrHolidayInfo> = [
   { isoDate: "2030-04-16", name: "Kurban Bayramı 4. Gün", kind: "religious", halfDay: false },
 ];
 
+export const RELIGIOUS_HOLIDAYS_2026_2030: ReadonlyArray<TrHolidayInfo> =
+  RELIGIOUS_HOLIDAYS_2025_2030.filter((h) => h.isoDate >= "2026-01-01");
+
 const RELIGIOUS_BY_DATE = new Map<string, TrHolidayInfo>(
-  RELIGIOUS_HOLIDAYS_2026_2030.map((h) => [h.isoDate, h]),
+  RELIGIOUS_HOLIDAYS_2025_2030.map((h) => [h.isoDate, h]),
 );
+
+function isValidIsoCalendarDate(isoDate: string): boolean {
+  try {
+    assertISODateString(isoDate);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function addDaysUtc(isoDate: string, days: number): string {
   const d = new Date(`${isoDate}T00:00:00Z`);
@@ -108,7 +146,7 @@ export function getTurkishHoliday(
   isoDate: string,
   options: { includeHalfDayArife?: boolean } = {},
 ): TrHolidayInfo | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  if (!isValidIsoCalendarDate(isoDate)) return null;
   const includeHalfDay = options.includeHalfDayArife ?? true;
   const mmdd = isoDate.slice(5, 10);
 
@@ -141,7 +179,7 @@ export function listTurkishHolidaysForYear(year: number): TrHolidayInfo[] {
     kind: f.kind,
     halfDay: f.halfDay,
   }));
-  const religiousForYear = RELIGIOUS_HOLIDAYS_2026_2030.filter((h) =>
+  const religiousForYear = RELIGIOUS_HOLIDAYS_2025_2030.filter((h) =>
     h.isoDate.startsWith(`${year}-`),
   );
   const byDate = new Map<string, TrHolidayInfo>();
@@ -179,7 +217,7 @@ export function nextTurkishBusinessDay(
   isoDate: string,
   options: { includeHalfDayArife?: boolean } = {},
 ): BusinessDayShiftResult {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+  if (!isValidIsoCalendarDate(isoDate)) {
     throw new Error(`Geçersiz ISO tarih formatı: ${isoDate}`);
   }
   const includeHalfDayArife = options.includeHalfDayArife ?? true;

@@ -8,13 +8,15 @@ import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import {
+  assertLedgerPeriodUnlockedWithClient,
   postJournalEntryWithClient,
-  resolveFxRateOrNull,
   revalueProvisionalJournalEntries,
   type JournalLineInput,
 } from "@/lib/ledger/posting-engine";
 import { decimal, money, moneyOrNull, rateOrNull, roundMoney as round2 } from "@/lib/money";
+import { assertISODateString, istanbulDateISO } from "@/lib/time/istanbul";
 import { parseOrThrow } from "@/lib/validation";
+import { loadLatestTryFxRateMap } from "./fx-consolidation";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function uuidOrNull(val: string | null | undefined): string | null {
@@ -72,8 +74,12 @@ export interface RecentRevaluationEntry {
 }
 
 export interface LiveFxWorkspace {
+  asOfDate: string;
   liveRows: LiveFxExposureCurrencyRow[];
-  totalNetPositionTry: number;
+  /** G06 & BLANK != ZERO: `null` when active foreign-currency rows exist and ALL lack TCMB rates. */
+  totalNetPositionTry: number | null;
+  /** G06 & BLANK != ZERO: `null` when active foreign-currency rows exist and ALL lack TCMB rates. */
+  shock20TotalTry: number | null;
   missingRateCurrencies: string[];
   hedgePositions: FxPositionHedgeItem[];
   provisionalJournalCount: number;
@@ -83,8 +89,12 @@ export interface LiveFxWorkspace {
 
 export async function loadLiveFxExposureWorkspace(
   pool: Pick<Pool, "query">,
+  asOfISO: string = istanbulDateISO(),
 ): Promise<LiveFxWorkspace> {
-  const [viewRes, posRes, provRes, revalRes, banksRes] = await Promise.all([
+  assertISODateString(asOfISO);
+
+  const [rateMap, viewRes, signedBucketsRes, posRes, provRes, revalRes, banksRes] = await Promise.all([
+    loadLatestTryFxRateMap(pool, asOfISO),
     pool
       .query(
         `select currency,
@@ -96,12 +106,35 @@ export async function loadLiveFxExposureWorkspace(
                 payables_native::text,
                 checks_payable_native::text,
                 loan_debt_native::text,
-                hedge_native::text,
-                spot_rate_to_try::text,
-                to_char(rate_date, 'YYYY-MM-DD') as rate_date,
-                net_position_try::text
+                hedge_native::text
            from public.live_fx_exposure_v
           order by currency asc`,
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query<{ currency: string; checks_inflow_native: string; signed_hedge_native: string }>(
+        `select ccy.currency,
+                coalesce(chk.amt, 0)::numeric(14,2)::text as checks_inflow_native,
+                coalesce(hdg.amt, 0)::numeric(14,2)::text as signed_hedge_native
+           from (
+             select distinct currency from public.checks where currency <> 'TRY' and archived_at is null
+             union
+             select distinct currency from public.fx_positions where currency <> 'TRY' and is_active = true
+           ) ccy
+           left join lateral (
+             select sum(coalesce(c.amount, 0)) as amt
+               from public.checks c
+              where c.currency = ccy.currency
+                and c.archived_at is null
+                and c.direction = 'inflow'
+                and c.status in ('planned', 'in_portfolio', 'in_bank_collection', 'in_bank_collateral', 'issued_to_vendor')
+           ) chk on true
+           left join lateral (
+             select sum(coalesce(fp.amount, 0)) as amt
+               from public.fx_positions fp
+              where fp.currency = ccy.currency
+                and fp.is_active = true
+           ) hdg on true`,
       )
       .catch(() => ({ rows: [] })),
     pool
@@ -156,44 +189,57 @@ export async function loadLiveFxExposureWorkspace(
       .catch(() => ({ rows: [] })),
   ]);
 
-  const spotByCurr = new Map<string, number>();
+  const signedBucketsByCurr = new Map<string, { checksInflow: number; signedHedge: number }>();
+  for (const sb of signedBucketsRes.rows) {
+    signedBucketsByCurr.set(sb.currency, {
+      checksInflow: moneyOrNull(sb.checks_inflow_native) ?? 0,
+      signedHedge: moneyOrNull(sb.signed_hedge_native) ?? 0,
+    });
+  }
+
   let totalNetTryDec = decimal(0);
+  let shock20TotalDec = decimal(0);
+  let ratedRowCount = 0;
   const missingRateCurrencies: string[] = [];
 
   const liveRows: LiveFxExposureCurrencyRow[] = viewRes.rows.map((r) => {
     const totalAssets = moneyOrNull(r.total_assets_native) ?? 0;
     const cashBank = moneyOrNull(r.cash_bank_native) ?? 0;
     const receivables = moneyOrNull(r.receivables_native) ?? 0;
-    const hedgeAmt = moneyOrNull(r.hedge_native) ?? 0;
-    // Alacak çekleri = total_assets - cash_bank - receivables - pozitif hedge (yaklaşık ayrım)
-    const checksRecEst = Math.max(
-      0,
-      money(decimal(totalAssets).minus(cashBank).minus(receivables).minus(hedgeAmt)),
-    );
-    const spot = rateOrNull(r.spot_rate_to_try);
-    if (spot != null && spot > 0) {
-      spotByCurr.set(r.currency, spot);
+    const sb = signedBucketsByCurr.get(r.currency);
+    const checksRecExact = sb ? sb.checksInflow : 0;
+    const signedHedgeExact = sb ? sb.signedHedge : (moneyOrNull(r.hedge_native) ?? 0);
+    const netNative = moneyOrNull(r.net_position_native) ?? 0;
+
+    const rateInfo = rateMap.get(r.currency) ?? null;
+    const spot = rateInfo && rateInfo.rate > 0 ? rateInfo.rate : null;
+    const rateDate = spot != null ? rateInfo!.rateDate : null;
+
+    let netTry: number | null = null;
+    if (spot != null) {
+      const netTryDec = round2(decimal(netNative).times(spot));
+      netTry = money(netTryDec);
+      totalNetTryDec = totalNetTryDec.plus(netTryDec);
+      shock20TotalDec = shock20TotalDec.plus(round2(netTryDec.times("0.20")));
+      ratedRowCount += 1;
     } else {
       missingRateCurrencies.push(r.currency);
     }
-    const netTry = moneyOrNull(r.net_position_try);
-    if (netTry != null) {
-      totalNetTryDec = totalNetTryDec.plus(decimal(netTry));
-    }
+
     return {
       currency: r.currency,
       totalAssetsNative: totalAssets,
       totalLiabilitiesNative: moneyOrNull(r.total_liabilities_native) ?? 0,
-      netPositionNative: moneyOrNull(r.net_position_native) ?? 0,
+      netPositionNative: netNative,
       cashBankNative: cashBank,
       receivablesNative: receivables,
-      checksReceivableNative: checksRecEst,
+      checksReceivableNative: checksRecExact,
       payablesNative: moneyOrNull(r.payables_native) ?? 0,
       checksPayableNative: moneyOrNull(r.checks_payable_native) ?? 0,
       loanDebtNative: moneyOrNull(r.loan_debt_native) ?? 0,
-      hedgeNative: hedgeAmt,
+      hedgeNative: signedHedgeExact,
       spotRateToTry: spot,
-      rateDate: r.rate_date ?? null,
+      rateDate,
       netPositionTry: netTry,
     };
   });
@@ -201,7 +247,8 @@ export async function loadLiveFxExposureWorkspace(
   const hedgePositions: FxPositionHedgeItem[] = posRes.rows.map((p) => {
     const amt = moneyOrNull(p.amount) ?? 0;
     const entryRate = rateOrNull(p.entry_rate);
-    const spot = spotByCurr.get(p.currency) ?? null;
+    const rateInfo = rateMap.get(p.currency) ?? null;
+    const spot = rateInfo && rateInfo.rate > 0 ? rateInfo.rate : null;
     let unrealizedPnlTry: number | null = null;
     if (entryRate != null && spot != null) {
       unrealizedPnlTry = money(round2(decimal(amt).times(decimal(spot).minus(decimal(entryRate)))));
@@ -221,9 +268,13 @@ export async function loadLiveFxExposureWorkspace(
     };
   });
 
+  const allUnrated = liveRows.length > 0 && ratedRowCount === 0;
+
   return {
+    asOfDate: asOfISO,
     liveRows,
-    totalNetPositionTry: money(totalNetTryDec),
+    totalNetPositionTry: allUnrated ? null : money(totalNetTryDec),
+    shock20TotalTry: allUnrated ? null : money(shock20TotalDec),
     missingRateCurrencies,
     hedgePositions,
     provisionalJournalCount: Number(provRes.rows[0]?.n ?? 0),
@@ -262,6 +313,7 @@ export async function createFxPosition(
   actorId: string,
 ): Promise<string> {
   const input = parseOrThrow(createFxPositionSchema, raw, "Forward / hedge döviz pozisyonu");
+  assertISODateString(input.asOfDate);
   const signedAmountDec =
     input.direction === "short"
       ? round2(decimal(input.amount)).times(-1)
@@ -282,6 +334,7 @@ export async function createFxPosition(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await assertLedgerPeriodUnlockedWithClient(client, [input.asOfDate]);
     const ins = await client.query<{ id: string }>(
       `insert into public.fx_positions
          (currency, amount, position_kind, as_of_date, entry_rate, counterparty_party_id,
@@ -334,22 +387,42 @@ export async function closeFxPosition(
   positionId: string,
   actorId: string,
 ): Promise<void> {
+  const validPositionId = uuidOrNull(positionId?.trim());
+  if (!validPositionId) {
+    throw new DomainError("VALIDATION", "Geçersiz döviz pozisyonu kimliği.");
+  }
+
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const before = await client.query<{ id: string; is_active: boolean; currency: string; amount: string }>(
-      `select id::text as id, is_active, currency, amount::text
+    const before = await client.query<{
+      id: string;
+      is_active: boolean;
+      currency: string;
+      amount: string;
+      as_of_date: string;
+    }>(
+      `select id::text as id,
+              is_active,
+              currency,
+              amount::text,
+              to_char(as_of_date, 'YYYY-MM-DD') as as_of_date
          from public.fx_positions
         where id = $1
         for update`,
-      [positionId],
+      [validPositionId],
     );
     if (before.rowCount !== 1) {
       throw new DomainError("NOT_FOUND", "Döviz pozisyonu bulunamadı.");
     }
+    await assertLedgerPeriodUnlockedWithClient(client, [before.rows[0].as_of_date]);
+    if (!before.rows[0].is_active) {
+      await client.query("commit");
+      return;
+    }
     const upd = await client.query(
       `update public.fx_positions set is_active = false, updated_at = now() where id = $1`,
-      [positionId],
+      [validPositionId],
     );
     if (upd.rowCount !== 1) {
       throw new DomainError("CONFLICT", "Döviz pozisyonu kapatılamadı.");
@@ -358,7 +431,7 @@ export async function closeFxPosition(
       actor: actorId,
       action: "close_fx_position",
       entityTable: "fx_positions",
-      entityId: positionId,
+      entityId: validPositionId,
       before: { is_active: before.rows[0].is_active },
       after: { is_active: false },
     });
@@ -393,16 +466,32 @@ export async function runPeriodEndVuk280Revaluation(
   actorId: string,
 ): Promise<Vuk280RevaluationResult> {
   const input = parseOrThrow(vuk280RevaluationSchema, raw, "Dönem sonu VUK 280 kur değerleme");
+  assertISODateString(input.asOfDate);
 
-  // 1) Önce eksik kurlu provisional_fx fişleri (kuru artık geldiyse) kesinleştir
+  // 0) Dönem kilidi ön kontrolü: kilitli dönemde 0 SQL mutasyonu ile fail-closed reddedilir.
+  {
+    const preClient = await pool.connect();
+    try {
+      await assertLedgerPeriodUnlockedWithClient(preClient, [input.asOfDate]);
+    } finally {
+      preClient.release();
+    }
+  }
+
+  // 1) Önce eksik kurlu provisional_fx fişleri (kuru artık geldiyse ve dönemi açıksa) kesinleştir
   const provRes = await revalueProvisionalJournalEntries(pool, actorId);
 
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await client.query(
+      `select pg_advisory_xact_lock(hashtext('mas_nakit_radar:vuk280_reval'), hashtext($1))`,
+      [input.asOfDate],
+    );
+    await assertLedgerPeriodUnlockedWithClient(client, [input.asOfDate]);
 
     // 2) Parasal döviz hesaplarındaki (100, 101, 102, 120, 121, 128, 300, 301, 309, 320, 321)
-    //    açık döviz bakiyelerini ve mevcut TL defter değerlerini (önceki VUK280 düzeltmeleri dahil) oku
+    //    açık döviz bakiyelerini ve mevcut TL defter değerlerini (önceki VUK280 düzeltmeleri ve stornoları dahil) oku
     const monRes = await client.query<{
       account_code: string;
       ccy: string;
@@ -423,7 +512,7 @@ export async function runPeriodEndVuk280Revaluation(
             and ma.tdhp_root_code in ('100','101','102','120','121','128','300','301','309','320','321')
          union all
          select ma.code as account_code,
-                substring(jl.line_memo from '^\\[VUK280:([A-Z]{3})\\]') as ccy,
+                substring(jl.line_memo from '\\[VUK280:([A-Z]{3})\\]') as ccy,
                 0::numeric as net_native,
                 (coalesce(jl.debit_try, 0) - coalesce(jl.credit_try, 0)) as net_try
            from public.management_journal_lines jl
@@ -431,8 +520,8 @@ export async function runPeriodEndVuk280Revaluation(
            join public.management_accounts ma on ma.id = jl.account_id
           where je.status in ('posted', 'reversed')
             and je.entry_date <= $1::date
-            and je.source_type = 'fx_revaluation'
-            and jl.line_memo ~ '^\\[VUK280:[A-Z]{3}\\]'
+            and je.source_type in ('fx_revaluation', 'reversal')
+            and jl.line_memo ~ '\\[VUK280:[A-Z]{3}\\]'
             and ma.tdhp_root_code in ('100','101','102','120','121','128','300','301','309','320','321')
        )
        select account_code,
@@ -445,22 +534,19 @@ export async function runPeriodEndVuk280Revaluation(
         order by account_code, ccy`,
       [input.asOfDate],
     );
+    const rateMap = await loadLatestTryFxRateMap(client, input.asOfDate);
 
     const lines: JournalLineInput[] = [];
     let totalGainDec = decimal(0);
     let totalLossDec = decimal(0);
     const skippedMissing = new Set<string>();
-    const rateCache = new Map<string, number | null>();
 
     for (const r of monRes.rows) {
       const netNat = round2(decimal(r.net_native));
       if (netNat.abs().lte("0.00")) continue;
 
-      if (!rateCache.has(r.ccy)) {
-        const rate = await resolveFxRateOrNull(client, r.ccy, input.asOfDate);
-        rateCache.set(r.ccy, rate);
-      }
-      const spotRate = rateCache.get(r.ccy) ?? null;
+      const rateInfo = r.ccy === "TRY" ? null : (rateMap.get(r.ccy) ?? null);
+      const spotRate = rateInfo && rateInfo.rate > 0 ? rateInfo.rate : null;
       if (spotRate == null || spotRate <= 0) {
         skippedMissing.add(r.ccy);
         continue;

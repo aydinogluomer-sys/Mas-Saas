@@ -5,11 +5,14 @@ import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/she
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { loadCalendar, loadCalendarDaily } from "@/lib/briefing/engine";
 import { getTurkishHoliday } from "@/lib/calendar/tr-holidays";
-import { generateTrStatutoryObligations } from "@/lib/calendar/tr-tax-calendar";
+import {
+  generateTrStatutoryObligations,
+  SOURCE_RULE_VERSION,
+} from "@/lib/calendar/tr-tax-calendar";
 import { isReportingCurrency } from "@/lib/currency-policy";
 import { getPool } from "@/lib/db";
 import { isMissingSchemaError } from "@/lib/ledger/accounts";
-import { moneyOrNull } from "@/lib/money";
+import { money, moneyOrNull, sumDecimal } from "@/lib/money";
 import { formatMoney } from "@/lib/money-format";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
@@ -53,7 +56,7 @@ export default async function FinancialCalendarPage({
   const days = [30, 60, 90].includes(Number(sp.days)) ? Number(sp.days) : 30;
   const pool = getPool();
   const today = istanbulDateISO();
-  const end = new Date(Date.parse(today) + days * 86400000).toISOString().slice(0, 10);
+  const end = new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
   const [rows, daily, taxAccrualsRes] = await Promise.all([
     loadCalendar(pool, today, end),
@@ -103,8 +106,8 @@ export default async function FinancialCalendarPage({
 
   const dailyTry = daily.filter((d) => isReportingCurrency(d.currency));
   const foreignDays = daily.length - dailyTry.length;
-  const contracted = dailyTry.reduce((s, d) => s + d.netContracted, 0);
-  const expected = dailyTry.reduce((s, d) => s + d.netExpected, 0);
+  const contracted = money(sumDecimal(dailyTry.map((d) => d.netContracted)));
+  const expected = money(sumDecimal(dailyTry.map((d) => d.netExpected)));
   const renewals = daily.reduce((s, d) => s + d.renewalCount, 0);
   const worst = [...dailyTry].sort(
     (a, b) => a.netContracted - b.netContracted || a.eventDate.localeCompare(b.eventDate),
@@ -230,7 +233,7 @@ export default async function FinancialCalendarPage({
 
       <Panel
         title="YASAL VERGİ / SGK & BORDRO TAHAKKUK TAKVİMİ (VUK MD. 18)"
-        subtitle={`Önümüzdeki ${days} gün içindeki GİB/SGK yasal son günleri ve tahakkuk etmiş vergi/prim/maaş tutarları`}
+        subtitle={`Önümüzdeki ${days} gün içindeki GİB/SGK yasal son günleri ve tahakkuk etmiş vergi/prim/maaş tutarları · Kural sürümü: ${SOURCE_RULE_VERSION}`}
         right={
           <Badge tone="neutral">
             {statutoryObligations.length} yasal gün · {taxAccruals.length} tahakkuk
@@ -298,7 +301,10 @@ export default async function FinancialCalendarPage({
                         <Badge tone={ob.authority === "GIB" ? "blue" : "amber"}>{ob.authority}</Badge>
                       </td>
                       <td className="font-mono">{ob.code}</td>
-                      <td>{ob.label}</td>
+                      <td>
+                        <div>{ob.label}</div>
+                        <div className="text-[10px] text-tone-4">{ob.legalBasis}</div>
+                      </td>
                       <td className="font-mono text-tone-3">{ob.statutoryNominalDate}</td>
                       <td className="text-tone-3">{ob.shiftReason ?? "—"}</td>
                     </tr>

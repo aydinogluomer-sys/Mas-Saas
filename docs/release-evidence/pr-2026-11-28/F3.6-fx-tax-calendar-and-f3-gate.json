@@ -1,0 +1,207 @@
+{
+  "schema_version": "mas-f3.6-fx-tax-calendar-and-f3-gate-evidence-v1",
+  "metadata": {
+    "phase": "F3",
+    "feature": "F3.6 + Faz F3 Kapısı",
+    "title": "Döviz Kovaları (13_FX_POZISYONU & live_fx_exposure_v), Kur Tarihi Kalkanı (rate_date <= asOfDate), Geçici Değerleme (provisional_fx -> VUK 280 646/656), G06 (BLANK != ZERO & Kapsam Şerhi), G07 (Europe/Istanbul Gün Sınırı), 2025–2030 Resmi/Dini Tatil ve VUK Md. 18 Vergi/SGK Takvimi (SOURCE_RULE_VERSION) + Faz F3 Kapısı (İş Kitabından 1 Ödeme ve 1 Tahsilat Uçtan Uca Kuruş Mutabakatı)",
+    "executed_at": "2026-12-03T04:42:00+03:00",
+    "base_sha": "fcdaac172ee0068ca9cf0a3152e7c5dac5b3fda9",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "disposable_db_name": "mas_radar_f36_verify",
+    "disposable_pg_endpoint": "127.0.0.1:55448",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_pg16_cluster_deleted": true,
+    "live_db_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#5-excel-sekmesi--pratik-sonuc",
+      "docs/production-readiness-plan.md#ek-b--bagimsiz-kabul-vakalari",
+      "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.md",
+      "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.md",
+      "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.md",
+      "docs/release-evidence/pr-2026-11-28/F3.3-receivables-and-collections.md",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md",
+      "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.md",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md"
+    ],
+    "authorized_write_paths": [
+      "src/lib/fx/**",
+      "src/lib/calendar/**",
+      "src/lib/financing/fx-consolidation.ts",
+      "src/lib/financing/fx-ops.ts",
+      "src/app/(dashboard)/finance/fx/**",
+      "src/app/(dashboard)/finance/calendar/**",
+      "tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F3.6-fx-tax-calendar-and-f3-gate.json",
+      "docs/release-evidence/pr-2026-11-28/F3.6-fx-tax-calendar-and-f3-gate.md"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_fx_buckets_rate_date_shield_and_g06_blank_not_zero": {
+      "contracts_verified": [
+        "13_FX_POZISYONU",
+        "live_fx_exposure_v",
+        "G06",
+        "BLANK-NOT-ZERO",
+        "CSG-05",
+        "RBAC-5-TIER",
+        "UI-MANIFEST-PRESERVED"
+      ],
+      "files": [
+        "src/lib/fx/engine.ts",
+        "src/lib/financing/fx-consolidation.ts",
+        "src/lib/financing/fx-ops.ts",
+        "src/app/(dashboard)/finance/fx/actions.ts",
+        "src/app/(dashboard)/finance/fx/page.tsx",
+        "tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts"
+      ],
+      "verified_proof": {
+        "as_of_rate_shield_and_source_priority": "Hardened loadLatestTryFxRateMap, loadLatestRates, loadExposureSummary, and loadRevaluations with assertISODateString(asOfISO), rate_date <= asOfISO::date cutoff, and deterministic source tie-breaking ('tcmb' > 'bank' > 'manual' > 'other'). Proved in PG16 that a future rate (2026-12-20 USD=99.9999) never leaks into 2026-11-28 valuations.",
+        "exact_signed_fx_buckets": "Replaced approximate algebraic checks_inflow derivation in loadLiveFxExposureWorkspace and loadExposureMatrixWorkspace with exact SQL lateral sums over inflow checks and signed fx_positions so negative FX liabilities (-500 EUR) never erode checksReceivableNative (+2.000 EUR).",
+        "g06_and_blank_not_zero_ui": "Added consolidatedTryComplete: number | null to consolidateCurrencyAmounts and nullable totalNetPositionTry / shock20TotalTry / netFxOpenTry when all active foreign currencies lack FX rates. Verified 100 USD + 200 TRY = 3.200 TRY @ USD=30, and when unrated: 200 TRY + 100 USD kept separate with consolidatedTryComplete = null, /finance/fx rendering '—' (never 0 TL / 0,00 ₺) and 'Kapsam eksik: ... kuru bekleniyor'.",
+        "rbac_and_manifest_preservation": "Gated all four mutation forms on /finance/fx (createFxPositionAction, closeFxPositionAction, runPeriodEndVuk280RevaluationAction, recordRateAction) by can(role, ...) so viewer and finance_approver see read-only panels and receive FORBIDDEN on server actions, while finance_operator, finance_manager, and admin keep exact manifest button labels ('Hedge kontratı ekle', 'Kapat', 'VUK 280 Kur Değerleme Fişi Üret', 'Kuru kaydet')."
+      }
+    },
+    "2_provisional_fx_to_vuk280_revaluation_period_lock_and_rls": {
+      "contracts_verified": [
+        "provisional_fx",
+        "VUK-280-646-656",
+        "IDEMPOTENT-REVALUATION",
+        "STORNO-SYMMETRY",
+        "PERIOD-LOCK",
+        "CSG-04"
+      ],
+      "files": [
+        "src/lib/financing/fx-ops.ts",
+        "src/lib/fx/engine.ts",
+        "tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts"
+      ],
+      "verified_proof": {
+        "provisional_fx_and_vuk280": "Verified on PG16: 1.000 USD sales invoice on 2026-10-10 without <= 2026-10-10 rate posts as status='provisional_fx' (debit_try=null) even when a 2026-10-25 rate exists; recording 2026-10-10 TCMB USD=30.0000 auto-finalizes to status='posted' (30.000,00 TRY). Month-end 2026-10-31 VUK 280 revaluation (USD=32.50, EUR=34.00) posts 646 gain = 2.500,00 TRY and 656 loss = 1.000,00 TRY matching pure BigInt kuruş oracle.",
+        "concurrency_idempotency_and_storno": "Guarded runPeriodEndVuk280Revaluation with pg_advisory_xact_lock('mas_nakit_radar:vuk280_reval', asOfDate) and included source_type in ('fx_revaluation', 'reversal') in VUK 280 book-value delta SQL. Concurrent Promise.all creates exactly 1 journal entry and 1 zero-delta no-op; third replay creates 0 entries; reversing the VUK 280 entry restores full 2.500 / 1.000 TRY revaluation on rerun.",
+        "period_lock_and_rls_isolation": "Enforced assertLedgerPeriodUnlockedWithClient across createFxPosition, closeFxPosition, and runPeriodEndVuk280Revaluation pre-check (0 committed SQL writes and PERIOD_LOCKED_USER_MESSAGE on locked 2026-10). Verified 5-role RLS (42501 on viewer/finance_approver writes, 0066 append-only trigger blocking even admin UPDATE on fx_rate_snapshots) and CSG-04 legal entity isolation ('MAS-SUB-F36' 7.777 USD cash invisible to HQ)."
+      }
+    },
+    "3_istanbul_day_boundary_g07_holidays_2025_2030_and_statutory_tax_calendar": {
+      "contracts_verified": [
+        "G07",
+        "TR-2429-DIYANET-2025-2030.1",
+        "TR-GIB-SGK-2026.2",
+        "VUK-MD-18",
+        "MONEY-DECIMAL-CALENDAR"
+      ],
+      "files": [
+        "src/lib/calendar/tr-holidays.ts",
+        "src/lib/calendar/tr-tax-calendar.ts",
+        "src/app/(dashboard)/finance/calendar/page.tsx",
+        "tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts"
+      ],
+      "verified_proof": {
+        "g07_istanbul_midnight_boundary": "Verified 2026-12-31T20:59:59Z -> 2026-12-31 TRT (rejected in locked Dec 2026 with 0 SQL writes) vs 2026-12-31T21:00:01Z -> 2027-01-01 TRT (accepted in open Jan 2027, rolled forward via VUK Md. 18 over Yılbaşı + weekend to 2027-01-04 Monday), plus 2026 non-leap Feb 28 vs 2028 leap Feb 29 boundaries.",
+        "holidays_2025_2030_and_statutory_citations": "Extended Diyanet religious holiday table to 2025–2030 (TR_HOLIDAYS_SOURCE_RULE_VERSION = 'TR-2429-DIYANET-2025-2030.1') and upgraded TR statutory tax/SGK calendar to SOURCE_RULE_VERSION = 'TR-GIB-SGK-2026.2' with TR_STATUTORY_RULE_CITATIONS (KDV-2 25th, MPHB 26th, DAMGA_VERGISI 26th, KDV-1 28th, SGK_4A month-end 28/29/30/31, 4-period Kurumlar Geçici Vergi per Law 7566, Kurumlar Yıllık, MTV 1/2) while keeping abolished Form Ba/Bs excluded (VUK GT 565).",
+        "calendar_decimal_math": "Replaced float .reduce sums on /finance/calendar with money(sumDecimal(...)) from @/lib/money, normalized UTC date horizon arithmetic, and surfaced SOURCE_RULE_VERSION and statutory legalBasis in the calendar UI while isolating non-TRY daily rows from TRY KPI totals."
+      }
+    },
+    "4_phase_f3_gate_end_to_end_payment_and_collection_parity": {
+      "contracts_verified": [
+        "FAZ-F3-KAPISI",
+        "G03",
+        "G05",
+        "G06",
+        "FIN-03",
+        "CSG-05",
+        "BIGINT-KURUS-ORACLE"
+      ],
+      "files": [
+        "tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts"
+      ],
+      "verified_proof": {
+        "journey_1_payment_e2e": "Imported Golden V2 workbook (17 sheets / 200 cols), resolved FIN-03 missing opening (+15.000 TRY), imported TCMB rates (USD=30, EUR=33, GBP=38), and traced PR-ODM-G03-30K (TEDARİKÇİ ÇELİK A.Ş., 30.000,00 TRY due 2026-11-30) across: (1) /payments radar & /finance/calendar & daily report pre-payment -> (2) MOD-97 IBAN + 4-eyes BEC approval + payment_run + maker-checker approval + pain.001 XML (<NbOfTxs>1</NbOfTxs>, <CtrlSum>30000.00</CtrlSum>) -> (3) bank statement import (-30.000,00 TRY, ref BNK-F3GATE-PAY-01) + manualMatchBankTransaction + reconcileBankAccount (derivedBalance = availableBalance = 107.000,00 TRY, statedMinusDerived = 0) -> (4) balanced management_journal_entries (debit = credit = 30.000,00 TRY), removal from open radar/calendar, daily report next7 delta = -30.000,00 TRY, CSG-05 2026-11-28 cutoff shield (155.200,00 TRY) vs 2026-11-30 board pack consolidatedCashTry = 125.200,00 TRY.",
+        "journey_2_collection_e2e": "Traced Golden V2 AR invoices GIB2026000000001 (20.000,00 TRY) and GIB2026000000002 (10.000,00 TRY) for MÜŞTERİ BETA MAKİNA LTD. across: (1) /finance/receivables (totalOpenAmount = 30.000,00 TRY) & /finance/calendar -> (2) allocateBankTransaction of V2 BNK-REF-G05-01 (+24.000,00 TRY -> 20.000 + 4.000 TRY) + bank statement import (+6.000,00 TRY, ref BNK-F3GATE-COL-02) + manualMatchBankTransaction + reconcileBankAccount (derivedBalance = availableBalance = 113.000,00 TRY, statedMinusDerived = 0) -> (3) management_journal_entries (24.000,00 + 6.000,00 TRY posted, trial balance balanced) -> (4) receivables open TRY = 0.00 TRY, current_account_ledger runningBalance = 0.00 TRY, closed invoices removed from /finance/calendar, and 2026-11-30 CFO board pack consolidatedCashTry = 131.200,00 TRY & openArTry = 30.000,00 TRY (sole remaining 1.000 USD export invoice @ 30) & balanceSheet.balanced = true — all proven against an independent pure BigInt kuruş oracle."
+      }
+    }
+  },
+  "checks": [
+    {
+      "command": ".\\node_modules\\.bin\\tsc.cmd --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "NODE_PATH=.\\node_modules\\.pnpm\\node_modules node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 src/lib/fx/engine.ts src/lib/calendar/tr-holidays.ts src/lib/calendar/tr-tax-calendar.ts src/lib/financing/fx-consolidation.ts src/lib/financing/fx-ops.ts 'src/app/(dashboard)/finance/fx/actions.ts' 'src/app/(dashboard)/finance/fx/page.tsx' 'src/app/(dashboard)/finance/calendar/page.tsx' tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false src/lib/authz/route-access.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 500
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55448/mas_radar_f36_verify> DATABASE_URL=<ephemeral:127.0.0.1:55448/mas_radar_f36_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55448/mas_radar_f36_verify> node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase27-verify.ts",
+      "exit": 0,
+      "assertions": 53
+    },
+    {
+      "command": "MAS_REQUIRE_DISPOSABLE_DB_TEST=1 MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55448/mas_radar_f36_verify> DATABASE_URL=<ephemeral:127.0.0.1:55448/mas_radar_f36_verify> node .\\node_modules\\vitest\\vitest.mjs run --fileParallelism=false tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts src/lib/fx/rules.test.ts tests/financial/core-engines-c3.test.ts tests/finance/f41-rolling-13w-and-g04.test.ts",
+      "exit": 0,
+      "test_files": 4,
+      "tests_passed": 56,
+      "tests_skipped": 0
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node .\\node_modules\\tsx\\dist\\cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node .\\node_modules\\tsx\\dist\\cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_preflight": {
+      "cli_version": "0.3.0",
+      "auth_status": "authenticated (key_7f6a6f1b4d37)",
+      "config_json_present": true
+    },
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F3.6 ve Faz F3 Kapısı değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel ortam harici test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F4.4",
+        "summary": "646/656 VUK 280 kambiyo değerleme farkları ile dövizli parasal alt hesapların SMMM yasal mizan mutabakat köprüsü üzerinde dört yönlü fark sınıflandırmasının F4.4 kartında doğrulanması."
+      },
+      {
+        "target_card": "F4.5",
+        "summary": "TCMB EVDS / bülten konnektörünün zaman aşımı, retry, rate-limit ve ham XML payload hash saklama davranışlarının F4.5 entegrasyon kartında doğrulanması."
+      },
+      {
+        "target_card": "F6.4",
+        "summary": "Vergi/SGK yasal son ödeme günleri ile Europe/Istanbul (G07) gün sınırı üzerinden çalışan operatör hatırlatma kuyruğunun (Telegram/e-posta outbox) F6.4 kartında doğrulanması."
+      }
+    ]
+  }
+}
