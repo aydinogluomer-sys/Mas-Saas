@@ -3,7 +3,15 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { executeApprovedOptimizationRun } from "@/lib/approvals/engine";
 import { getPool } from "@/lib/db";
-import { createAndRun, deleteScenarioRun, estimateOptimizationCandidates, type ScenarioType } from "@/lib/scenarios/engine";
+import { decimal } from "@/lib/money";
+import { istanbulDateISO } from "@/lib/reports/rules";
+import {
+  createAndRun,
+  deleteScenarioRun,
+  estimateOptimizationCandidates,
+  isValidScenarioUuid,
+  type ScenarioType,
+} from "@/lib/scenarios/engine";
 import { runUnifiedDynamicScenario } from "@/lib/scenarios/unified-engine";
 import { requestOptimizationApproval, runOptimization } from "@/lib/optimization/engine";
 import type { ScenarioAssumptions } from "@/lib/scenarios/rules";
@@ -12,7 +20,7 @@ import { requireActionPermission } from "@/lib/auth";
 function pctFromForm(v: FormDataEntryValue | null): number | null {
   if (v == null || v === "") return null;
   const n = Number(v);
-  return Number.isFinite(n) ? n / 100 : null;
+  return Number.isFinite(n) ? Number(decimal(n).div(100).toFixed(6)) : null;
 }
 function numFromForm(v: FormDataEntryValue | null): number | null {
   if (v == null || v === "") return null;
@@ -37,6 +45,7 @@ export async function runScenarioAction(formData: FormData): Promise<void> {
     factoringIncomeLabel: strFromForm(formData.get("factoringIncomeLabel")),
     factoringAdvanceMonth: strFromForm(formData.get("factoringAdvanceMonth")),
     factoringFeePct: pctFromForm(formData.get("factoringFeePct")),
+    loanInterestShockPct: pctFromForm(formData.get("loanInterestShockPct")),
     capacityUtilizationPct: pctFromForm(formData.get("capacityUtilizationPct")),
     efficiencyPct: pctFromForm(formData.get("efficiencyPct")),
     includeDebtService: formData.get("includeDebtService") === "on",
@@ -56,16 +65,20 @@ export async function runScenarioAction(formData: FormData): Promise<void> {
     session.id,
   );
   revalidatePath("/scenarios");
+  revalidatePath("/scenarios/history");
+  revalidatePath("/scenarios/compare");
   redirect(`/scenarios/${runId}`);
 }
 
 export async function deleteScenarioRunAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("scenario_runs", "delete", "/scenarios");
-  const runId = String(formData.get("runId") ?? "");
-  if (!runId) return;
+  const runId = String(formData.get("runId") ?? "").trim();
+  if (!isValidScenarioUuid(runId)) return;
   const pool = getPool();
   await deleteScenarioRun(pool, runId, session.id);
   revalidatePath("/scenarios");
+  revalidatePath("/scenarios/history");
+  revalidatePath("/scenarios/compare");
   redirect("/scenarios");
 }
 
@@ -95,6 +108,8 @@ export async function runUnifiedScenarioAction(formData: FormData): Promise<void
   const revenueDeltaPct = numFromForm(formData.get("revenueDeltaPct")) ?? 0;
   const passThroughPct = Math.max(0, numFromForm(formData.get("passThroughPct")) ?? 0);
   const expenseDeltaRaw = numFromForm(formData.get("expenseDeltaPct"));
+  const loanInterestShockPct = numFromForm(formData.get("loanInterestShockPct")) ?? 0;
+  const capacityUtilizationDeltaPct = numFromForm(formData.get("capacityUtilizationDeltaPct")) ?? 0;
   const minCashBufferRaw = numFromForm(formData.get("minCashBufferTry"));
 
   const autoDrawEntries = formData.getAll("autoDrawFacility").map((v) => String(v));
@@ -120,6 +135,8 @@ export async function runUnifiedScenarioAction(formData: FormData): Promise<void
       revenueDeltaPct,
       passThroughPct,
       expenseDeltaPct: expenseDeltaRaw ?? undefined,
+      loanInterestShockPct,
+      capacityUtilizationDeltaPct,
       minCashBufferTry: minCashBufferRaw ?? undefined,
       autoDrawFacility,
       useExternalAssumptions,
@@ -141,7 +158,7 @@ export async function runLiquidityOptimizationAction(formData: FormData): Promis
       ? objectiveRaw
       : "max_liquidity_buffer";
   const anchorDate =
-    String(formData.get("anchorDate") ?? "").trim() || new Date().toISOString().slice(0, 10);
+    String(formData.get("anchorDate") ?? "").trim() || istanbulDateISO();
   const horizonDays = Math.min(365, Math.max(7, Number(formData.get("horizonDays") ?? 91) || 91));
   const currency = String(formData.get("currency") ?? "TRY").trim() || "TRY";
 
@@ -156,22 +173,26 @@ export async function runLiquidityOptimizationAction(formData: FormData): Promis
 export async function requestOptimizationApprovalAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("approvals", "insert", "/scenarios/optimization");
   const runId = String(formData.get("runId") ?? "").trim();
-  if (runId) {
+  if (isValidScenarioUuid(runId)) {
     await requestOptimizationApproval(getPool(), runId, session.id);
   }
   revalidatePath("/scenarios/optimization");
   revalidatePath("/data/approvals");
-  redirect(`/scenarios/optimization?runId=${runId}`);
+  redirect(isValidScenarioUuid(runId) ? `/scenarios/optimization?runId=${runId}` : "/scenarios/optimization");
 }
 
 export async function executeOptimizationPlanAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("optimization_runs", "update", "/scenarios/optimization");
   const runId = String(formData.get("runId") ?? "").trim();
-  if (runId) {
+  if (isValidScenarioUuid(runId)) {
     await executeApprovedOptimizationRun(getPool(), { runId }, session.id);
   }
   revalidatePath("/scenarios/optimization");
   revalidatePath("/payments");
   revalidatePath("/cashflow");
-  redirect(`/scenarios/optimization?runId=${runId}&executed=1`);
+  redirect(
+    isValidScenarioUuid(runId)
+      ? `/scenarios/optimization?runId=${runId}&executed=1`
+      : "/scenarios/optimization",
+  );
 }

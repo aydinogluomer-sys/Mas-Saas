@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createExternalAssumption, setExternalAssumptionReviewStatus } from "@/lib/external-assumptions/engine";
 import { normalizeReviewStatus } from "@/lib/external-assumptions/rules";
+import { isValidScenarioUuid } from "@/lib/scenarios/rules";
 import { getPool } from "@/lib/db";
 import { requireActionPermission } from "@/lib/auth";
 
@@ -42,6 +43,9 @@ export async function createExternalAssumptionAction(formData: FormData): Promis
 
   revalidatePath("/data/assumptions");
   revalidatePath("/data/quality");
+  revalidatePath("/scenarios");
+  revalidatePath("/scenarios/history");
+  revalidatePath("/scenarios/compare");
   redirect("/data/assumptions?result=created");
 }
 
@@ -49,10 +53,13 @@ export async function setExternalAssumptionReviewStatusAction(formData: FormData
   const session = await requireActionPermission("external_assumptions", "update", "/data/assumptions");
   const id = String(formData.get("id") ?? "").trim();
   const status = normalizeReviewStatus(String(formData.get("reviewStatus") ?? ""));
-  if (!id || !status) redirect("/data/assumptions?error=assumption-review-invalid");
+  if (!isValidScenarioUuid(id) || !status) redirect("/data/assumptions?error=assumption-review-invalid");
   await setExternalAssumptionReviewStatus(getPool(), id, status, session.id);
   revalidatePath("/data/assumptions");
   revalidatePath("/data/quality");
+  revalidatePath("/scenarios");
+  revalidatePath("/scenarios/history");
+  revalidatePath("/scenarios/compare");
   redirect("/data/assumptions?result=reviewed");
 }
 

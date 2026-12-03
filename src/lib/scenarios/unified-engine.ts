@@ -30,6 +30,18 @@ import { decimal, intOrNull, money, moneyOrNull, rateOrNull, roundMoney } from "
 import { loadBomSummaries } from "@/lib/production/bom";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import { parseOrThrow } from "@/lib/validation";
+import {
+  evaluateScenarioFreshness,
+  loadLiveSourceWatermark,
+  type ScenarioBaselineFreshness,
+  type ScenarioBaselineSnapshot,
+} from "./engine";
+import { isValidScenarioUuid } from "./rules";
+
+function isMissingRelationError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "42P01" || code === "42703" || code === "3F000";
+}
 
 export interface UnifiedBaselineWeekInput {
   weekIndex: number;
@@ -56,6 +68,10 @@ export interface UnifiedScenarioParams {
   revenueDeltaPct: number;
   passThroughPct: number;
   expenseDeltaPct?: number;
+  /** Yıllık kredi ve rotatif limit faiz şoku (puan, örn. `+12` -> yıllık `+%12` faiz artışı) */
+  loanInterestShockPct?: number;
+  /** İmalat kapasite / vardiya kullanım değişimi (%, örn. `-15` -> `-%15` kapasite düşüşü) */
+  capacityUtilizationDeltaPct?: number;
   minCashBufferTry: number;
   autoDrawFacility: boolean;
 }
@@ -68,6 +84,8 @@ export interface UnifiedScenarioSimulationInput {
   availableFacilityHeadroomTry: number;
   /** Yıllık ağırlıklı rotatif kredi faiz oranı (ondalık: örn. `%48` -> `0.48`) */
   weightedFacilityAnnualRate: number;
+  /** Aktif kredilerin kalan anapara toplamı (`loanInterestShockPct` değişken faiz şoku bazı, TL) */
+  activeLoanPrincipalTry?: number;
   /** BSMV oranı (varsayılan `0.05` = `%5`) */
   bsmvRate?: number;
   /** KKDF oranı (ticari kredilerde varsayılan `0`) */
@@ -78,6 +96,11 @@ export interface UnifiedScenarioSimulationInput {
   fxAnnualDebtServiceTry?: number;
   minDscrThreshold?: number;
   minCashCovenantTry?: number | null;
+  /** `FIN-03`: Yabancı para kasa/banka hesaplarında `opening_balance IS NULL` kaydı var mı? */
+  hasUnknownFxCashOpening?: boolean;
+  /** `DEC-F04-02` #6: TCMB resmi kuru bulunmadığı için 1:1 TL'ye çevrilmeyen yabancı paralar */
+  missingFxCurrencies?: string[];
+  unratedFxItemCount?: number;
   params: UnifiedScenarioParams;
 }
 
@@ -128,6 +151,8 @@ export const unifiedScenarioRunSchema = z.object({
   revenueDeltaPct: z.coerce.number().min(-95).max(300).default(0),
   passThroughPct: z.coerce.number().min(0).max(150).default(0),
   expenseDeltaPct: z.coerce.number().min(-80).max(300).optional(),
+  loanInterestShockPct: z.coerce.number().min(-50).max(200).default(0),
+  capacityUtilizationDeltaPct: z.coerce.number().min(-95).max(300).default(0),
   minCashBufferTry: z.coerce.number().min(0).max(10_000_000_000).optional(),
   autoDrawFacility: z.boolean().default(true),
   useExternalAssumptions: z.boolean().default(true),
@@ -143,7 +168,7 @@ function fmtTlPlain(n: number): string {
 }
 
 /**
- * Saf (pure) deterministik 13 haftalık birleşik senaryo simülatörü (`M-50`).
+ * Saf (pure) deterministik 13 haftalık birleşik senaryo simülatörü (`M-50` & `F5.4`).
  * Hiçbir tahsilatı vade kayması nedeniyle yok etmez; 13. hafta sonrasına taşan alacakları
  * kuruşu kuruşuna `deferredReceivablesCarryover` alanında muhafaza eder.
  */
@@ -153,20 +178,30 @@ export function simulateUnified13WeekScenario(
   const weeksCount = input.baselineWeeks.length;
   const p = input.params;
   const fxRatio = decimal(p.fxShockPct).div(100);
-  const revFactor = decimal(1).plus(decimal(p.revenueDeltaPct).div(100));
+  const capRatio = decimal(p.capacityUtilizationDeltaPct ?? 0).div(100);
+  const rawRevFactor = decimal(1)
+    .plus(decimal(p.revenueDeltaPct).div(100))
+    .times(decimal(1).plus(capRatio));
+  const revFactor = rawRevFactor.gt(0) ? rawRevFactor : decimal(0);
   const passRatio = decimal(p.passThroughPct).div(100);
   const expRatio = decimal(p.expenseDeltaPct ?? 0).div(100);
+  const loanShockRateDec = decimal(p.loanInterestShockPct ?? 0).div(100);
   const minBufferDec = decimal(Math.max(0, p.minCashBufferTry));
   const minDscrDec = decimal(input.minDscrThreshold ?? 1.2);
   const minCashCovDec =
     input.minCashCovenantTry != null ? decimal(input.minCashCovenantTry) : null;
 
-  const annualRateDec = decimal(Math.max(0, input.weightedFacilityAnnualRate));
+  const rawAnnualRateDec = decimal(Math.max(0, input.weightedFacilityAnnualRate)).plus(loanShockRateDec);
+  const annualRateDec = rawAnnualRateDec.gt(0) ? rawAnnualRateDec : decimal(0);
   const taxMultiplierDec = decimal(1)
     .plus(decimal(input.bsmvRate ?? 0.05))
     .plus(decimal(input.kkdfRate ?? 0));
   // Haftalık efektif finansman çarpanı: (yıllık faiz / 52) * (1 + BSMV + KKDF)
   const weeklyFinanceRateDec = annualRateDec.div(52).times(taxMultiplierDec);
+  const activeLoanPrinDec = decimal(Math.max(0, input.activeLoanPrincipalTry ?? 0));
+  const weeklyLoanRateShockOutDec = loanShockRateDec.eq(0)
+    ? decimal(0)
+    : roundMoney(activeLoanPrinDec.times(loanShockRateDec).div(52).times(taxMultiplierDec));
 
   // 1) Şoklanmış (kaydırılmamış) haftalık akışların hesaplanması
   const rawInflows = input.baselineWeeks.map(() => decimal(0));
@@ -186,7 +221,11 @@ export function simulateUnified13WeekScenario(
     const bomFxDelta = decimal(bw.bomFxOutflowTry ?? 0).times(fxRatio);
 
     const opExpDelta = stretchBase.times(expRatio);
-    const totalCostShock = fxApDelta.plus(fxLoanDelta).plus(bomFxDelta).plus(opExpDelta);
+    const totalCostShock = fxApDelta
+      .plus(fxLoanDelta)
+      .plus(bomFxDelta)
+      .plus(opExpDelta)
+      .plus(weeklyLoanRateShockOutDec);
     const positiveCostIncrease = totalCostShock.gt(0) ? totalCostShock : decimal(0);
     const passThroughInflowAdd = positiveCostIncrease.times(passRatio);
 
@@ -196,7 +235,7 @@ export function simulateUnified13WeekScenario(
     const shockedStretchOut = stretchBase.plus(fxApDelta).plus(bomFxDelta).plus(opExpDelta);
     stretchableOutflows[i] = shockedStretchOut.gt(0) ? shockedStretchOut : decimal(0);
 
-    const shockedHardOut = hardBase.plus(fxLoanDelta);
+    const shockedHardOut = hardBase.plus(fxLoanDelta).plus(weeklyLoanRateShockOutDec);
     hardOutflows[i] = shockedHardOut.gt(0) ? shockedHardOut : decimal(0);
   }
 
@@ -288,9 +327,13 @@ export function simulateUnified13WeekScenario(
   const projectedEbitdaDec = roundMoney(baseEbitdaDec.plus(annualizedOperatingDeltaDec));
 
   const fxDebtAnnualShockDec = decimal(input.fxAnnualDebtServiceTry ?? 0).times(fxRatio);
-  const baseShockedAnnualDebtDec = decimal(Math.max(0, input.baselineAnnualDebtServiceTry)).plus(
-    fxDebtAnnualShockDec,
-  );
+  const loanShockAnnualDebtDec = activeLoanPrinDec.times(loanShockRateDec).times(taxMultiplierDec);
+  const rawBaseShockedAnnualDebtDec = decimal(Math.max(0, input.baselineAnnualDebtServiceTry))
+    .plus(fxDebtAnnualShockDec)
+    .plus(loanShockAnnualDebtDec);
+  const baseShockedAnnualDebtDec = rawBaseShockedAnnualDebtDec.gt(0)
+    ? rawBaseShockedAnnualDebtDec
+    : decimal(0);
 
   // 3) Hafta-hafta kasa zinciri, otomatik BCH çekimi, 780 faiz+BSMV+KKDF ve DSCR / kovenant testi
   const hasKnownOpening = input.openingCashTry !== null && Number.isFinite(input.openingCashTry);
@@ -425,13 +468,29 @@ export function simulateUnified13WeekScenario(
   const totalIncrementalInterestTax = money(totalIntTaxDec);
   const deferredReceivablesCarryover = money(deferredReceivablesDec);
   const deferredPayablesCarryover = money(deferredPayablesDec);
-  const projectedEbitdaTry = hasKnownOpening ? money(projectedEbitdaDec) : money(projectedEbitdaDec);
+  const projectedEbitdaTry = money(projectedEbitdaDec);
   const projectedMinDscr = minDscrDecFound != null ? Number(minDscrDecFound.toFixed(4)) : null;
+  const missingFx = Array.from(new Set((input.missingFxCurrencies ?? []).filter(Boolean))).sort();
 
   const insights: string[] = [];
+  if (!hasKnownOpening) {
+    insights.push(
+      "Açılış bakiyesi bilinmediği (FIN-03) için haftalık kasa kapanış bakiyeleri sıfır varsayılmadı ve belirsiz (null) bırakıldı.",
+    );
+  }
   if (finalDelta != null) {
     insights.push(
       `13. hafta kapanış kasası baz tahmine göre ${finalDelta >= 0 ? "+" : ""}${fmtTlPlain(finalDelta)} TL değişiyor (Baz: ${fmtTlPlain(baselineFinalCash ?? 0)} TL → Senaryo: ${fmtTlPlain(scenarioFinalCash ?? 0)} TL).`,
+    );
+  }
+  if ((p.loanInterestShockPct ?? 0) !== 0) {
+    insights.push(
+      `Kredi ve rotatif limit faiz şoku (${(p.loanInterestShockPct ?? 0) >= 0 ? "+" : ""}${p.loanInterestShockPct} puan) haftalık borç servisi ve BCH finansman maliyetine yansıtıldı.`,
+    );
+  }
+  if ((p.capacityUtilizationDeltaPct ?? 0) !== 0) {
+    insights.push(
+      `İmalat kapasite kullanım şoku (${(p.capacityUtilizationDeltaPct ?? 0) >= 0 ? "+" : ""}%${p.capacityUtilizationDeltaPct}) haftalık üretim kaynaklı tahsilat hacmini ölçekledi.`,
     );
   }
   if (deferredReceivablesCarryover > 0) {
@@ -451,12 +510,24 @@ export function simulateUnified13WeekScenario(
   } else if (weeksCount > 0 && hasKnownOpening) {
     insights.push("13 haftalık ufuk boyunca kasa tamponu ve DSCR kovenant eşikleri korunuyor.");
   }
+  const hasUnknownFxOpeningImpact = Boolean(input.hasUnknownFxCashOpening) && p.fxShockPct !== 0;
+  if (hasUnknownFxOpeningImpact) {
+    insights.push(
+      "Aktif yabancı para kasa/banka hesaplarında açılış bakiyesi eksik (FIN-03) olduğundan bu hesaplar 0 sayılmadı; kur şoku etkisi eksik veri nedeniyle 'low' güven seviyesinde sınırlandı.",
+    );
+  }
+  if (missingFx.length > 0) {
+    insights.push(
+      `TCMB resmi kuru bulunmayan yabancı para kalemleri (${missingFx.join(", ")}, ${input.unratedFxItemCount ?? missingFx.length} kayıt) 1:1 TL'ye çevrilmedi; kur eksikliği nedeniyle güven seviyesi 'low' olarak sınırlandı.`,
+    );
+  }
 
-  const confidence: "high" | "medium" | "low" = !hasKnownOpening
-    ? "low"
-    : weeksCount >= 13
-      ? "high"
-      : "medium";
+  const confidence: "high" | "medium" | "low" =
+    !hasKnownOpening || hasUnknownFxOpeningImpact || missingFx.length > 0
+      ? "low"
+      : weeksCount >= 13
+        ? "high"
+        : "medium";
 
   return {
     weeks: weekResults,
@@ -467,7 +538,7 @@ export function simulateUnified13WeekScenario(
     scenarioFirstNegative,
     worstWeekStart,
     worstBalance: worstBalanceDec != null ? money(worstBalanceDec) : null,
-    maxCashGap: money(maxCashGapDec),
+    maxCashGap: hasKnownOpening ? money(maxCashGapDec) : null,
     recoveryWeekStart,
     totalAutoFacilityDraw,
     totalIncrementalInterestTax,
@@ -505,115 +576,311 @@ export async function runUnifiedDynamicScenario(
   const parsed = parseOrThrow(unifiedScenarioRunSchema, rawInput, "Birleşik dinamik senaryo");
   const today = istanbulDateISO();
 
-  const [forecast13w, bomSummaries, approvedExternal, fxExpRes, fxFlowsRes, facRes, floorRes, covRes] =
-    await Promise.all([
-      buildAutoSeeded13WeekForecast(pool, { currency: "TRY", asOfDate: today }),
-      loadBomSummaries(pool).catch(() => ({ boms: [], byPartId: {} })),
-      parsed.useExternalAssumptions ? loadApprovedExternalAssumptions(pool).catch(() => []) : Promise.resolve([]),
-      pool
-        .query<{
-          currency: string;
-          cash_bank_native: string | null;
-          spot_rate_to_try: string | null;
-        }>(
-          `select currency, cash_bank_native::text, spot_rate_to_try::text
-             from public.live_fx_exposure_v`,
-        )
-        .catch(() => ({ rows: [] })),
-      pool
-        .query<{
-          due_date: string;
-          flow_kind: "ar" | "ap" | "loan";
-          try_amount: string;
-        }>(
-          `with latest_fx as (
-             select distinct on (base_currency) base_currency, rate
-               from public.fx_rate_snapshots
-              where quote_currency = 'TRY' and rate > 0
-              order by base_currency, rate_date desc, fetched_at desc
-           )
-           select to_char(v.due_date, 'YYYY-MM-DD') as due_date,
-                  case when v.direction = 'sales' then 'ar' else 'ap' end as flow_kind,
-                  ((v.gross_amount - coalesce(v.allocated_amount, 0)) * fx.rate)::numeric(14,2)::text as try_amount
-             from public.invoices v
-             join latest_fx fx on fx.base_currency = v.currency
-            where v.currency <> 'TRY'
-              and v.status in ('open', 'partial')
-              and v.bad_debt_at is null
-              and v.due_date >= $1::date
-              and v.due_date <= ($1::date + interval '91 days')
-              and v.gross_amount > coalesce(v.allocated_amount, 0)
+  const [
+    forecast13w,
+    bomSummaries,
+    approvedExternal,
+    fxExpRes,
+    fxFlowsRes,
+    activeLoanPrinRes,
+    unratedFxRes,
+    facRes,
+    floorRes,
+    covRes,
+    liveWatermark,
+  ] = await Promise.all([
+    buildAutoSeeded13WeekForecast(pool, { currency: "TRY", asOfDate: today }),
+    loadBomSummaries(pool).catch(() => ({ boms: [], byPartId: {} })),
+    parsed.useExternalAssumptions ? loadApprovedExternalAssumptions(pool).catch(() => []) : Promise.resolve([]),
+    pool
+      .query<{
+        currency: string;
+        cash_bank_native: string | null;
+        spot_rate_to_try: string | null;
+        unknown_opening_count: number;
+      }>(
+        `with latest_fx as (
+           select distinct on (upper(btrim(base_currency))) upper(btrim(base_currency)) as base_currency, rate
+             from public.fx_rate_snapshots
+            where upper(btrim(quote_currency)) = 'TRY' and rate > 0 and rate_date <= $1::date
+            order by upper(btrim(base_currency)), rate_date desc,
+                     case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                     fetched_at desc
+         ),
+         fx_accounts as (
+           select upper(btrim(ca.currency)) as currency,
+                  ca.opening_balance,
+                  coalesce((
+                    select sum(bt.amount)
+                      from public.bank_transactions bt
+                     where bt.bank_account_id = ca.id
+                       and bt.status <> 'ignored'
+                  ), 0) as txn_sum
+             from public.cash_accounts ca
+            where ca.archived_at is null
+              and ca.is_active = true
+              and upper(btrim(ca.currency)) <> 'TRY'
+         )
+         select fa.currency,
+                coalesce(sum(fa.opening_balance + fa.txn_sum) filter (where fa.opening_balance is not null), 0)::numeric(14,2)::text as cash_bank_native,
+                fx.rate::text as spot_rate_to_try,
+                count(*) filter (where fa.opening_balance is null)::int as unknown_opening_count
+           from fx_accounts fa
+           left join latest_fx fx on fx.base_currency = fa.currency
+          group by fa.currency, fx.rate`,
+        [today],
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) {
+          return {
+            rows: [] as Array<{
+              currency: string;
+              cash_bank_native: string | null;
+              spot_rate_to_try: string | null;
+              unknown_opening_count: number;
+            }>,
+          };
+        }
+        throw err;
+      }),
+    pool
+      .query<{
+        due_date: string;
+        flow_kind: "ar" | "ap" | "loan";
+        try_amount: string;
+      }>(
+        `with latest_fx as (
+           select distinct on (upper(btrim(base_currency))) upper(btrim(base_currency)) as base_currency, rate
+             from public.fx_rate_snapshots
+            where upper(btrim(quote_currency)) = 'TRY' and rate > 0 and rate_date <= $1::date
+            order by upper(btrim(base_currency)), rate_date desc,
+                     case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                     fetched_at desc
+         )
+         select to_char(v.due_date, 'YYYY-MM-DD') as due_date,
+                case when v.direction = 'sales' then 'ar' else 'ap' end as flow_kind,
+                (greatest(0, coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))) * fx.rate)::numeric(14,2)::text as try_amount
+           from public.invoices v
+           join latest_fx fx on fx.base_currency = upper(btrim(v.currency))
+          where upper(btrim(v.currency)) <> 'TRY'
+            and v.archived_at is null
+            and v.status in ('open', 'partial')
+            and v.bad_debt_at is null
+            and v.due_date >= $1::date
+            and v.due_date <= ($1::date + interval '91 days')
+            and coalesce(v.payable_amount, v.gross_amount) > greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))
+         union all
+         select to_char(pi.due_date, 'YYYY-MM-DD') as due_date,
+                case when coalesce(pi.direction, 'outflow') = 'inflow' then 'ar' else 'ap' end as flow_kind,
+                (greatest(0, case when pi.status = 'partial' then pi.amount - coalesce(pi.paid_amount, 0) else pi.amount end) * fx.rate)::numeric(14,2)::text as try_amount
+           from public.payment_instances pi
+           left join public.payments p on p.id = pi.payment_id
+           join latest_fx fx on fx.base_currency = upper(btrim(pi.currency))
+          where upper(btrim(pi.currency)) <> 'TRY'
+            and pi.status in ('planned', 'unpaid', 'partial', 'late')
+            and (p.id is null or (p.status = 'active' and p.archived_at is null))
+            and coalesce(pi.direction, 'outflow') <> 'transfer'
+            and pi.amount is not null
+            and pi.due_date >= $1::date
+            and pi.due_date <= ($1::date + interval '91 days')
+         union all
+         select to_char(c.maturity_date, 'YYYY-MM-DD') as due_date,
+                case when c.direction = 'inflow' then 'ar' else 'ap' end as flow_kind,
+                (abs(c.amount) * fx.rate)::numeric(14,2)::text as try_amount
+           from public.checks c
+           join latest_fx fx on fx.base_currency = upper(btrim(c.currency))
+          where upper(btrim(c.currency)) <> 'TRY'
+            and c.archived_at is null
+            and c.amount is not null
+            and (
+              (c.direction = 'inflow' and c.status in ('planned', 'in_portfolio', 'in_bank_collection', 'in_bank_collateral'))
+              or (c.direction = 'outflow' and c.status in ('planned', 'issued_to_vendor'))
+            )
+            and c.maturity_date >= $1::date
+            and c.maturity_date <= ($1::date + interval '91 days')
+         union all
+         select to_char(li.due_date, 'YYYY-MM-DD') as due_date,
+                'loan' as flow_kind,
+                (greatest(0, li.amount - coalesce(li.paid_amount, 0)) * fx.rate)::numeric(14,2)::text as try_amount
+           from public.loan_installments li
+           join public.loans l on l.id = li.loan_id
+           join latest_fx fx on fx.base_currency = upper(btrim(l.currency))
+          where upper(btrim(l.currency)) <> 'TRY'
+            and l.archived_at is null
+            and li.status in ('planned', 'unpaid', 'partial', 'late')
+            and li.due_date >= $1::date
+            and li.due_date <= ($1::date + interval '365 days')`,
+        [today],
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) return { rows: [] as Array<{ due_date: string; flow_kind: "ar" | "ap" | "loan"; try_amount: string }> };
+        throw err;
+      }),
+    pool
+      .query<{ active_principal_try: string | null }>(
+        `with latest_fx as (
+           select distinct on (upper(btrim(base_currency))) upper(btrim(base_currency)) as base_currency, rate
+             from public.fx_rate_snapshots
+            where upper(btrim(quote_currency)) = 'TRY' and rate > 0 and rate_date <= $1::date
+            order by upper(btrim(base_currency)), rate_date desc,
+                     case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                     fetched_at desc
+         )
+         select coalesce(sum(
+           coalesce(
+             (select sum(greatest(0, coalesce(li.principal_component, li.amount) - coalesce(li.paid_amount, 0)))
+                from public.loan_installments li
+               where li.loan_id = l.id
+                 and li.status in ('planned', 'unpaid', 'partial', 'late')
+                 and li.amount is not null),
+             l.principal
+           ) * case when upper(btrim(coalesce(l.currency, 'TRY'))) = 'TRY' then 1 else fx.rate end
+         ), 0)::numeric(14,2)::text as active_principal_try
+         from public.loans l
+         left join latest_fx fx on fx.base_currency = upper(btrim(l.currency))
+         where l.archived_at is null
+           and coalesce(l.status, 'active') = 'active'
+           and (upper(btrim(coalesce(l.currency, 'TRY'))) = 'TRY' or fx.rate is not null)`,
+        [today],
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) return { rows: [{ active_principal_try: "0" }] };
+        throw err;
+      }),
+    pool
+      .query<{ currency: string; cnt: number }>(
+        `with latest_fx as (
+           select distinct upper(btrim(base_currency)) as base_currency
+             from public.fx_rate_snapshots
+            where upper(btrim(quote_currency)) = 'TRY' and rate > 0 and rate_date <= $1::date
+         ),
+         fx_items as (
+           select upper(btrim(ca.currency)) as currency
+             from public.cash_accounts ca
+            where ca.archived_at is null and ca.is_active = true
+              and upper(btrim(ca.currency)) <> 'TRY'
+              and coalesce(ca.opening_balance, 1) <> 0
            union all
-           select to_char(li.due_date, 'YYYY-MM-DD') as due_date,
-                  'loan' as flow_kind,
-                  (greatest(0, li.amount - coalesce(li.paid_amount, 0)) * fx.rate)::numeric(14,2)::text as try_amount
-             from public.loan_installments li
-             join public.loans l on l.id = li.loan_id
-             join latest_fx fx on fx.base_currency = l.currency
-            where l.currency <> 'TRY'
-              and l.archived_at is null
-              and li.status in ('planned', 'unpaid', 'partial', 'late')
-              and li.due_date >= $1::date
-              and li.due_date <= ($1::date + interval '365 days')`,
-          [today],
-        )
-        .catch(() => ({ rows: [] })),
-      pool
-        .query<{
-          available_try: string | null;
-          weighted_rate: string | null;
-        }>(
-          `select
-             coalesce(sum(greatest(limit_amount - coalesce(drawn_amount, 0), 0)), 0)::numeric(14,2)::text as available_try,
-             case
-               when sum(greatest(limit_amount - coalesce(drawn_amount, 0), 0)) filter (where interest_rate is not null) > 0
-               then (
-                 sum(greatest(limit_amount - coalesce(drawn_amount, 0), 0) * interest_rate) filter (where interest_rate is not null)
-                 / sum(greatest(limit_amount - coalesce(drawn_amount, 0), 0)) filter (where interest_rate is not null)
-               )::numeric(10,6)::text
-               else null
-             end as weighted_rate
-           from public.credit_facilities
-           where archived_at is null
-             and status = 'active'
-             and currency = 'TRY'`,
-        )
-        .catch(() => ({ rows: [{ available_try: "0", weighted_rate: null }] })),
-      pool
-        .query<{ min_buffer: string | null }>(
-          `select coalesce(
-             (select min_cash_buffer_try::text from public.treasury_policies where is_active = true limit 1),
-             (select threshold_amount::text from public.approval_rules where trigger_kind = 'cash_floor_breach' and is_active = true order by threshold_amount desc nulls last limit 1),
-             '0'
-           ) as min_buffer`,
-        )
-        .catch(() => ({ rows: [{ min_buffer: "0" }] })),
-      pool
-        .query<{ covenant_type: string; threshold_value: string }>(
-          `select covenant_type, threshold_value::text
-             from public.loan_covenants
-            where is_active = true`,
-        )
-        .catch(() => ({ rows: [] })),
-    ]);
+           select upper(btrim(v.currency)) as currency
+             from public.invoices v
+            where v.archived_at is null and v.status in ('open', 'partial') and v.bad_debt_at is null
+              and upper(btrim(v.currency)) <> 'TRY'
+              and coalesce(v.payable_amount, v.gross_amount) > greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))
+           union all
+           select upper(btrim(pi.currency)) as currency
+             from public.payment_instances pi
+             left join public.payments p on p.id = pi.payment_id
+            where pi.status in ('planned', 'unpaid', 'partial', 'late')
+              and (p.id is null or (p.status = 'active' and p.archived_at is null))
+              and coalesce(pi.direction, 'outflow') <> 'transfer'
+              and pi.amount is not null
+              and upper(btrim(pi.currency)) <> 'TRY'
+           union all
+           select upper(btrim(c.currency)) as currency
+             from public.checks c
+            where c.archived_at is null and c.amount is not null and c.status not in ('cancelled', 'cleared', 'settled', 'bounced')
+              and upper(btrim(c.currency)) <> 'TRY'
+           union all
+           select upper(btrim(l.currency)) as currency
+             from public.loans l
+            where l.archived_at is null and coalesce(l.status, 'active') = 'active'
+              and upper(btrim(l.currency)) <> 'TRY'
+         )
+         select f.currency, count(*)::int as cnt
+           from fx_items f
+           left join latest_fx r on r.base_currency = f.currency
+          where r.base_currency is null
+          group by f.currency
+          order by f.currency`,
+        [today],
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) return { rows: [] as Array<{ currency: string; cnt: number }> };
+        throw err;
+      }),
+    pool
+      .query<{
+        available_try: string | null;
+        weighted_rate: string | null;
+      }>(
+        `select
+           coalesce(sum(u.available_amount), 0)::numeric(14,2)::text as available_try,
+           case
+             when sum(u.available_amount) filter (where u.interest_rate is not null) > 0
+             then (
+               sum(u.available_amount * u.interest_rate) filter (where u.interest_rate is not null)
+               / sum(u.available_amount) filter (where u.interest_rate is not null)
+             )::numeric(10,6)::text
+             else null
+           end as weighted_rate
+         from public.credit_facility_utilization u
+         join public.credit_facilities cf on cf.id = u.facility_id
+         where cf.archived_at is null
+           and u.status = 'active'
+           and u.currency = 'TRY'
+           and u.facility_type in ('revolving', 'overdraft', 'spot', 'other')`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) return { rows: [{ available_try: "0", weighted_rate: null }] };
+        throw err;
+      }),
+    pool
+      .query<{ min_buffer: string | null }>(
+        `select coalesce(
+           (select threshold_amount::text
+              from public.treasury_policies
+             where policy_kind = 'min_cash'
+               and currency = 'TRY'
+               and cash_account_id is null
+               and is_active = true
+             limit 1),
+           (select threshold_amount::text
+              from public.approval_rules
+             where trigger_kind = 'cash_floor_breach'
+               and is_active = true
+             order by threshold_amount desc nulls last
+             limit 1),
+           '0'
+         ) as min_buffer`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) return { rows: [{ min_buffer: "0" }] };
+        throw err;
+      }),
+    pool
+      .query<{ covenant_type: string; threshold_value: string }>(
+        `select covenant_type, threshold_value::text
+           from public.covenant_records
+          where status = 'active'`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) return { rows: [] as Array<{ covenant_type: string; threshold_value: string }> };
+        throw err;
+      }),
+    loadLiveSourceWatermark(pool),
+  ]);
 
   // Dış varsayımlardan boş bırakılan alanları tamamla
   let resolvedExpenseDeltaPct = parsed.expenseDeltaPct;
   let externalRateFallback: number | null = null;
   for (const ext of approvedExternal) {
     const val = ext.value_numeric;
-    const asPct = ext.unit === "%" || Math.abs(val) > 1 ? val : val * 100;
+    const asPct = ext.unit === "%" || Math.abs(val) > 1 ? val : Number(decimal(val).times(100).toFixed(4));
     if (resolvedExpenseDeltaPct === undefined && (ext.assumption_type === "inflation_rate" || ext.assumption_type === "energy_cost")) {
       // Yıllık enflasyonun 13 haftalık (çeyreklik) maliyet yansıması
       resolvedExpenseDeltaPct = Number(decimal(asPct).div(4).toFixed(2));
     }
     if (externalRateFallback === null && (ext.assumption_type === "loan_rate" || ext.assumption_type === "interest_rate")) {
-      externalRateFallback = Math.abs(val) > 1 ? val / 100 : val;
+      externalRateFallback = Math.abs(val) > 1 ? Number(decimal(val).div(100).toFixed(6)) : val;
     }
   }
 
   let fxCashBankNetDec = decimal(0);
+  let hasUnknownFxCashOpening = false;
   for (const r of fxExpRes.rows) {
+    if (Number(r.unknown_opening_count ?? 0) > 0) {
+      hasUnknownFxCashOpening = true;
+    }
     const cb = rateOrNull(r.cash_bank_native);
     const spot = rateOrNull(r.spot_rate_to_try);
     if (cb != null && spot != null && spot > 0) {
@@ -684,7 +951,7 @@ export async function runUnifiedDynamicScenario(
   const normalizedFacilityRate =
     rawWeightedRate != null
       ? rawWeightedRate > 1
-        ? rawWeightedRate / 100
+        ? Number(decimal(rawWeightedRate).div(100).toFixed(6))
         : rawWeightedRate
       : externalRateFallback ?? 0.48;
 
@@ -698,9 +965,15 @@ export async function runUnifiedDynamicScenario(
   for (const cov of covRes.rows) {
     const tv = rateOrNull(cov.threshold_value);
     if (tv == null) continue;
-    if (cov.covenant_type === "min_dscr") minDscrThreshold = tv;
-    if (cov.covenant_type === "min_cash") minCashCovenantTry = tv;
+    if (cov.covenant_type === "dscr" || cov.covenant_type === "min_dscr") minDscrThreshold = tv;
+    if (cov.covenant_type === "min_cash" || cov.covenant_type === "min_cash_balance" || cov.covenant_type === "liquidity") {
+      minCashCovenantTry = tv;
+    }
   }
+
+  const missingFxCurrencies = unratedFxRes.rows.map((r) => r.currency);
+  const unratedFxItemCount = unratedFxRes.rows.reduce((sum, r) => sum + Number(r.cnt ?? 0), 0);
+  const activeLoanPrincipalTry = moneyOrNull(activeLoanPrinRes.rows[0]?.active_principal_try) ?? 0;
 
   const params: UnifiedScenarioParams = {
     fxShockPct: parsed.fxShockPct,
@@ -709,6 +982,8 @@ export async function runUnifiedDynamicScenario(
     revenueDeltaPct: parsed.revenueDeltaPct,
     passThroughPct: parsed.passThroughPct,
     expenseDeltaPct: resolvedExpenseDeltaPct ?? 0,
+    loanInterestShockPct: parsed.loanInterestShockPct ?? 0,
+    capacityUtilizationDeltaPct: parsed.capacityUtilizationDeltaPct ?? 0,
     minCashBufferTry: effectiveMinBufferTry,
     autoDrawFacility: parsed.autoDrawFacility,
   };
@@ -719,6 +994,7 @@ export async function runUnifiedDynamicScenario(
     fxCashBankNetTry: money(fxCashBankNetDec),
     availableFacilityHeadroomTry: moneyOrNull(facRes.rows[0]?.available_try) ?? 0,
     weightedFacilityAnnualRate: normalizedFacilityRate,
+    activeLoanPrincipalTry,
     bsmvRate: 0.05,
     kkdfRate: 0,
     baselineAnnualizedEbitdaTry: null,
@@ -726,8 +1002,17 @@ export async function runUnifiedDynamicScenario(
     fxAnnualDebtServiceTry: money(fxAnnualDebtServiceDec),
     minDscrThreshold,
     minCashCovenantTry,
+    hasUnknownFxCashOpening,
+    missingFxCurrencies,
+    unratedFxItemCount,
     params,
   });
+
+  const baselineSnapshot: ScenarioBaselineSnapshot = {
+    fingerprint: liveWatermark.fingerprint,
+    capturedAtEpochMs: Date.now(),
+    domainDigests: liveWatermark.domainDigests,
+  };
 
   // Atomik kayıt: `scenarios` + `scenario_runs` + `scenario_run_weeks` (13 satır) + `scenario_run_lines` (aylık özet) + `scenario_assumptions` + `scenario_comparisons` + `audit`
   const client = await pool.connect();
@@ -751,11 +1036,20 @@ export async function runUnifiedDynamicScenario(
     }
     const scenarioId = scenIns.rows[0].id;
 
-    const assumptionsJson = {
+    const assumptionsJson: Record<string, unknown> = {
       engine: "unified_13w",
       ...params,
       weightedFacilityAnnualRate: normalizedFacilityRate,
+      activeLoanPrincipalTry,
       minDscrThreshold,
+      baselineSnapshot,
+      ...(liveWatermark.activeLegalEntityId
+        ? { legalEntityId: liveWatermark.activeLegalEntityId }
+        : {}),
+      ...(hasUnknownFxCashOpening ? { hasUnknownFxCashOpening: true } : {}),
+      ...(missingFxCurrencies.length > 0
+        ? { missingFxCurrencies, unratedFxItemCount }
+        : {}),
     };
 
     const runIns = await client.query<{ id: string }>(
@@ -900,11 +1194,13 @@ export async function runUnifiedDynamicScenario(
     }
 
     const disclosedRows: Array<{ key: string; val: number; unit: string; desc: string }> = [
-      { key: "fxShockPct", val: params.fxShockPct / 100, unit: "oran", desc: "TCMB Döviz Kur Şoku" },
+      { key: "fxShockPct", val: Number(decimal(params.fxShockPct).div(100).toFixed(4)), unit: "oran", desc: "TCMB Döviz Kur Şoku" },
       { key: "collectionDelayDays", val: params.collectionDelayDays, unit: "gün", desc: "Müşteri Tahsilat Gecikmesi (DSO)" },
       { key: "paymentDelayDays", val: params.paymentDelayDays, unit: "gün", desc: "Tedarikçi Ödeme Ertelemesi (DPO)" },
-      { key: "revenueDeltaPct", val: params.revenueDeltaPct / 100, unit: "oran", desc: "Satış Hacim Değişimi" },
-      { key: "passThroughPct", val: params.passThroughPct / 100, unit: "oran", desc: "Maliyet Artışı Fiyat Geçişkenliği" },
+      { key: "revenueDeltaPct", val: Number(decimal(params.revenueDeltaPct).div(100).toFixed(4)), unit: "oran", desc: "Satış Hacim Değişimi" },
+      { key: "loanInterestShockPct", val: Number(decimal(params.loanInterestShockPct ?? 0).div(100).toFixed(4)), unit: "oran", desc: "Kredi ve Rotatif Limit Faiz Şoku" },
+      { key: "capacityUtilizationDeltaPct", val: Number(decimal(params.capacityUtilizationDeltaPct ?? 0).div(100).toFixed(4)), unit: "oran", desc: "İmalat Kapasite Kullanım Değişimi" },
+      { key: "passThroughPct", val: Number(decimal(params.passThroughPct).div(100).toFixed(4)), unit: "oran", desc: "Maliyet Artışı Fiyat Geçişkenliği" },
       { key: "minCashBufferTry", val: params.minCashBufferTry, unit: "TRY", desc: "Asgari Kasa Tamponu (Otomatik BCH Eşiği)" },
     ];
     for (const a of disclosedRows) {
@@ -916,10 +1212,11 @@ export async function runUnifiedDynamicScenario(
       );
     }
 
+    const hasKnownOpening = forecast13w.openingCash !== null;
     const comparisonMetrics: Array<[string, number | null, number | null, number | null]> = [
       ["final_cash", simulation.baselineFinalCash, simulation.scenarioFinalCash, simulation.finalDelta],
       ["worst_balance", null, simulation.worstBalance, null],
-      ["max_cash_gap", 0, simulation.maxCashGap, simulation.maxCashGap],
+      ["max_cash_gap", hasKnownOpening ? 0 : null, simulation.maxCashGap, simulation.maxCashGap],
       ["auto_facility_draw", 0, simulation.totalAutoFacilityDraw, simulation.totalAutoFacilityDraw],
       ["incremental_interest_tax", 0, simulation.totalIncrementalInterestTax, simulation.totalIncrementalInterestTax],
       ["deferred_receivables_carryover", 0, simulation.deferredReceivablesCarryover, simulation.deferredReceivablesCarryover],
@@ -941,6 +1238,8 @@ export async function runUnifiedDynamicScenario(
         scenarioId,
         name: parsed.name,
         params,
+        missingFxCurrencies,
+        baselineFingerprint: baselineSnapshot.fingerprint,
         finalDelta: simulation.finalDelta,
         totalAutoFacilityDraw: simulation.totalAutoFacilityDraw,
         deferredReceivablesCarryover: simulation.deferredReceivablesCarryover,
@@ -962,6 +1261,7 @@ export async function loadUnifiedScenarioWeeks(
   pool: Pool,
   runId: string,
 ): Promise<UnifiedScenarioWeekResult[]> {
+  if (!isValidScenarioUuid(runId)) return [];
   const res = await pool
     .query<{
       week_index: number;
@@ -1037,6 +1337,10 @@ export interface ScenarioComparisonColumn {
   projectedEbitdaTry: number | null;
   projectedMinDscr: number | null;
   covenantBreachCount: number;
+  freshness: ScenarioBaselineFreshness;
+  isStale: boolean;
+  baselineFingerprint: string | null;
+  missingFxCurrencies: string[];
   weeks: UnifiedScenarioWeekResult[];
   monthlyLines: Array<{
     monthStart: string;
@@ -1047,6 +1351,8 @@ export interface ScenarioComparisonColumn {
 
 export interface ScenarioComparisonMatrixResult {
   runs: ScenarioComparisonColumn[];
+  hasStaleRun: boolean;
+  hasBaselineMismatch: boolean;
   viewMetrics: Array<{
     runId: string;
     metric: string;
@@ -1059,18 +1365,25 @@ export interface ScenarioComparisonMatrixResult {
 }
 
 /**
- * `M-52`: 2–4 senaryolu canlı karşılaştırma matrisi (`scenario_comparison_matrix` view + `scenario_runs` + `scenario_run_weeks`).
+ * `M-52` & `F5.4`: 2–4 senaryolu canlı karşılaştırma matrisi (`scenario_comparison_matrix` view + `scenario_runs` + `scenario_run_weeks`).
+ * `FND-08`: Geçersiz UUID girdilerini SQL sorgusu öncesinde eler (`0` PG `22P02` hatası).
  */
 export async function loadScenarioComparisonMatrix(
   pool: Pool,
   runIds: string[],
 ): Promise<ScenarioComparisonMatrixResult> {
-  const cleanIds = Array.from(new Set(runIds.map((id) => id.trim()).filter(Boolean))).slice(0, 4);
+  const cleanIds = Array.from(
+    new Set(
+      runIds
+        .map((id) => (typeof id === "string" ? id.trim() : ""))
+        .filter((id) => isValidScenarioUuid(id)),
+    ),
+  ).slice(0, 4);
   if (cleanIds.length === 0) {
-    return { runs: [], viewMetrics: [] };
+    return { runs: [], hasStaleRun: false, hasBaselineMismatch: false, viewMetrics: [] };
   }
 
-  const [runsRes, weeksRes, linesRes, matrixViewRes] = await Promise.all([
+  const [runsRes, weeksRes, linesRes, matrixViewRes, liveWatermark] = await Promise.all([
     pool.query<{
       id: string;
       scenario_id: string;
@@ -1078,6 +1391,7 @@ export async function loadScenarioComparisonMatrix(
       scenario_type: string;
       assumptions: Record<string, unknown> | null;
       run_at: string;
+      run_at_epoch: string | null;
       confidence: string;
       baseline_final_cash: string | null;
       scenario_final_cash: string | null;
@@ -1100,6 +1414,7 @@ export async function loadScenarioComparisonMatrix(
          s.scenario_type,
          r.assumptions,
          to_char(r.run_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as run_at,
+         extract(epoch from r.run_at)::numeric(18,3)::text as run_at_epoch,
          r.confidence,
          r.baseline_final_cash::text,
          r.scenario_final_cash::text,
@@ -1117,7 +1432,14 @@ export async function loadScenarioComparisonMatrix(
        from public.scenario_runs r
        join public.scenarios s on s.id = r.scenario_id
        where r.id = any($1::uuid[])
-         and r.archived_at is null`,
+         and r.archived_at is null
+         and public.matches_active_legal_entity(
+           case
+             when (r.assumptions ->> 'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+             then (r.assumptions ->> 'legalEntityId')::uuid
+             else null
+           end
+         )`,
       [cleanIds],
     ),
     pool
@@ -1197,6 +1519,7 @@ export async function loadScenarioComparisonMatrix(
         [cleanIds],
       )
       .catch(() => ({ rows: [] })),
+    loadLiveSourceWatermark(pool),
   ]);
 
   const weeksByRun = new Map<string, UnifiedScenarioWeekResult[]>();
@@ -1243,6 +1566,15 @@ export async function loadScenarioComparisonMatrix(
     const weeks = weeksByRun.get(id) ?? [];
     const isUnified13w =
       weeks.length > 0 || (r.assumptions as { engine?: string } | null)?.engine === "unified_13w";
+    const runEpochSec = r.run_at_epoch ? Number(r.run_at_epoch) : 0;
+    const runAtEpochMs =
+      Number.isFinite(runEpochSec) && runEpochSec > 0 ? Math.round(runEpochSec * 1000) : null;
+    const freshness = evaluateScenarioFreshness(r.assumptions, runAtEpochMs, liveWatermark);
+    const rawMissingFx = (r.assumptions as { missingFxCurrencies?: unknown } | null)
+      ?.missingFxCurrencies;
+    const missingFxCurrencies = Array.isArray(rawMissingFx)
+      ? rawMissingFx.filter((c): c is string => typeof c === "string")
+      : [];
     runs.push({
       runId: r.id,
       scenarioId: r.scenario_id,
@@ -1264,21 +1596,40 @@ export async function loadScenarioComparisonMatrix(
       projectedEbitdaTry: moneyOrNull(r.projected_ebitda_try),
       projectedMinDscr: rateOrNull(r.projected_min_dscr),
       covenantBreachCount: intOrNull(r.covenant_breach_count) ?? 0,
+      freshness,
+      isStale: freshness.status === "stale",
+      baselineFingerprint: freshness.baselineFingerprint,
+      missingFxCurrencies,
       weeks,
       monthlyLines: linesByRun.get(id) ?? [],
     });
   }
 
+  const allowedRunSet = new Set(runs.map((r) => r.runId));
+  const distinctBaselineFps = new Set(
+    runs.map((r) => r.baselineFingerprint).filter((fp): fp is string => Boolean(fp)),
+  );
+  const distinctBaselineFinals = new Set(
+    runs.map((r) => (r.baselineFinalCash == null ? "null" : String(r.baselineFinalCash))),
+  );
+  const hasBaselineMismatch =
+    runs.length >= 2 && (distinctBaselineFps.size > 1 || distinctBaselineFinals.size > 1);
+  const hasStaleRun = runs.some((r) => r.isStale);
+
   return {
     runs,
-    viewMetrics: matrixViewRes.rows.map((m) => ({
-      runId: m.run_id,
-      metric: m.metric,
-      baselineValue: moneyOrNull(m.baseline_value),
-      scenarioValue: moneyOrNull(m.scenario_value),
-      delta: moneyOrNull(m.delta),
-      deltaRatio: rateOrNull(m.delta_ratio),
-      magnitudeRank: intOrNull(m.magnitude_rank),
-    })),
+    hasStaleRun,
+    hasBaselineMismatch,
+    viewMetrics: matrixViewRes.rows
+      .filter((m) => allowedRunSet.has(m.run_id))
+      .map((m) => ({
+        runId: m.run_id,
+        metric: m.metric,
+        baselineValue: moneyOrNull(m.baseline_value),
+        scenarioValue: moneyOrNull(m.scenario_value),
+        delta: moneyOrNull(m.delta),
+        deltaRatio: rateOrNull(m.delta_ratio),
+        magnitudeRank: intOrNull(m.magnitude_rank),
+      })),
   };
 }

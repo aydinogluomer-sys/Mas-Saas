@@ -1,7 +1,12 @@
 import Link from "@/components/ui/app-link";
 import { notFound } from "next/navigation";
 import { getPool } from "@/lib/db";
-import { loadScenarioRun, loadUnifiedScenarioWeeks } from "@/lib/scenarios/engine";
+import { decimal } from "@/lib/money";
+import {
+  isValidScenarioUuid,
+  loadScenarioRun,
+  loadUnifiedScenarioWeeks,
+} from "@/lib/scenarios/engine";
 import { buildScenarioInsights, type ScenarioAssumptions, type ScenarioComparison } from "@/lib/scenarios/rules";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { SourceProofDisclosure } from "@/components/facts/source-proof";
@@ -26,13 +31,16 @@ export default async function ScenarioRunPage({
   const denied = await requireRouteAccess("/scenarios/[runId]");
   if (denied) return denied;
   const { runId } = await params;
+  // FND-08: Validate UUID syntax BEFORE opening DB pool (`0` SQL queries on malformed runId)
+  if (!isValidScenarioUuid(runId)) notFound();
+
   const pool = getPool();
   const [data, weeks] = await Promise.all([
     loadScenarioRun(pool, runId),
     loadUnifiedScenarioWeeks(pool, runId),
   ]);
   if (!data) notFound();
-  const { run, lines, assumptions } = data;
+  const { run, lines, assumptions, freshness, missingFxCurrencies } = data;
   const isUnified =
     weeks.length > 0 || (run.assumptions as { engine?: string } | null)?.engine === "unified_13w";
   const minCashBuffer =
@@ -90,12 +98,66 @@ export default async function ScenarioRunPage({
         Senaryo çıktısı simülasyondur; muhasebe defteri ve banka bakiyelerini değiştirmez.
       </Disclaimer>
 
+      {freshness.status === "stale" ? (
+        <div
+          data-testid="scenario-stale-baseline-banner"
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
+          style={{
+            background: "var(--surface-2)",
+            borderColor: "var(--warn)",
+            borderRadius: "var(--radius)",
+            color: "var(--text-1)",
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="amber" dot>
+              {freshness.label}
+            </Badge>
+            <span>
+              Bu senaryo çalıştırıldıktan sonra kaynak veriler güncellendi
+              {freshness.changedDomains.length > 0
+                ? ` (${freshness.changedDomains.join(", ")})`
+                : ""}
+              . Güncel baz kesiti üzerinde yeniden simüle etmeniz önerilir.
+            </span>
+          </div>
+          <Link href="/scenarios" className="button-ghost px-2.5 py-1 text-xs">
+            Güncel Bazda Yeniden Çalıştır →
+          </Link>
+        </div>
+      ) : null}
+
+      {missingFxCurrencies.length > 0 ? (
+        <div
+          data-testid="scenario-missing-fx-banner"
+          role="alert"
+          className="flex flex-wrap items-center gap-2 border px-3 py-2 text-xs"
+          style={{
+            background: "var(--surface-2)",
+            borderColor: "var(--neg)",
+            borderRadius: "var(--radius)",
+            color: "var(--text-1)",
+          }}
+        >
+          <Badge tone="red" dot>
+            TCMB Kuru Eksik ({missingFxCurrencies.join(", ")})
+          </Badge>
+          <span>
+            Resmi TCMB kuru bulunmayan yabancı para borç/akış kalemleri 1:1 TL&apos;ye çevrilmedi; kapsam kısıtı nedeniyle güven seviyesi düşürüldü.
+          </span>
+        </div>
+      ) : null}
+
       <Panel
         title={run.name}
         right={
           <span className="flex flex-wrap items-center gap-2">
             <Badge tone={isUnified ? "blue" : "neutral"}>
               {isUnified ? "13H Birleşik Dinamik" : "Aylık Klasik"}
+            </Badge>
+            <Badge tone={freshness.status === "stale" ? "amber" : "green"} dot>
+              {freshness.status === "stale" ? "Bayat Baz · Kaynak Güncellendi" : "Güncel Baz"}
             </Badge>
             <Badge tone={CONF_TONE[run.confidence] ?? "neutral"}>güven: {run.confidence}</Badge>
             <Link
@@ -163,6 +225,7 @@ export default async function ScenarioRunPage({
         <div className="mt-2 font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
           Baz: {run.baseline_label ?? "Canlı 13H Likidite"} · {isUnified ? `${weeks.length} hafta` : `${run.month_count} ay`}
           {run.null_month_count > 0 ? ` · ${run.null_month_count} belirsiz dönem` : ""} · {run.run_at}
+          {freshness.baselineFingerprint ? ` · Baz #${freshness.baselineFingerprint.slice(0, 8)}` : ""}
         </div>
         <div className="mt-3">
           <SourceProofDisclosure
@@ -172,8 +235,8 @@ export default async function ScenarioRunPage({
                 key: run.id,
                 title: isUnified ? "13H Birleşik Nakit + BCH + DSCR Simülasyonu" : "Baz nakit akış + açık varsayımlar",
                 value: `${isUnified ? `${weeks.length} hafta` : `${run.month_count} ay`} / güven ${run.confidence}`,
-                confidence: run.confidence === "low" ? "needs_review" : "calculated",
-                freshness: run.run_at,
+                confidence: run.confidence === "low" || freshness.status === "stale" ? "needs_review" : "calculated",
+                freshness: `${run.run_at} · ${freshness.label}`,
                 explanation:
                   "Senaryo kaynak kayıtları değiştirmez; baz likidite projeksiyonu üzerine kur, vade, BCH ve kovenant katmanlarını uygular.",
                 sourceHref: isUnified ? "/cashflow/13-week" : "/cashflow",
@@ -195,7 +258,7 @@ export default async function ScenarioRunPage({
                 • {a.description}:{" "}
                 <span className="font-mono font-semibold" style={{ color: "var(--accent)" }}>
                   {a.unit === "oran"
-                    ? `%${((a.value ?? 0) * 100).toFixed(1)}`
+                    ? `%${decimal(a.value ?? 0).times(100).toFixed(1)}`
                     : a.unit === "bayrak"
                       ? "evet"
                       : a.unit === "TRY"

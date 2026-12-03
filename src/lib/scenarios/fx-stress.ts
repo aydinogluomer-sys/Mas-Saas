@@ -17,8 +17,8 @@
  */
 
 import type { Pool, PoolClient } from "pg";
-import { loadLatestRates } from "@/lib/fx/engine";
 import { STRESS_BANDS, stressValue } from "@/lib/fx/rules";
+import { istanbulDateISO } from "@/lib/reports/rules";
 import {
   computeCashDscrWindow,
   evaluateCovenantThreshold,
@@ -870,9 +870,72 @@ export async function loadFxStressOverlay(
     dscrRadar?: CovenantAndDscrRadar | Promise<CovenantAndDscrRadar>;
   } = {},
 ): Promise<FxStressAndNaturalHedgeResult> {
-  const asOfDate = options.asOfDate ?? new Date().toISOString().slice(0, 10);
+  const asOfDate = options.asOfDate ?? istanbulDateISO();
   const fwd12End = addDaysISO(asOfDate, 365);
   const client: Queryable = pool;
+
+  const loadAsOfSpotRates = async (): Promise<
+    Array<{ baseCurrency: string; quoteCurrency: string; rateDate: string | null; rate: number | null }>
+  > => {
+    const snapRes = await client
+      .query<{
+        base_currency: string;
+        quote_currency: string;
+        rate_date: string | null;
+        rate: string;
+      }>(
+        `select distinct on (upper(btrim(base_currency)))
+           upper(btrim(base_currency)) as base_currency,
+           upper(btrim(quote_currency)) as quote_currency,
+           to_char(rate_date, 'YYYY-MM-DD') as rate_date,
+           rate::text as rate
+         from public.fx_rate_snapshots
+         where upper(btrim(quote_currency)) = 'TRY'
+           and rate > 0
+           and rate_date <= $1::date
+         order by upper(btrim(base_currency)), rate_date desc,
+                  case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                  fetched_at desc`,
+        [asOfDate],
+      )
+      .catch((err: unknown) => {
+        if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+        throw err;
+      });
+    if (snapRes.rows.length > 0) {
+      return snapRes.rows.map((x) => ({
+        baseCurrency: x.base_currency,
+        quoteCurrency: x.quote_currency,
+        rateDate: x.rate_date,
+        rate: rateOrNull(x.rate),
+      }));
+    }
+    const viewRes = await client
+      .query<{
+        base_currency: string;
+        quote_currency: string;
+        rate_date: string | null;
+        rate: string;
+      }>(
+        `select base_currency, quote_currency, to_char(rate_date,'YYYY-MM-DD') as rate_date, rate
+           from public.fx_latest_rates
+          where upper(btrim(quote_currency)) = 'TRY'
+            and rate > 0
+            and rate_date <= $1::date
+          order by base_currency`,
+        [asOfDate],
+      )
+      .catch((err: unknown) => {
+        if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+        throw err;
+      });
+    return viewRes.rows.map((x) => ({
+      baseCurrency: x.base_currency,
+      quoteCurrency: x.quote_currency,
+      rateDate: x.rate_date,
+      rate: rateOrNull(x.rate),
+    }));
+  };
 
   const radarPromise = options.dscrRadar
     ? Promise.resolve(options.dscrRadar)
@@ -1206,10 +1269,7 @@ export async function loadFxStressOverlay(
           throw err;
         }),
 
-      loadLatestRates(pool).catch((err: unknown) => {
-        if (isMissingSchemaError(err)) return [];
-        throw err;
-      }),
+      loadAsOfSpotRates(),
 
       radarPromise,
     ]);

@@ -17,6 +17,7 @@
 
 import type { Pool, PoolClient } from "pg";
 import { decimal, money, moneyOrNull } from "@/lib/money";
+import { istanbulDateISO } from "@/lib/reports/rules";
 
 type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 
@@ -469,7 +470,7 @@ export async function loadAndSolveBreakevenLevers(
   } = {},
 ): Promise<BreakevenGoalSeekResult> {
   const horizon = options.horizon ?? "13w";
-  const asOfDate = options.asOfDate ?? new Date().toISOString().slice(0, 10);
+  const asOfDate = options.asOfDate ?? istanbulDateISO();
   const currency = (options.currency ?? "TRY").trim().toUpperCase();
   const horizonEnd = addDaysISO(asOfDate, horizonDaysOf(horizon));
   const arHorizonEnd = addDaysISO(horizonEnd, 180);
@@ -520,11 +521,27 @@ export async function loadAndSolveBreakevenLevers(
       break_even_tl_per_min: string | null;
       effective_monthly_minutes: string | null;
     }>(
-      `select break_even_tl_per_min::text, effective_monthly_minutes::text
-         from public.cost_models
-        order by created_at desc
+      `select cm.break_even_tl_per_min::text,
+              coalesce(cm.effective_monthly_minutes, cap.effective_monthly_minutes, cap.monthly_minutes)::text as effective_monthly_minutes
+         from public.cost_models cm
+         left join public.capacity_models cap on cap.id = cm.capacity_model_id
+        order by cm.created_at desc
         limit 1`,
-    ),
+    ).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code;
+      if (code === "42P01" || code === "42703") {
+        return client.query<{
+          break_even_tl_per_min: string | null;
+          effective_monthly_minutes: string | null;
+        }>(
+          `select break_even_tl_per_min::text, effective_monthly_minutes::text
+             from public.cost_models
+            order by created_at desc
+            limit 1`,
+        );
+      }
+      throw err;
+    }),
     () => client.query<{
       invoice_no: string;
       due_date: string;

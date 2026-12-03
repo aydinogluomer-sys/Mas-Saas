@@ -9,11 +9,17 @@ import { listScenarioRuns } from "@/lib/scenarios/engine";
 
 export const dynamic = "force-dynamic";
 
-export default async function HistoryPage() {
+export default async function HistoryPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ flash?: string; error?: string }>;
+}) {
   const denied = await requireRouteAccess("/scenarios/history");
   if (denied) return denied;
 
+  const sp = (await searchParams) ?? {};
   const rows = await listScenarioRuns(getPool());
+  const staleCount = rows.filter((r) => r.is_stale).length;
 
   return (
     <>
@@ -21,7 +27,16 @@ export default async function HistoryPage() {
         title="Senaryo Çalıştırma Geçmişi"
         subtitle="Kaydedilmiş tüm 13H birleşik dinamik stres testleri ve aylık senaryo simülasyonları"
         meta={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {staleCount > 0 ? (
+              <Badge tone="amber" dot>
+                {staleCount} bayat bazlı koşu
+              </Badge>
+            ) : rows.length > 0 ? (
+              <Badge tone="green" dot>
+                Tüm koşular güncel bazda
+              </Badge>
+            ) : null}
             <Link href="/scenarios/compare" className="button-ghost px-2.5 py-1 text-xs">
               Matriste Kıyasla →
             </Link>
@@ -31,6 +46,21 @@ export default async function HistoryPage() {
           </div>
         }
       />
+
+      {sp.flash === "archived" ? (
+        <p
+          role="status"
+          className="border p-2.5 text-xs"
+          style={{
+            background: "var(--surface-2)",
+            borderColor: "var(--pos)",
+            borderRadius: "var(--radius)",
+            color: "var(--pos)",
+          }}
+        >
+          Senaryo çalıştırması arşivlendi (canlı finansal defter etkilenmedi).
+        </p>
+      ) : null}
 
       <Panel title={`KAYITLI ÇALIŞMALAR (${rows.length})`}>
         {rows.length === 0 ? (
@@ -42,6 +72,7 @@ export default async function HistoryPage() {
                 <tr className="border-b text-left uppercase" style={{ borderColor: "var(--line)", color: "var(--text-3)" }}>
                   <th className="py-2 pr-2">Senaryo Adı</th>
                   <th className="py-2 px-2">Motor</th>
+                  <th className="py-2 px-2">Baz Tazeliği</th>
                   <th className="py-2 px-2">Tarih</th>
                   <th className="py-2 px-2 text-right">Final Fark (Δ)</th>
                   <th className="py-2 px-2 text-right">Oto. BCH Çekimi</th>
@@ -74,12 +105,39 @@ export default async function HistoryPage() {
                           {r.is_unified_13w ? "13H Birleşik" : "Aylık"}
                         </Badge>
                       </td>
+                      <td className="py-2 px-2">
+                        {r.is_stale ? (
+                          <div>
+                            <Badge tone="amber" dot>
+                              Bayat Baz
+                            </Badge>
+                            {r.freshness.changedDomains.length > 0 ? (
+                              <div className="mt-0.5 text-[10px]" style={{ color: "var(--text-3)" }}>
+                                {r.freshness.changedDomains.slice(0, 2).join(", ")}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <Badge tone="green">Güncel Baz</Badge>
+                        )}
+                        {r.missing_fx_currencies.length > 0 ? (
+                          <div className="mt-0.5">
+                            <Badge tone="red">
+                              Kur Eksik: {r.missing_fx_currencies.join(", ")}
+                            </Badge>
+                          </div>
+                        ) : null}
+                      </td>
                       <td className="py-2 px-2 font-mono tabular-nums" style={{ color: "var(--text-3)" }}>
                         {r.run_at}
                       </td>
                       <td
                         className={`py-2 px-2 text-right font-mono tabular-nums ${
-                          (r.final_delta ?? 0) < 0 ? "text-neg" : "text-pos"
+                          r.final_delta == null
+                            ? "text-tone-3"
+                            : r.final_delta < 0
+                              ? "text-neg"
+                              : "text-pos"
                         }`}
                       >
                         {fmtTL(r.final_delta)}

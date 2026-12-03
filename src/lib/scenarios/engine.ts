@@ -3,19 +3,22 @@
 // (+ audit_logs). It never mutates payments/instances/cashflow/checks/loans/reminders/
 // reports/production. Every run stores its explicit assumptions and the baseline it used.
 
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { loadCashMonths } from "@/lib/cashflow/engine";
 import { loadApprovedExternalAssumptions, type ExternalAssumption } from "@/lib/external-assumptions/engine";
-import { debtServiceByMonth } from "@/lib/financing/rules";
+import { debtServiceByMonth, type FxRateLookup } from "@/lib/financing/rules";
 import { loadMaturityItems } from "@/lib/financing/engine";
 import { decimal, money, moneyOrNull, rateOrNull } from "@/lib/money";
 import type { CashMonth } from "@/lib/radar/rules";
+import { istanbulDateISO } from "@/lib/reports/rules";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import {
   applyScenario as applyScenarioCore,
   buildScenarioInsights,
   compareScenarioToBaseline,
+  isValidScenarioUuid,
   scenarioConfidence,
   type DebtMonthLite,
   type ScenarioAdjustment,
@@ -23,6 +26,8 @@ import {
   type ScenarioComparison,
   type ScenarioMonth,
 } from "./rules";
+
+export { isValidScenarioUuid };
 
 export type ScenarioType =
   | "revenue_up_down_percent" | "expense_up_down_percent" | "customer_delay_days"
@@ -123,7 +128,7 @@ function describeExternalMapping(a: ExternalAssumption): {
       return {
         mappedField: "expensePct",
         mappedValue: r,
-        mappingSummary: `Baz gider artışı (expensePct): %${(r * 100).toFixed(2)}`,
+        mappingSummary: `Baz gider artışı (expensePct): %${decimal(r).times(100).toFixed(2)}`,
       };
     }
     case "personnel_cost":
@@ -133,7 +138,7 @@ function describeExternalMapping(a: ExternalAssumption): {
         return {
           mappedField: "expensePct",
           mappedValue: r,
-          mappingSummary: `Baz maliyet baskısı (expensePct): %${(r * 100).toFixed(2)}`,
+          mappingSummary: `Baz maliyet baskısı (expensePct): %${decimal(r).times(100).toFixed(2)}`,
         };
       }
       return {
@@ -149,7 +154,7 @@ function describeExternalMapping(a: ExternalAssumption): {
       return {
         mappedField: "factoringFeePct",
         mappedValue: monthly,
-        mappingSummary: `Baz iskonto/faktoring oranı (factoringFeePct): %${(monthly * 100).toFixed(2)}/ay (yıllık %${(annual * 100).toFixed(2)})`,
+        mappingSummary: `Baz iskonto/faktoring oranı (factoringFeePct): %${decimal(monthly).times(100).toFixed(2)}/ay (yıllık %${decimal(annual).times(100).toFixed(2)})`,
       };
     }
     case "fx_rate": {
@@ -158,7 +163,7 @@ function describeExternalMapping(a: ExternalAssumption): {
         return {
           mappedField: "expensePct",
           mappedValue: r,
-          mappingSummary: `Kur değişim maliyet etkisi (expensePct): %${(r * 100).toFixed(2)}`,
+          mappingSummary: `Kur değişim maliyet etkisi (expensePct): %${decimal(r).times(100).toFixed(2)}`,
         };
       }
       return {
@@ -180,7 +185,7 @@ function describeExternalMapping(a: ExternalAssumption): {
       ) {
         const months =
           u.includes("gun") || u.includes("day")
-            ? Math.max(0, Math.round(a.value_numeric / 30))
+            ? Math.max(0, Number(decimal(a.value_numeric).div(30).round(0, 1).toFixed(0)))
             : Math.max(0, Math.round(a.value_numeric));
         return {
           mappedField: "customerDelayMonths",
@@ -196,7 +201,7 @@ function describeExternalMapping(a: ExternalAssumption): {
         return {
           mappedField: "revenuePct",
           mappedValue: r,
-          mappingSummary: `Baz gelir değişimi (revenuePct): %${(r * 100).toFixed(2)}`,
+          mappingSummary: `Baz gelir değişimi (revenuePct): %${decimal(r).times(100).toFixed(2)}`,
         };
       }
       if (isRateLikeUnit(a.unit)) {
@@ -204,7 +209,7 @@ function describeExternalMapping(a: ExternalAssumption): {
         return {
           mappedField: "expensePct",
           mappedValue: r,
-          mappingSummary: `Baz gider değişimi (expensePct): %${(r * 100).toFixed(2)}`,
+          mappingSummary: `Baz gider değişimi (expensePct): %${decimal(r).times(100).toFixed(2)}`,
         };
       }
       return {
@@ -438,6 +443,464 @@ async function buildScenarioAdjustments(pool: Pool, a: ScenarioAssumptions): Pro
   return buildScenarioAdjustmentsFromLines(lines, a);
 }
 
+export type ScenarioDomainKey =
+  | "workbooks"
+  | "cashBank"
+  | "invoices"
+  | "payments"
+  | "checksLoans"
+  | "cashflowMonths"
+  | "fxRates"
+  | "externalAssumptions"
+  | "productionCapacityCost";
+
+const DOMAIN_LABELS_TR: Record<ScenarioDomainKey, string> = {
+  workbooks: "İş kitabı aktarımı",
+  cashBank: "Banka / kasa hareketleri",
+  invoices: "Fatura / alacak-borç",
+  payments: "Ödeme planı",
+  checksLoans: "Çek / kredi portföyü",
+  cashflowMonths: "Aylık nakit akışı",
+  fxRates: "TCMB döviz kurları",
+  externalAssumptions: "Onaylı dış varsayımlar (/data/assumptions)",
+  productionCapacityCost: "Üretim kapasite / maliyet modeli",
+};
+
+export interface ScenarioBaselineSnapshot {
+  fingerprint: string;
+  capturedAtEpochMs: number;
+  domainDigests: Record<ScenarioDomainKey, string>;
+}
+
+export interface ScenarioSourceWatermark {
+  fingerprint: string;
+  activeLegalEntityId: string | null;
+  latestSourceEpochMs: number | null;
+  latestWorkbookEpochMs: number | null;
+  latestWorkbookDaysOld: number | null;
+  staleImportOver45Days: boolean;
+  domainDigests: Record<ScenarioDomainKey, string>;
+  /** `false` when the live source cut could not be read; freshness is then NEVER reported as fresh. */
+  available?: boolean;
+}
+
+export interface ScenarioBaselineFreshness {
+  status: "fresh" | "stale";
+  label: string;
+  changedDomains: string[];
+  baselineFingerprint: string | null;
+  liveFingerprint: string;
+  staleImportOver45Days: boolean;
+  latestWorkbookDaysOld: number | null;
+}
+
+function computeDomainFingerprint(digests: Record<ScenarioDomainKey, string>): string {
+  const orderedKeys: ScenarioDomainKey[] = [
+    "workbooks",
+    "cashBank",
+    "invoices",
+    "payments",
+    "checksLoans",
+    "cashflowMonths",
+    "fxRates",
+    "externalAssumptions",
+    "productionCapacityCost",
+  ];
+  const payload = orderedKeys.map((k) => `${k}=${digests[k] ?? "0"}`).join("||");
+  return createHash("sha256").update(payload).digest("hex").slice(0, 16);
+}
+
+export async function loadLiveSourceWatermark(pool: Pool): Promise<ScenarioSourceWatermark> {
+  const emptyDigests: Record<ScenarioDomainKey, string> = {
+    workbooks: "0",
+    cashBank: "0",
+    invoices: "0",
+    payments: "0",
+    checksLoans: "0",
+    cashflowMonths: "0",
+    fxRates: "0",
+    externalAssumptions: "0",
+    productionCapacityCost: "0",
+  };
+  try {
+    const res = await pool.query<{
+      active_le_id: string | null;
+      d_workbooks: string;
+      wb_max_epoch: string | null;
+      d_cash_bank: string;
+      d_invoices: string;
+      d_payments: string;
+      d_checks_loans: string;
+      d_cashflow_months: string;
+      d_fx_rates: string;
+      d_external_assumptions: string;
+      d_production: string;
+      latest_source_epoch: string | null;
+    }>(
+      `select
+         public.current_legal_entity_id()::text as active_le_id,
+         (select count(*)::int || ':' || coalesce(max(file_sha256), '-') || ':' || coalesce(extract(epoch from max(imported_at))::bigint::text, '0')
+            from public.source_workbooks) as d_workbooks,
+         (select extract(epoch from max(imported_at))::numeric(18,3)::text from public.source_workbooks) as wb_max_epoch,
+         (select count(*)::int || ':' || count(*) filter (where opening_balance is null)::int || ':' || coalesce(sum(opening_balance), 0)::numeric(18,2)::text
+            from public.cash_accounts where archived_at is null and is_active = true)
+           || '|' ||
+         (select count(*)::int || ':' || coalesce(sum(amount), 0)::numeric(18,2)::text || ':' || coalesce(extract(epoch from max(coalesce(updated_at, created_at)))::bigint::text, '0')
+            from public.bank_transactions where status <> 'ignored') as d_cash_bank,
+         (select count(*)::int || ':' || coalesce(sum(gross_amount - coalesce(allocated_amount, 0) - coalesce(paid_amount, 0)), 0)::numeric(18,2)::text || ':' || coalesce(extract(epoch from max(coalesce(updated_at, created_at)))::bigint::text, '0')
+            from public.invoices where archived_at is null and status <> 'cancelled') as d_invoices,
+         (select count(*)::int || ':' || coalesce(sum(default_amount), 0)::numeric(18,2)::text
+            from public.payments where archived_at is null and status = 'active')
+           || '|' ||
+         (select count(*)::int || ':' || coalesce(sum(coalesce(amount, 0) - coalesce(paid_amount, 0)), 0)::numeric(18,2)::text
+            from public.payment_instances where status <> 'cancelled') as d_payments,
+         (select count(*)::int || ':' || coalesce(sum(coalesce(signed_amount, 0)), 0)::numeric(18,2)::text
+            from public.checks where archived_at is null and status <> 'cancelled')
+           || '|' ||
+         (select count(*)::int || ':' || coalesce(sum(coalesce(li.amount, 0) - coalesce(li.paid_amount, 0)), 0)::numeric(18,2)::text
+            from public.loan_installments li join public.loans l on l.id = li.loan_id
+           where l.archived_at is null and li.status <> 'cancelled') as d_checks_loans,
+         (select count(*)::int || ':' || coalesce(sum(coalesce(closing_balance, 0)), 0)::numeric(18,2)::text || ':' || coalesce(sum(coalesce(projected_income, 0) - coalesce(projected_expense, 0)), 0)::numeric(18,2)::text
+            from public.cashflow_months) as d_cashflow_months,
+         (select count(*)::int || ':' || coalesce(sum(rate), 0)::numeric(18,6)::text || ':' || coalesce(max(to_char(rate_date, 'YYYY-MM-DD')), '-')
+            from public.fx_rate_snapshots where quote_currency = 'TRY') as d_fx_rates,
+         (select count(*)::int || ':' || coalesce(sum(value_numeric), 0)::numeric(18,6)::text || ':' || coalesce(extract(epoch from max(coalesce(reviewed_at, updated_at, created_at)))::bigint::text, '0')
+            from public.external_assumptions where archived_at is null and review_status = 'approved') as d_external_assumptions,
+         (select count(*)::int || ':' || coalesce(sum(coalesce(effective_monthly_minutes, monthly_minutes, 0)), 0)::numeric(18,2)::text
+            from public.capacity_models)
+           || '|' ||
+         (select count(*)::int || ':' || coalesce(sum(coalesce(monthly_allocated_cost, total_fixed_cost, 0)), 0)::numeric(18,2)::text || ':' || coalesce(sum(coalesce(break_even_tl_per_min, 0)), 0)::numeric(18,4)::text
+            from public.cost_models) as d_production,
+         greatest(
+           coalesce((select extract(epoch from max(imported_at)) from public.source_workbooks), 0),
+           coalesce((select extract(epoch from max(coalesce(updated_at, created_at))) from public.bank_transactions), 0),
+           coalesce((select extract(epoch from max(coalesce(updated_at, created_at))) from public.invoices where archived_at is null), 0),
+           coalesce((select extract(epoch from max(created_at)) from public.payment_instances), 0),
+           coalesce((select extract(epoch from max(created_at)) from public.checks where archived_at is null), 0),
+           coalesce((select extract(epoch from max(created_at)) from public.loans where archived_at is null), 0),
+           coalesce((select extract(epoch from max(coalesce(updated_at, created_at))) from public.cashflow_months), 0),
+           coalesce((select extract(epoch from max(fetched_at)) from public.fx_rate_snapshots), 0),
+           coalesce((select extract(epoch from max(coalesce(reviewed_at, updated_at, created_at))) from public.external_assumptions where archived_at is null and review_status = 'approved'), 0),
+           coalesce((select extract(epoch from max(created_at)) from public.capacity_models), 0),
+           coalesce((select extract(epoch from max(created_at)) from public.cost_models), 0)
+         )::numeric(18,3)::text as latest_source_epoch`,
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return {
+        fingerprint: computeDomainFingerprint(emptyDigests),
+        activeLegalEntityId: null,
+        latestSourceEpochMs: null,
+        latestWorkbookEpochMs: null,
+        latestWorkbookDaysOld: null,
+        staleImportOver45Days: false,
+        domainDigests: emptyDigests,
+      };
+    }
+    const domainDigests: Record<ScenarioDomainKey, string> = {
+      workbooks: row.d_workbooks ?? "0",
+      cashBank: row.d_cash_bank ?? "0",
+      invoices: row.d_invoices ?? "0",
+      payments: row.d_payments ?? "0",
+      checksLoans: row.d_checks_loans ?? "0",
+      cashflowMonths: row.d_cashflow_months ?? "0",
+      fxRates: row.d_fx_rates ?? "0",
+      externalAssumptions: row.d_external_assumptions ?? "0",
+      productionCapacityCost: row.d_production ?? "0",
+    };
+    const latestEpochSec = row.latest_source_epoch ? Number(row.latest_source_epoch) : 0;
+    const latestSourceEpochMs =
+      Number.isFinite(latestEpochSec) && latestEpochSec > 0 ? Math.round(latestEpochSec * 1000) : null;
+    const wbEpochSec = row.wb_max_epoch ? Number(row.wb_max_epoch) : 0;
+    const latestWorkbookEpochMs =
+      Number.isFinite(wbEpochSec) && wbEpochSec > 0 ? Math.round(wbEpochSec * 1000) : null;
+    const latestWorkbookDaysOld =
+      latestWorkbookEpochMs != null
+        ? Math.max(0, Math.floor((Date.now() - latestWorkbookEpochMs) / 86_400_000))
+        : null;
+    return {
+      fingerprint: computeDomainFingerprint(domainDigests),
+      activeLegalEntityId: row.active_le_id && isValidScenarioUuid(row.active_le_id) ? row.active_le_id : null,
+      latestSourceEpochMs,
+      latestWorkbookEpochMs,
+      latestWorkbookDaysOld,
+      staleImportOver45Days: latestWorkbookDaysOld != null && latestWorkbookDaysOld > 45,
+      domainDigests,
+    };
+  } catch (err) {
+    console.error("[scenarios] live source watermark unavailable", (err as { code?: string } | null)?.code ?? err);
+    return {
+      available: false,
+      fingerprint: `unavailable:${computeDomainFingerprint(emptyDigests)}`,
+      activeLegalEntityId: null,
+      latestSourceEpochMs: null,
+      latestWorkbookEpochMs: null,
+      latestWorkbookDaysOld: null,
+      staleImportOver45Days: false,
+      domainDigests: emptyDigests,
+    };
+  }
+}
+
+export function evaluateScenarioFreshness(
+  storedAssumptions: unknown,
+  runAtEpochMs: number | null,
+  liveWatermark: ScenarioSourceWatermark,
+): ScenarioBaselineFreshness {
+  const obj =
+    storedAssumptions && typeof storedAssumptions === "object"
+      ? (storedAssumptions as {
+          baselineSnapshot?: {
+            fingerprint?: unknown;
+            domainDigests?: Partial<Record<ScenarioDomainKey, string>>;
+          };
+        })
+      : null;
+  const snap = obj?.baselineSnapshot;
+  const baselineFp = typeof snap?.fingerprint === "string" ? snap.fingerprint : null;
+
+  if (liveWatermark.available === false) {
+    return {
+      status: "stale",
+      label: "Tazelik Doğrulanamadı (Kaynak Kesiti Okunamadı)",
+      changedDomains: ["Canlı kaynak veri kesiti okunamadı"],
+      baselineFingerprint: baselineFp,
+      liveFingerprint: liveWatermark.fingerprint,
+      staleImportOver45Days: liveWatermark.staleImportOver45Days,
+      latestWorkbookDaysOld: liveWatermark.latestWorkbookDaysOld,
+    };
+  }
+
+  if (baselineFp) {
+    if (baselineFp === liveWatermark.fingerprint) {
+      return {
+        status: "fresh",
+        label: "Güncel Baz",
+        changedDomains: [],
+        baselineFingerprint: baselineFp,
+        liveFingerprint: liveWatermark.fingerprint,
+        staleImportOver45Days: liveWatermark.staleImportOver45Days,
+        latestWorkbookDaysOld: liveWatermark.latestWorkbookDaysOld,
+      };
+    }
+    const changedDomains: string[] = [];
+    if (snap?.domainDigests) {
+      for (const key of Object.keys(DOMAIN_LABELS_TR) as ScenarioDomainKey[]) {
+        const beforeVal = snap.domainDigests[key];
+        const nowVal = liveWatermark.domainDigests[key];
+        if (beforeVal !== undefined && beforeVal !== nowVal) {
+          changedDomains.push(DOMAIN_LABELS_TR[key]);
+        }
+      }
+    }
+    if (changedDomains.length === 0) {
+      changedDomains.push("Kaynak veri kesiti");
+    }
+    return {
+      status: "stale",
+      label: "Kaynak Veri Güncellendi (Bayat Baz)",
+      changedDomains,
+      baselineFingerprint: baselineFp,
+      liveFingerprint: liveWatermark.fingerprint,
+      staleImportOver45Days: liveWatermark.staleImportOver45Days,
+      latestWorkbookDaysOld: liveWatermark.latestWorkbookDaysOld,
+    };
+  }
+
+  // Legacy run without embedded baselineSnapshot: fall back to timestamp comparison
+  const isStaleByTime =
+    runAtEpochMs != null &&
+    liveWatermark.latestSourceEpochMs != null &&
+    liveWatermark.latestSourceEpochMs > runAtEpochMs + 1000;
+  return {
+    status: isStaleByTime ? "stale" : "fresh",
+    label: isStaleByTime ? "Kaynak Veri Güncellendi (Bayat Baz)" : "Güncel Baz",
+    changedDomains: isStaleByTime ? ["Kaynak veri tarihi senaryodan yeni"] : [],
+    baselineFingerprint: null,
+    liveFingerprint: liveWatermark.fingerprint,
+    staleImportOver45Days: liveWatermark.staleImportOver45Days,
+    latestWorkbookDaysOld: liveWatermark.latestWorkbookDaysOld,
+  };
+}
+
+/**
+ * `DEC-F04-02` #6: Loads the latest official spot rate per currency (`quote_currency = 'TRY'`,
+ * `rate_date <= asOf`, source priority tcmb > bank > manual) from `fx_rate_snapshots`. If that relation
+ * is unavailable it falls back to the `fx_latest_rates` view with the same `rate_date <= asOf` cut-off
+ * (the schema has no separate `fx_rates` table). Rates are kept as exact numeric strings so the
+ * debt-service conversion runs on `big.js`; unrated currencies are NEVER coerced `1:1` into TRY.
+ */
+export async function loadScenarioSpotFxRates(
+  pool: Pool,
+  asOfDate: string = istanbulDateISO(),
+): Promise<{
+  fxRates: FxRateLookup;
+  rateDates: Record<string, string | null>;
+  asOfDate: string;
+}> {
+  const fxRates: FxRateLookup = { TRY: 1 };
+  const rateDates: Record<string, string | null> = { TRY: null };
+  const ingest = (rows: Array<{ base_currency: string; rate: string; rate_date: string | null }>) => {
+    for (const r of rows) {
+      const ccy = String(r.base_currency ?? "").trim().toUpperCase();
+      const parsed = rateOrNull(r.rate);
+      if (ccy && ccy !== "TRY" && parsed != null && parsed > 0 && fxRates[ccy] == null) {
+        fxRates[ccy] = String(r.rate).trim();
+        rateDates[ccy] = r.rate_date ?? null;
+      }
+    }
+  };
+  try {
+    const res = await pool.query<{ base_currency: string; rate: string; rate_date: string | null }>(
+      `select distinct on (upper(btrim(base_currency)))
+         upper(btrim(base_currency)) as base_currency,
+         rate::text as rate,
+         to_char(rate_date, 'YYYY-MM-DD') as rate_date
+       from public.fx_rate_snapshots
+       where upper(btrim(quote_currency)) = 'TRY'
+         and rate > 0
+         and rate_date <= $1::date
+       order by upper(btrim(base_currency)), rate_date desc,
+                case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                fetched_at desc`,
+      [asOfDate],
+    );
+    ingest(res?.rows ?? []);
+  } catch (err) {
+    if (!isMissingRelationError(err)) throw err;
+    const fallback = await pool
+      .query<{ base_currency: string; rate: string; rate_date: string | null }>(
+        `select upper(btrim(base_currency)) as base_currency,
+                rate::text as rate,
+                to_char(rate_date, 'YYYY-MM-DD') as rate_date
+           from public.fx_latest_rates
+          where upper(btrim(quote_currency)) = 'TRY'
+            and rate > 0
+            and rate_date <= $1::date`,
+        [asOfDate],
+      )
+      .catch((fallbackErr: unknown) => {
+        if (isMissingRelationError(fallbackErr)) return { rows: [] };
+        throw fallbackErr;
+      });
+    ingest(fallback?.rows ?? []);
+  }
+  return { fxRates, rateDates, asOfDate };
+}
+
+function isMissingRelationError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "42P01" || code === "42703" || code === "3F000";
+}
+
+export interface ScenarioDebtAndLoanContext {
+  debt: DebtMonthLite[];
+  fxRates: FxRateLookup;
+  unconvertedForeignCount: number;
+  missingFxCurrencies: string[];
+  missingDebtAmountCount: number;
+}
+
+export async function loadScenarioDebtAndLoanContext(
+  pool: Pool,
+  baselineMonths: CashMonth[],
+  asOfDate: string = istanbulDateISO(),
+): Promise<ScenarioDebtAndLoanContext> {
+  const [items, spotFx, activeLoansRes] = await Promise.all([
+    loadMaturityItems(pool),
+    loadScenarioSpotFxRates(pool, asOfDate),
+    pool
+      .query<{
+        currency: string;
+        remaining_principal: string | null;
+        start_month: string | null;
+        term_months: number | null;
+      }>(
+        `select
+           upper(btrim(coalesce(l.currency, 'TRY'))) as currency,
+           coalesce(
+             (select sum(greatest(0, coalesce(li.principal_component, li.amount) - coalesce(li.paid_amount, 0)))
+                from public.loan_installments li
+               where li.loan_id = l.id
+                 and li.status in ('planned', 'unpaid', 'partial', 'late')
+                 and li.amount is not null),
+             l.principal
+           )::numeric(14,2)::text as remaining_principal,
+           to_char(l.first_payment_date, 'YYYY-MM-01') as start_month,
+           l.term_months
+         from public.loans l
+         where l.archived_at is null
+           and coalesce(l.status, 'active') = 'active'`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingRelationError(err)) {
+          return { rows: [] as Array<{ currency: string; remaining_principal: string | null; start_month: string | null; term_months: number | null }> };
+        }
+        throw err;
+      }),
+  ]);
+
+  const debtBuckets = debtServiceByMonth(items, spotFx.fxRates);
+  let unconvertedForeignCount = 0;
+  let missingDebtAmountCount = 0;
+  const missingCcySet = new Set<string>();
+
+  const monthMap = new Map<string, { knownOutflow: number; activePrincipalTry: number }>();
+  for (const m of baselineMonths) {
+    monthMap.set(m.monthStart, { knownOutflow: 0, activePrincipalTry: 0 });
+  }
+  for (const b of debtBuckets) {
+    unconvertedForeignCount += b.unconvertedForeignCount;
+    missingDebtAmountCount += b.missingCount;
+    for (const ccy of b.missingFxCurrencies) missingCcySet.add(ccy);
+    const cur = monthMap.get(b.monthStart) ?? { knownOutflow: 0, activePrincipalTry: 0 };
+    cur.knownOutflow = b.knownOutflow;
+    monthMap.set(b.monthStart, cur);
+  }
+
+  for (const loan of activeLoansRes?.rows ?? []) {
+    const ccy = String(loan.currency ?? "TRY").trim().toUpperCase() || "TRY";
+    const nativePrin = moneyOrNull(loan.remaining_principal) ?? 0;
+    if (nativePrin <= 0) continue;
+    const rawFx = ccy === "TRY" ? 1 : spotFx.fxRates[ccy];
+    const fxVal = rateOrNull(rawFx as string | number | null | undefined);
+    if (rawFx == null || fxVal == null || fxVal <= 0) {
+      unconvertedForeignCount += 1;
+      missingCcySet.add(ccy);
+      continue;
+    }
+    const prinTry = ccy === "TRY" ? nativePrin : money(decimal(nativePrin).times(decimal(rawFx)));
+    const startMonth = loan.start_month;
+    const endMonth =
+      startMonth && loan.term_months && loan.term_months > 0
+        ? addMonthsISO(startMonth, loan.term_months)
+        : null;
+    for (const [mStart, entry] of monthMap.entries()) {
+      const inRange =
+        (!startMonth || mStart >= startMonth) && (!endMonth || mStart < endMonth);
+      if (inRange) {
+        entry.activePrincipalTry = money(decimal(entry.activePrincipalTry).plus(decimal(prinTry)));
+      }
+    }
+  }
+
+  const debt: DebtMonthLite[] = Array.from(monthMap.entries())
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([mStart, v]) => ({
+      monthStart: mStart,
+      knownOutflow: v.knownOutflow,
+      activePrincipalTry: v.activePrincipalTry,
+    }));
+
+  return {
+    debt,
+    fxRates: spotFx.fxRates,
+    unconvertedForeignCount,
+    missingFxCurrencies: Array.from(missingCcySet).sort(),
+    missingDebtAmountCount,
+  };
+}
+
 export interface OptimizationCandidate {
   key: string;
   label: string;
@@ -453,13 +916,14 @@ export interface OptimizationCandidate {
 export async function estimateOptimizationCandidates(pool: Pool): Promise<OptimizationCandidate[]> {
   const baseline: CashMonth[] = await loadCashMonths(pool);
   if (baseline.length === 0) return [];
+  const today = istanbulDateISO();
 
-  const [items, lines, approvedExternal] = await Promise.all([
-    loadMaturityItems(pool),
+  const [debtCtx, lines, approvedExternal] = await Promise.all([
+    loadScenarioDebtAndLoanContext(pool, baseline, today),
     loadCashflowLines(pool),
     loadApprovedExternalAssumptions(pool),
   ]);
-  const debt = debtServiceByMonth(items).map((d) => ({ monthStart: d.monthStart, knownOutflow: d.knownOutflow }));
+  const debt = debtCtx.debt;
   const { topOutflowLabel, topIncomeLabel } = await discoverTopCounterpartyLabels(pool, lines);
   const resolvedFactoring = resolveAssumptionsWithExternal({}, approvedExternal);
   const defaultFactoringFeePct = resolvedFactoring.effectiveAssumptions.factoringFeePct ?? 0.04;
@@ -513,6 +977,11 @@ export async function estimateOptimizationCandidates(pool: Pool): Promise<Optimi
     const adj = buildScenarioAdjustmentsFromLines(lines, effectiveAssumptions);
     const months = applyScenario(baseline, effectiveAssumptions, debt, adj);
     const cmp = compareScenarioToBaseline(months);
+    const usesDebt =
+      Boolean(effectiveAssumptions.includeDebtService) ||
+      (effectiveAssumptions.loanInterestShockPct ?? 0) !== 0;
+    const conf =
+      usesDebt && debtCtx.missingFxCurrencies.length > 0 ? "low" : scenarioConfidence(cmp);
     out.push({
       key: c.key,
       label: c.label,
@@ -522,7 +991,7 @@ export async function estimateOptimizationCandidates(pool: Pool): Promise<Optimi
       maxCashGap: cmp.maxCashGap,
       baselineFirstNegative: cmp.baselineFirstNegative,
       firstNegative: cmp.scenarioFirstNegative,
-      confidence: scenarioConfidence(cmp),
+      confidence: conf,
     });
   }
 
@@ -602,8 +1071,9 @@ function assumptionRows(a: ScenarioAssumptions): Array<{ key: string; value: num
   if (a.revenuePct != null && a.revenuePct !== 0) rows.push({ key: "revenuePct", value: a.revenuePct, unit: "oran", description: "Gelir yüzde değişimi" });
   if (a.expensePct != null && a.expensePct !== 0) rows.push({ key: "expensePct", value: a.expensePct, unit: "oran", description: "Gider yüzde değişimi" });
   if (a.customerDelayMonths != null && a.customerDelayMonths !== 0) rows.push({ key: "customerDelayMonths", value: a.customerDelayMonths, unit: "ay", description: "Müşteri tahsilat gecikmesi" });
-  if (a.capacityUtilizationPct != null && a.capacityUtilizationPct !== 0) rows.push({ key: "capacityUtilizationPct", value: a.capacityUtilizationPct, unit: "oran", description: "Kapasite kullanım değişimi (gelir vekili)" });
+  if (a.capacityUtilizationPct != null && a.capacityUtilizationPct !== 0) rows.push({ key: "capacityUtilizationPct", value: a.capacityUtilizationPct, unit: "oran", description: "Kapasite kullanım değişimi (imalat kapasitesi)" });
   if (a.efficiencyPct != null && a.efficiencyPct !== 0) rows.push({ key: "efficiencyPct", value: a.efficiencyPct, unit: "oran", description: "Verim değişimi (gider vekili)" });
+  if (a.loanInterestShockPct != null && a.loanInterestShockPct !== 0) rows.push({ key: "loanInterestShockPct", value: a.loanInterestShockPct, unit: "oran", description: "Kredi faizi şoku (yıllık oran değişimi)" });
   if (a.includeDebtService) rows.push({ key: "includeDebtService", value: 1, unit: "bayrak", description: "Borç-servisi (çek+taksit) gidere eklendi" });
   if (a.targetIncomeLabel && a.targetIncomeDelayMonths != null && a.targetIncomeDelayMonths !== 0)
     rows.push({ key: "targetIncomeDelayMonths", value: a.targetIncomeDelayMonths, unit: "ay", description: `Hedef gelir gecikmesi: ${a.targetIncomeLabel}` });
@@ -636,6 +1106,7 @@ export interface RunResult {
   runId: string;
   comparison: ScenarioComparison;
   insights: string[];
+  missingFxCurrencies?: string[];
 }
 
 export async function runScenario(
@@ -645,10 +1116,18 @@ export async function runScenario(
   actorId: string,
   options?: { useExternalAssumptions?: boolean; scenarioType?: ScenarioType },
 ): Promise<RunResult> {
+  if (!isValidScenarioUuid(scenarioId)) {
+    throw new DomainError("VALIDATION_ERROR", "Geçersiz senaryo kimliği.");
+  }
+
   // baseline is READ (never written)
+  const today = istanbulDateISO();
   const baseline: CashMonth[] = await loadCashMonths(pool);
-  const items = await loadMaturityItems(pool);
-  const debt = debtServiceByMonth(items).map((d) => ({ monthStart: d.monthStart, knownOutflow: d.knownOutflow }));
+  const [debtCtx, liveWatermark] = await Promise.all([
+    loadScenarioDebtAndLoanContext(pool, baseline, today),
+    loadLiveSourceWatermark(pool),
+  ]);
+  const debt = debtCtx.debt;
 
   let resolvedScenarioType: ScenarioType = options?.scenarioType ?? "combined_custom_scenario";
   if (!options?.scenarioType) {
@@ -675,20 +1154,49 @@ export async function runScenario(
   );
 
   const adjustments = await buildScenarioAdjustments(pool, effectiveAssumptions);
-  const storedAssumptions =
-    externalContext.length > 0
+  const usesDebtOrLoanRate =
+    Boolean(effectiveAssumptions.includeDebtService) ||
+    (effectiveAssumptions.loanInterestShockPct ?? 0) !== 0;
+  const activeMissingFxCurrencies = usesDebtOrLoanRate ? debtCtx.missingFxCurrencies : [];
+
+  const baselineSnapshot: ScenarioBaselineSnapshot = {
+    fingerprint: liveWatermark.fingerprint,
+    capturedAtEpochMs: Date.now(),
+    domainDigests: liveWatermark.domainDigests,
+  };
+
+  const storedAssumptions: Record<string, unknown> = {
+    ...effectiveAssumptions,
+    baselineSnapshot,
+    ...(liveWatermark.activeLegalEntityId
+      ? { legalEntityId: liveWatermark.activeLegalEntityId }
+      : {}),
+    ...(activeMissingFxCurrencies.length > 0
       ? {
-          ...effectiveAssumptions,
+          missingFxCurrencies: activeMissingFxCurrencies,
+          unconvertedForeignDebtCount: debtCtx.unconvertedForeignCount,
+        }
+      : {}),
+    ...(externalContext.length > 0
+      ? {
           explicitOverrides: assumptions,
           externalContext,
           appliedExternalKeys: appliedExternal.map((x) => x.assumptionType),
         }
-      : effectiveAssumptions;
+      : {}),
+  };
 
   const months = applyScenarioCore(baseline, effectiveAssumptions, debt, adjustments);
   const comparison = compareScenarioToBaseline(months);
-  const confidence = scenarioConfidence(comparison);
+  let confidence = scenarioConfidence(comparison);
   const insights = buildScenarioInsights(comparison, effectiveAssumptions);
+
+  if (activeMissingFxCurrencies.length > 0) {
+    confidence = "low";
+    insights.push(
+      `TCMB resmi kuru eksik yabancı para borç servisi/kredi kalemleri (${activeMissingFxCurrencies.join(", ")}, ${debtCtx.unconvertedForeignCount} kayıt) 1:1 TL'ye çevrilmedi; kur eksikliği nedeniyle güven seviyesi 'low' olarak sınırlandı.`,
+    );
+  }
   if (appliedExternal.length > 0) {
     insights.push(
       `Dış varsayım baz girdileri uygulandı (/data/assumptions): ${appliedExternal.map((a) => `${a.label} → ${a.mappingSummary}`).join("; ")}.`,
@@ -748,12 +1256,13 @@ export async function runScenario(
         adjustmentCount: adjustments.length,
         externalContextCount: externalContext.length,
         appliedExternalCount: appliedExternal.length,
+        missingFxCurrencies: activeMissingFxCurrencies,
         finalDelta: comparison.finalDelta,
         confidence,
       },
     });
     await client.query("commit");
-    return { runId, comparison, insights };
+    return { runId, comparison, insights, missingFxCurrencies: activeMissingFxCurrencies };
   } catch (e) {
     await client.query("rollback");
     throw e;
@@ -795,6 +1304,7 @@ export async function createAndRun(
 }
 
 export async function compareScenarioToBaselineRun(pool: Pool, runId: string) {
+  if (!isValidScenarioUuid(runId)) return [];
   return (await pool.query(
     `select metric, baseline_value as base, scenario_value as scen, delta
      from public.scenario_comparisons where run_id=$1 order by metric`,
@@ -805,9 +1315,11 @@ export async function compareScenarioToBaselineRun(pool: Pool, runId: string) {
 }
 
 export async function loadScenarioRun(pool: Pool, runId: string) {
+  if (!isValidScenarioUuid(runId)) return null;
   const run = await pool.query(
     `select r.id, r.scenario_id, s.name, s.scenario_type, s.baseline_label,
             to_char(r.run_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as run_at,
+            extract(epoch from r.run_at)::numeric(18,3)::text as run_at_epoch,
             r.assumptions, r.baseline_final_cash as base_final, r.scenario_final_cash as scen_final,
             r.final_delta,
             to_char(r.baseline_first_negative,'YYYY-MM-DD') as base_first_neg,
@@ -818,34 +1330,57 @@ export async function loadScenarioRun(pool: Pool, runId: string) {
             r.total_auto_facility_draw, r.total_incremental_interest_tax,
             r.deferred_receivables_carryover, r.projected_ebitda_try,
             r.projected_min_dscr, coalesce(r.covenant_breach_count, 0) as covenant_breach_count
-     from public.scenario_runs r join public.scenarios s on s.id=r.scenario_id where r.id=$1`,
+     from public.scenario_runs r
+     join public.scenarios s on s.id=r.scenario_id
+     where r.id=$1
+       and public.matches_active_legal_entity(
+         case
+           when (r.assumptions ->> 'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           then (r.assumptions ->> 'legalEntityId')::uuid
+           else null
+         end
+       )`,
     [runId],
   );
   if (run.rowCount === 0) return null;
-  const lines = await pool.query(
-    `select to_char(month_start,'YYYY-MM-DD') as month_start,
-            baseline_income as base_inc, scenario_income as scen_inc,
-            baseline_expense as base_exp, scenario_expense as scen_exp,
-            baseline_closing as base_close, scenario_closing as scen_close, delta
-     from public.scenario_run_lines where run_id=$1 order by month_start`,
-    [runId],
-  );
-  const assumptions = await pool.query(
-    `select key, value_numeric as value, unit, description from public.scenario_assumptions where run_id=$1`,
-    [runId],
-  );
+
+  const [lines, assumptions, liveWatermark] = await Promise.all([
+    pool.query(
+      `select to_char(month_start,'YYYY-MM-DD') as month_start,
+              baseline_income as base_inc, scenario_income as scen_inc,
+              baseline_expense as base_exp, scenario_expense as scen_exp,
+              baseline_closing as base_close, scenario_closing as scen_close, delta
+       from public.scenario_run_lines where run_id=$1 order by month_start`,
+      [runId],
+    ),
+    pool.query(
+      `select key, value_numeric as value, unit, description from public.scenario_assumptions where run_id=$1`,
+      [runId],
+    ),
+    loadLiveSourceWatermark(pool),
+  ]);
+
+  const rawRow = run.rows[0];
+  const runEpochSec = rawRow.run_at_epoch ? Number(rawRow.run_at_epoch) : 0;
+  const runAtEpochMs = Number.isFinite(runEpochSec) && runEpochSec > 0 ? Math.round(runEpochSec * 1000) : null;
+  const freshness = evaluateScenarioFreshness(rawRow.assumptions, runAtEpochMs, liveWatermark);
+  const rawMissingFx = (rawRow.assumptions as { missingFxCurrencies?: unknown } | null)?.missingFxCurrencies;
+  const missingFxCurrencies = Array.isArray(rawMissingFx)
+    ? rawMissingFx.filter((c): c is string => typeof c === "string")
+    : [];
+
   return {
     run: {
-      ...run.rows[0],
-      base_final: moneyOrNull(run.rows[0].base_final), scen_final: moneyOrNull(run.rows[0].scen_final),
-      final_delta: moneyOrNull(run.rows[0].final_delta), worst_balance: moneyOrNull(run.rows[0].worst_balance),
-      max_gap: moneyOrNull(run.rows[0].max_gap),
-      total_auto_facility_draw: moneyOrNull(run.rows[0].total_auto_facility_draw),
-      total_incremental_interest_tax: moneyOrNull(run.rows[0].total_incremental_interest_tax),
-      deferred_receivables_carryover: moneyOrNull(run.rows[0].deferred_receivables_carryover),
-      projected_ebitda_try: moneyOrNull(run.rows[0].projected_ebitda_try),
-      projected_min_dscr: rateOrNull(run.rows[0].projected_min_dscr),
-      covenant_breach_count: Number(run.rows[0].covenant_breach_count ?? 0),
+      ...rawRow,
+      base_final: moneyOrNull(rawRow.base_final), scen_final: moneyOrNull(rawRow.scen_final),
+      final_delta: moneyOrNull(rawRow.final_delta), worst_balance: moneyOrNull(rawRow.worst_balance),
+      max_gap: moneyOrNull(rawRow.max_gap),
+      total_auto_facility_draw: moneyOrNull(rawRow.total_auto_facility_draw),
+      total_incremental_interest_tax: moneyOrNull(rawRow.total_incremental_interest_tax),
+      deferred_receivables_carryover: moneyOrNull(rawRow.deferred_receivables_carryover),
+      projected_ebitda_try: moneyOrNull(rawRow.projected_ebitda_try),
+      projected_min_dscr: rateOrNull(rawRow.projected_min_dscr),
+      covenant_breach_count: Number(rawRow.covenant_breach_count ?? 0),
     },
     lines: lines.rows.map((x) => ({
       ...x,
@@ -855,33 +1390,58 @@ export async function loadScenarioRun(pool: Pool, runId: string) {
       delta: moneyOrNull(x.delta),
     })),
     assumptions: assumptions.rows.map((x) => ({ ...x, value: rateOrNull(x.value) })),
+    freshness,
+    missingFxCurrencies,
   };
 }
 
 export async function listScenarioRuns(pool: Pool) {
-  const r = await pool.query(
-    `select r.id, s.name, s.scenario_type, r.assumptions, r.final_delta, r.confidence,
-            to_char(r.scenario_first_negative,'YYYY-MM-DD') as scen_first_neg,
-            to_char(r.run_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as run_at,
-            r.total_auto_facility_draw,
-            r.total_incremental_interest_tax,
-            r.deferred_receivables_carryover,
-            r.projected_min_dscr,
-            coalesce(r.covenant_breach_count, 0) as covenant_breach_count
-     from public.scenario_runs r join public.scenarios s on s.id=r.scenario_id
-     where r.archived_at is null
-     order by r.run_at desc limit 50`,
-  );
-  return r.rows.map((x) => ({
-    ...x,
-    is_unified_13w: (x.assumptions as { engine?: string } | null)?.engine === "unified_13w",
-    final_delta: moneyOrNull(x.final_delta),
-    total_auto_facility_draw: moneyOrNull(x.total_auto_facility_draw),
-    total_incremental_interest_tax: moneyOrNull(x.total_incremental_interest_tax),
-    deferred_receivables_carryover: moneyOrNull(x.deferred_receivables_carryover),
-    projected_min_dscr: rateOrNull(x.projected_min_dscr),
-    covenant_breach_count: Number(x.covenant_breach_count ?? 0),
-  })) as Array<{
+  const [r, liveWatermark] = await Promise.all([
+    pool.query(
+      `select r.id, s.name, s.scenario_type, r.assumptions, r.final_delta, r.confidence,
+              to_char(r.scenario_first_negative,'YYYY-MM-DD') as scen_first_neg,
+              to_char(r.run_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as run_at,
+              extract(epoch from r.run_at)::numeric(18,3)::text as run_at_epoch,
+              r.total_auto_facility_draw,
+              r.total_incremental_interest_tax,
+              r.deferred_receivables_carryover,
+              r.projected_min_dscr,
+              coalesce(r.covenant_breach_count, 0) as covenant_breach_count
+       from public.scenario_runs r join public.scenarios s on s.id=r.scenario_id
+       where r.archived_at is null
+         and public.matches_active_legal_entity(
+           case
+             when (r.assumptions ->> 'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+             then (r.assumptions ->> 'legalEntityId')::uuid
+             else null
+           end
+         )
+       order by r.run_at desc limit 50`,
+    ),
+    loadLiveSourceWatermark(pool),
+  ]);
+  return r.rows.map((x) => {
+    const runEpochSec = x.run_at_epoch ? Number(x.run_at_epoch) : 0;
+    const runAtEpochMs = Number.isFinite(runEpochSec) && runEpochSec > 0 ? Math.round(runEpochSec * 1000) : null;
+    const freshness = evaluateScenarioFreshness(x.assumptions, runAtEpochMs, liveWatermark);
+    const rawMissingFx = (x.assumptions as { missingFxCurrencies?: unknown } | null)?.missingFxCurrencies;
+    const missingFxCurrencies = Array.isArray(rawMissingFx)
+      ? rawMissingFx.filter((c): c is string => typeof c === "string")
+      : [];
+    return {
+      ...x,
+      is_unified_13w: (x.assumptions as { engine?: string } | null)?.engine === "unified_13w",
+      final_delta: moneyOrNull(x.final_delta),
+      total_auto_facility_draw: moneyOrNull(x.total_auto_facility_draw),
+      total_incremental_interest_tax: moneyOrNull(x.total_incremental_interest_tax),
+      deferred_receivables_carryover: moneyOrNull(x.deferred_receivables_carryover),
+      projected_min_dscr: rateOrNull(x.projected_min_dscr),
+      covenant_breach_count: Number(x.covenant_breach_count ?? 0),
+      freshness,
+      is_stale: freshness.status === "stale",
+      missing_fx_currencies: missingFxCurrencies,
+    };
+  }) as Array<{
     id: string;
     name: string;
     scenario_type: string;
@@ -895,6 +1455,9 @@ export async function listScenarioRuns(pool: Pool) {
     deferred_receivables_carryover: number | null;
     projected_min_dscr: number | null;
     covenant_breach_count: number;
+    freshness: ScenarioBaselineFreshness;
+    is_stale: boolean;
+    missing_fx_currencies: string[];
   }>;
 }
 
@@ -907,10 +1470,25 @@ export {
 
 /** Safe: only removes scenario_* rows (cascade). Baseline is untouched. Audited. */
 export async function deleteScenarioRun(pool: Pool, runId: string, actorId: string): Promise<void> {
+  if (!isValidScenarioUuid(runId)) {
+    throw new DomainError("VALIDATION_ERROR", "Geçersiz senaryo çalıştırma kimliği.");
+  }
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const del = await client.query(`delete from public.scenario_runs where id=$1 returning id`, [runId]);
+    const del = await client.query(
+      `delete from public.scenario_runs r
+        where r.id = $1
+          and public.matches_active_legal_entity(
+            case
+              when (r.assumptions ->> 'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              then (r.assumptions ->> 'legalEntityId')::uuid
+              else null
+            end
+          )
+        returning r.id`,
+      [runId],
+    );
     if (del.rowCount !== 1) throw new DomainError("FORBIDDEN", "Bu senaryo silinemedi veya yetkiniz yok.");
     await audit(client, {
       actor: actorId, action: "delete_scenario_run", entityTable: "scenario_runs", entityId: runId,

@@ -57,7 +57,7 @@ const ASSUMPTION_RESULT_TEXT: Record<string, string> = {
 export default async function AssumptionsPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ error?: string; result?: string }>;
+  searchParams?: Promise<{ error?: string; result?: string; flash?: string }>;
 }) {
   const denied = await requireRouteAccess("/data/assumptions");
   if (denied) return denied;
@@ -65,11 +65,15 @@ export default async function AssumptionsPage({
   const errorText =
     sp.error && Object.prototype.hasOwnProperty.call(ASSUMPTION_ERROR_TEXT, sp.error)
       ? ASSUMPTION_ERROR_TEXT[sp.error]
-      : null;
+      : sp.error
+        ? sp.error
+        : null;
   const resultText =
     sp.result && Object.prototype.hasOwnProperty.call(ASSUMPTION_RESULT_TEXT, sp.result)
       ? ASSUMPTION_RESULT_TEXT[sp.result]
-      : null;
+      : sp.flash === "archived"
+        ? "Dış varsayım arşivlendi."
+        : null;
   const data = await loadExternalAssumptionCenter(getPool());
   const approvedCount = data.counts.filter((r) => r.review_status === "approved").reduce((sum, r) => sum + r.n, 0);
 

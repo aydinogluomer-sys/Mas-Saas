@@ -1,0 +1,217 @@
+{
+  "schema_version": "mas-f5.4-scenario-workspace-evidence-v1",
+  "metadata": {
+    "phase": "F5",
+    "feature": "F5.4",
+    "title": "Senaryo Çalışma Alanı — Baz Snapshot & Kaynak Veri Tazeliği, 4 Temel Şok (Satış Düşüşü, Kredi Faizi, İmalat Kapasitesi, Geç Tahsilat) Ayrı Ayrı ve Birlikte, DEC-F04-02 #6 Çoklu Döviz Borç Servisi & FX Kalkanı, FIN-03 Bilinmeyen Açılış Korunumu, FND-08 Pre-DB UUID Kalkanı, /data/assumptions & /scenarios/history & /scenarios/compare & Arşiv ve Sıfır Canlı Defter Mutasyonu",
+    "executed_at": "2026-12-03T04:48:00+03:00",
+    "base_sha": "fcdaac172ee0068ca9cf0a3152e7c5dac5b3fda9",
+    "preserved_wip_draft_sha": "adb2707a7f966e595501668b4c89c4f41d993326",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "ephemeral_pg_cluster": "127.0.0.1:55447 (scratch pg16-f54, PostgreSQL 16.14, port 5432 untouched)",
+    "disposable_db_name": "mas_radar_f54_verify",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md",
+      "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.md",
+      "docs/release-evidence/pr-2026-11-28/F4.1-rolling-13-week.md",
+      "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.md",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.md",
+      "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.md",
+      "docs/release-evidence/pr-2026-11-28/F5.3-roi-and-finance-allocation.md",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/scenarios/rules.ts",
+      "src/lib/scenarios/rules.test.ts",
+      "src/lib/scenarios/engine.ts",
+      "src/lib/scenarios/unified-engine.ts",
+      "src/lib/scenarios/fx-stress.ts",
+      "src/lib/scenarios/breakeven-goalseek.ts",
+      "src/app/(dashboard)/scenarios/actions.ts",
+      "src/app/(dashboard)/scenarios/page.tsx",
+      "src/app/(dashboard)/scenarios/[runId]/page.tsx",
+      "src/app/(dashboard)/scenarios/compare/page.tsx",
+      "src/app/(dashboard)/scenarios/history/page.tsx",
+      "src/app/(dashboard)/data/assumptions/actions.ts",
+      "src/app/(dashboard)/data/assumptions/page.tsx",
+      "tests/scenarios/f54-scenario-workspace.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F5.4-scenario-workspace.json",
+      "docs/release-evidence/pr-2026-11-28/F5.4-scenario-workspace.md"
+    ],
+    "untouched_protected_paths": [
+      "src/app/(dashboard)/scenarios/optimization",
+      "src/lib/optimization",
+      "tests/interaction/manifest.ts"
+    ]
+  },
+  "status": "PASS",
+  "defects_closed": [
+    {
+      "id": "F54-DEF-01",
+      "decision_ref": "DEC-F04-02 #6",
+      "location": "src/lib/scenarios/engine.ts#loadScenarioSpotFxRates & loadScenarioDebtAndLoanContext, src/lib/scenarios/unified-engine.ts, src/lib/scenarios/fx-stress.ts",
+      "summary": "`estimateOptimizationCandidates`, `runScenario`, `runUnifiedDynamicScenario` ve `loadFxStressOverlay` yüzeylerinde `fx_rate_snapshots` (`quote_currency = 'TRY'`, `rate_date <= asOf`, `tcmb > bank > manual` öncelikli) kur kesimi zorunlu kılındı. Kursuz yabancı para (`EUR`/`USD`) çek, kredi taksiti, fatura, planlı ödeme ve kredi anaparası ASLA `1:1` TRY'ye eklenmez; `missingFxCurrencies` kaydedilir, `confidence = 'low'` seviyesine çekilir ve `/scenarios/[runId]`, `/scenarios/history` ve `/scenarios/compare` ekranlarında açık uyarı bandı/rozeti olarak gösterilir.",
+      "invariant_proved": "Kursuz 10.000 EUR taksit + 5.000 USD çek varlığında Ay-1 gideri 200.000 + 50.000 TRY = 250.000 TRY ve Ay-2 gideri 210.000 TRY kalır (1:1 eklenmez, missingFxCurrencies=['EUR','USD'], confidence='low'); ileri tarihli kur (`rate_date = today + 30g`) kesim tarihinden sonra olduğu için yok sayılır; resmi TCMB kuru (`EUR=38,5000`, `USD=35,0000`, `rate_date <= today`) girildiğinde Ay-1 635.000,00 TRY ve Ay-2 385.000,00 TRY olarak 0,00 kuruş sapmayla hesaplanır."
+    },
+    {
+      "id": "F54-DEF-02",
+      "decision_ref": "FIN-03 (BLANK != ZERO)",
+      "location": "src/lib/scenarios/rules.ts, src/lib/scenarios/unified-engine.ts, src/app/(dashboard)/scenarios/compare/page.tsx, src/app/(dashboard)/scenarios/history/page.tsx",
+      "summary": "TL veya yabancı para aktif kasa/banka hesaplarında `opening_balance IS NULL` olduğunda (`FIN-03`) ne aylık klasik motor ne de 13 haftalık birleşik dinamik motor sahte `0,00 TRY` açılış uydurur. `unified-engine.ts` içindeki `live_fx_exposure_v` (`coalesce(opening_balance, 0)`) okuması yerine `opening_balance IS NULL` ayrımı yapan doğrudan sorgu bağlandı; belirsiz kapanış farkları (`null`) UI tablolarında yanıltıcı yeşil (`text-pos`) yerine nötr `—` olarak gösterilir.",
+      "invariant_proved": "`opening_balance = null` durumunda hem aylık (`scen_close = null`, `worstBalance = null`, `maxCashGap = null`) hem 13 haftalık (`scenarioClosingCash = null`, `maxCashGap = null`) seriler tamamen `null` kalır ve `confidence = 'low'` döner."
+    },
+    {
+      "id": "F54-DEF-03",
+      "decision_ref": "FND-08",
+      "location": "src/lib/scenarios/rules.ts#isValidScenarioUuid, src/app/(dashboard)/scenarios/[runId]/page.tsx, src/app/(dashboard)/scenarios/compare/page.tsx, src/app/(dashboard)/scenarios/actions.ts, src/app/(dashboard)/data/assumptions/actions.ts",
+      "summary": "`/scenarios/[runId]` dinamik rotası, `/scenarios/compare?a=&b=&c=&d=` matrisi ve senaryo/varsayım mutasyon aksiyonları `getPool()` çağrısından önce RFC-4122 UUID formatını doğrular; bozuk parametrelerde PostgreSQL `22P02` / HTTP `500` hatası sıfırlandı.",
+      "invariant_proved": "`not-a-uuid`, `12345`, `../compare` girdilerinde `/scenarios/[runId]` `0` SQL sorgusuyla `notFound()` fırlatır; `/scenarios/compare?a=not-a-uuid&b=12345` `22P02` fırlatmadan `compare-invalid-uuid-banner` gösterir; mutasyon aksiyonları `0` SQL ile reddedilir."
+    },
+    {
+      "id": "F54-DEF-04",
+      "location": "src/lib/scenarios/rules.ts, src/lib/scenarios/engine.ts, src/lib/scenarios/unified-engine.ts, src/lib/scenarios/breakeven-goalseek.ts, src/app/(dashboard)/scenarios/page.tsx",
+      "summary": "4 temel şok (satış düşüşü, kredi faizi artışı, imalat kapasitesi değişimi ve geç tahsilat) hem klasik aylık motorda hem 13 haftalık birleşik dinamik motorda ayrı ayrı ve birlikte (`combined`) deterministik `Big.js` aritmetiğiyle bağlandı. Ayrıca `unified-engine.ts` içindeki gerçek şema uyumsuzlukları (`credit_facility_utilization` üzerinden `available_amount`, `treasury_policies.threshold_amount` ve `covenant_records` üzerinden aktif `dscr` eşiği) ve `breakeven-goalseek.ts` içindeki `capacity_models` dakika bağlantısı ile `Europe/Istanbul` gün kesimi onarıldı.",
+      "invariant_proved": "Her iki motorda 4 tekil şok ve 4'lü birleşik şok bağımsız saf `BigInt` oracle ile `0,00` kuruş sapmayla eşleşir; aynı girdilerle ardışık koşular (`runA === runB`) %100 deterministiktir; +21 gün tahsilat gecikmesinde 12. hafta faturası (`300.000 TRY` baz / `204.000 TRY` birleşik şoklu) silinmez ve `deferredReceivablesCarryover` alanında korunur."
+    },
+    {
+      "id": "F54-DEF-05",
+      "location": "src/lib/scenarios/engine.ts#loadLiveSourceWatermark & evaluateScenarioFreshness, src/app/(dashboard)/scenarios/**, src/app/(dashboard)/data/assumptions/**",
+      "summary": "9 kaynak veri alanının (`workbooks`, `cashBank`, `invoices`, `payments`, `checksLoans`, `cashflowMonths`, `fxRates`, `externalAssumptions`, `productionCapacityCost`) SHA-256 parmak izi senaryo koşusuna `baselineSnapshot` olarak mühürlenir. Kaynak veri veya `/data/assumptions` onay durumu değiştiğinde hangi alanların güncellendiği (`Güncel Baz` vs `Kaynak Veri Güncellendi / Bayat Baz` ve karşılaştırmada `Farklı Baz Kesitleri`) tüm senaryo yüzeylerinde açıkça gösterilir.",
+      "invariant_proved": "Yeni satış faturası + `/data/assumptions` enflasyon varsayımı onaylandığında mevcut koşu anında `stale` (`changedDomains: ['Fatura / alacak-borç', 'Onaylı dış varsayımlar (/data/assumptions)']`) olurken yeni koşu `fresh` kalır; ikisi `/scenarios/compare` üzerinde karşılaştırıldığında `hasBaselineMismatch = true` ve uyarı bandı üretilir."
+    }
+  ],
+  "oracle_reconciliation": {
+    "classic_monthly_shocks_drift_kurus": 0,
+    "unified_13w_shocks_drift_kurus": 0,
+    "shocks_verified_individually_and_combined": [
+      "sales_drop (-20%)",
+      "loan_interest_shock (+12pp annual)",
+      "manufacturing_capacity (-15%)",
+      "late_collection (+1m classic / +14d..+21d unified 13w)",
+      "combined_all_4"
+    ],
+    "deferred_receivables_carryover_try": {
+      "delay_only_21d_on_300k_w12_invoice": 300000,
+      "combined_4_shock_on_300k_w12_invoice": 204000
+    },
+    "dec_f04_02_6_multi_currency_debt_service": {
+      "unrated_eur_10000_and_usd_5000_coerced_1_to_1": false,
+      "unrated_month1_expense_try": 250000,
+      "unrated_month2_expense_try": 210000,
+      "future_rate_after_asof_ignored": true,
+      "rated_eur_38_50_usd_35_00_month1_expense_try": 635000,
+      "rated_eur_38_50_usd_35_00_month2_expense_try": 385000
+    },
+    "fin03_unknown_opening_balance": {
+      "classic_closing_balances_all_null": true,
+      "unified_13w_closing_balances_all_null": true,
+      "max_cash_gap": null,
+      "confidence": "low"
+    },
+    "fnd08_invalid_uuid_guard": {
+      "detail_page_sql_queries_on_invalid_uuid": 0,
+      "compare_matrix_sql_queries_on_all_invalid_uuids": 0,
+      "pg_22p02_errors": 0
+    },
+    "zero_live_ledger_mutation": {
+      "tables_fingerprinted": [
+        "management_journal_entries",
+        "management_journal_lines",
+        "cashflow_months",
+        "cashflow_lines",
+        "credit_facilities",
+        "facility_movements",
+        "invoices",
+        "payments",
+        "payment_instances",
+        "bank_transactions",
+        "cash_accounts",
+        "checks",
+        "loans",
+        "loan_installments"
+      ],
+      "row_and_kurus_mutations_across_all_runs_archive_restore_delete": 0
+    },
+    "rbac_and_entity_isolation": {
+      "server_action_forbidden_roles_verified": [
+        "viewer",
+        "finance_operator"
+      ],
+      "pg16_rls_42501_enforced_tables": [
+        "external_assumptions",
+        "scenario_runs (viewer insert)",
+        "scenario_run_weeks (viewer delete)"
+      ],
+      "pg16_rls_zero_row_delete_enforced": [
+        "scenario_runs (viewer & finance_operator delete -> rowCount 0)"
+      ],
+      "entity_isolation_hq_vs_sub_verified": true
+    }
+  },
+  "gates": {
+    "tsc_no_emit": {
+      "exit_code": 0,
+      "errors": 0
+    },
+    "eslint": {
+      "exit_code": 0,
+      "files_checked": 16,
+      "errors": 0,
+      "warnings": 0
+    },
+    "db_migrate_disposable": {
+      "exit_code": 0,
+      "database": "mas_radar_f54_verify",
+      "port": 55447,
+      "migrations_applied": 125
+    },
+    "vitest": {
+      "exit_code": 0,
+      "files_passed": 4,
+      "tests_passed": 33,
+      "tests_failed": 0,
+      "suites": [
+        "tests/scenarios/f54-scenario-workspace.test.ts (7/7)",
+        "src/lib/scenarios/rules.test.ts (17/17)",
+        "src/lib/scenarios/fx-stress.test.ts (6/6)",
+        "src/lib/external-assumptions/rules.test.ts (3/3)"
+      ]
+    },
+    "phase17_verify": {
+      "exit_code": 0,
+      "checks": "9/9"
+    },
+    "phase18_verify": {
+      "exit_code": 0,
+      "checks": "13/13"
+    },
+    "boundary_verify": {
+      "exit_code": 0,
+      "checks": "8/8"
+    },
+    "verify_secret_exposure": {
+      "exit_code": 0,
+      "secret_findings": 0
+    },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Unmerged local worktree on financial-schema host; no public preview URL deployed and local tunneling is prohibited by Master Plan §2.6."
+    }
+  },
+  "residuals": [
+    {
+      "target_card": "F5.5",
+      "path": "src/app/(dashboard)/scenarios/optimization/page.tsx",
+      "note": "LP / doğrusal nakit optimizasyon çözücüsü (`/scenarios/optimization`), çözümsüzlük açıklaması, süre/veri sınırı ölçümleri ve öneri vs onaylı finansal kayıt ayrımı tek-yazar sınırına uygun olarak `F5.5 · Optimizasyon` kartına bırakılmıştır."
+    }
+  ]
+}

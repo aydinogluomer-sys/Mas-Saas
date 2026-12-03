@@ -9,6 +9,7 @@ import {
   applyScenario,
   buildScenarioInsights,
   compareScenarioToBaseline,
+  isValidScenarioUuid,
   scenarioConfidence,
   type ScenarioAssumptions,
 } from "./rules";
@@ -160,5 +161,84 @@ describe("buildScenarioInsights (deterministic, not AI)", () => {
     const c = compareScenarioToBaseline(out);
     const insights = buildScenarioInsights(c, {} as ScenarioAssumptions);
     expect(insights.some((s) => /neredeyse aynı/.test(s))).toBe(true);
+  });
+});
+
+describe("F5.4 — UUID guard, FIN-03 unknown opening cash, and 4 core shocks individually & combined", () => {
+  it("validates RFC-4122/PostgreSQL UUIDs and rejects malformed dynamic route params", () => {
+    expect(isValidScenarioUuid("550e8400-e29b-41d4-a716-446655440000")).toBe(true);
+    expect(isValidScenarioUuid("00000000-0000-0000-0000-000000000000")).toBe(true);
+    expect(isValidScenarioUuid("not-a-uuid")).toBe(false);
+    expect(isValidScenarioUuid("12345")).toBe(false);
+    expect(isValidScenarioUuid("../compare")).toBe(false);
+    expect(isValidScenarioUuid("")).toBe(false);
+    expect(isValidScenarioUuid(null)).toBe(false);
+  });
+
+  it("FIN-03: unknown opening cash (opening === null) keeps all scenario closing balances null without fabricating 0", () => {
+    const fin03Baseline: CashMonth[] = [
+      { monthStart: "2026-05-01", opening: null, income: 100000, expense: 80000, closing: null },
+      { monthStart: "2026-06-01", opening: null, income: 120000, expense: 85000, closing: null },
+      { monthStart: "2026-07-01", opening: null, income: 110000, expense: 90000, closing: null },
+    ];
+    const out = applyScenario(fin03Baseline, { revenuePct: -0.1 });
+    expect(out.map((m) => m.scenarioIncome)).toEqual([90000, 108000, 99000]);
+    expect(out.every((m) => m.scenarioClosing === null)).toBe(true);
+    expect(out.every((m) => m.delta === null)).toBe(true);
+
+    const cmp = compareScenarioToBaseline(out);
+    expect(cmp.scenarioFinalCash).toBeNull();
+    expect(cmp.worstBalance).toBeNull();
+    expect(cmp.maxCashGap).toBeNull();
+    expect(cmp.nullMonthCount).toBe(3);
+    expect(scenarioConfidence(cmp)).toBe("low");
+  });
+
+  it("applies loan interest shock (kredi faizi) and combines all 4 core shocks deterministically", () => {
+    const debt = [
+      { monthStart: "2026-05-01", knownOutflow: 25000, activePrincipalTry: 600000 },
+      { monthStart: "2026-06-01", knownOutflow: 25000, activePrincipalTry: 600000 },
+      { monthStart: "2026-07-01", knownOutflow: 25000, activePrincipalTry: 600000 },
+    ];
+    // +12% annual rate shock on 600,000 TRY active principal -> +6,000 TRY/month interest expense
+    const rateOnly = applyScenario(baseline, { loanInterestShockPct: 0.12 }, debt);
+    expect(rateOnly.map((m) => m.scenarioExpense)).toEqual([86000, 86000, 86000]);
+    expect(rateOnly.map((m) => m.scenarioClosing)).toEqual([114000, 128000, 142000]);
+
+    // Combined: -20% sales drop, -10% capacity drop (total -30% rev -> 70,000), +12% loan rate (+6,000 exp -> 86,000), +1m late collection
+    const combinedA = applyScenario(
+      baseline,
+      {
+        revenuePct: -0.2,
+        capacityUtilizationPct: -0.1,
+        loanInterestShockPct: 0.12,
+        customerDelayMonths: 1,
+      },
+      debt,
+    );
+    const combinedB = applyScenario(
+      baseline,
+      {
+        revenuePct: -0.2,
+        capacityUtilizationPct: -0.1,
+        loanInterestShockPct: 0.12,
+        customerDelayMonths: 1,
+      },
+      debt,
+    );
+    expect(combinedA).toEqual(combinedB);
+    expect(combinedA[0].scenarioIncome).toBeNull();
+    expect(combinedA[1].scenarioIncome).toBe(70000);
+    expect(combinedA[2].scenarioIncome).toBe(70000);
+    expect(combinedA.map((m) => m.scenarioExpense)).toEqual([86000, 86000, 86000]);
+  });
+
+  it("loan interest shock never uses non-interest-bearing maturities (checks) as a proxy base", () => {
+    const checksOnly = [
+      { monthStart: "2026-05-01", knownOutflow: 25000 },
+      { monthStart: "2026-06-01", knownOutflow: 25000, activePrincipalTry: 0 },
+    ];
+    const out = applyScenario(baseline, { loanInterestShockPct: 0.12 }, checksOnly);
+    expect(out.map((m) => m.scenarioExpense)).toEqual(baseline.map((m) => m.expense));
   });
 });

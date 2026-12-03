@@ -18,7 +18,11 @@ import {
   loadAndSolveBreakevenLevers,
   type GoalSeekHorizon,
 } from "@/lib/scenarios/breakeven-goalseek";
-import { loadScenarioExternalBaseline } from "@/lib/scenarios/engine";
+import {
+  listScenarioRuns,
+  loadLiveSourceWatermark,
+  loadScenarioExternalBaseline,
+} from "@/lib/scenarios/engine";
 import {
   formatNativeFx,
   formatTcmbRate,
@@ -42,7 +46,7 @@ function renderHedgeBadge(status: NaturalHedgeStatus, ratio: number | null) {
   if (status === "no_liability") {
     return <Badge tone="blue">Döviz Borcu Yok</Badge>;
   }
-  const pctText = ratio == null ? "" : ` (%${(ratio * 100).toFixed(0)})`;
+  const pctText = ratio == null ? "" : ` (%${decimal(ratio).times(100).toFixed(0)})`;
   if (status === "naturally_hedged") {
     return <Badge tone="green">{`Doğal Hedgeli${pctText}`}</Badge>;
   }
@@ -72,16 +76,21 @@ export default async function NewScenarioPage({
   const today = istanbulDateISO();
   const pool = getPool();
 
-  const [months, goalSeek, fxStress, externalBaseline] = await Promise.all([
-    loadCashMonths(pool),
-    loadAndSolveBreakevenLevers(pool, {
-      horizon,
-      asOfDate: today,
-      currency: "TRY",
-    }),
-    loadFxStressOverlay(pool, { asOfDate: today }),
-    loadScenarioExternalBaseline(pool),
-  ]);
+  const [months, goalSeek, fxStress, externalBaseline, liveWatermark, recentRuns] =
+    await Promise.all([
+      loadCashMonths(pool),
+      loadAndSolveBreakevenLevers(pool, {
+        horizon,
+        asOfDate: today,
+        currency: "TRY",
+      }),
+      loadFxStressOverlay(pool, { asOfDate: today }),
+      loadScenarioExternalBaseline(pool),
+      loadLiveSourceWatermark(pool),
+      listScenarioRuns(pool),
+    ]);
+
+  const staleSavedRunCount = recentRuns.filter((r) => r.freshness.status === "stale").length;
 
   const band10 = fxStress.shockBands.find((b) => b.shockPct === 10) ?? fxStress.shockBands[0];
   const band20 = fxStress.shockBands.find((b) => b.shockPct === 20) ?? fxStress.shockBands[1];
@@ -285,6 +294,8 @@ export default async function NewScenarioPage({
       paymentDelayDays: "0",
       revenueDeltaPct: "0",
       passThroughPct: "40",
+      loanInterestShockPct: "0",
+      capacityUtilizationDeltaPct: "0",
     },
     {
       label: "Stagflasyon: -%15 Satış + %15 Maliyet Artışı",
@@ -293,6 +304,8 @@ export default async function NewScenarioPage({
       paymentDelayDays: "0",
       revenueDeltaPct: "-15",
       passThroughPct: "25",
+      loanInterestShockPct: "0",
+      capacityUtilizationDeltaPct: "0",
     },
     {
       label: "Tedarikçi Vade Uzatma (+20g DPO Koruma)",
@@ -301,6 +314,18 @@ export default async function NewScenarioPage({
       paymentDelayDays: "20",
       revenueDeltaPct: "0",
       passThroughPct: "50",
+      loanInterestShockPct: "0",
+      capacityUtilizationDeltaPct: "0",
+    },
+    {
+      label: "4'lü Birleşik Stres: -%20 Satış +12p Faiz -%15 Kapasite +14g Tahsilat",
+      fxShockPct: "0",
+      collectionDelayDays: "14",
+      paymentDelayDays: "0",
+      revenueDeltaPct: "-20",
+      passThroughPct: "50",
+      loanInterestShockPct: "12",
+      capacityUtilizationDeltaPct: "-15",
     },
   ];
 
@@ -321,6 +346,45 @@ export default async function NewScenarioPage({
           </div>
         }
       />
+
+      <div
+        data-testid="scenario-live-freshness-strip"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-line-faint bg-surface-1 px-3 py-2 text-xs text-tone-2"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={liveWatermark.available === false ? "amber" : "green"} dot>
+            {liveWatermark.available === false
+              ? "Baz Kesiti Okunamadı · Tazelik Doğrulanamıyor"
+              : `Güncel Baz Kesiti · #${liveWatermark.fingerprint.slice(0, 12)}`}
+          </Badge>
+          <span>
+            {liveWatermark.latestWorkbookEpochMs != null
+              ? `Son iş kitabı içe aktarımı: ${new Date(liveWatermark.latestWorkbookEpochMs).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}`
+              : "Baz kaynak: Canlı veritabanı operasyonel kayıtları"}
+          </span>
+          {liveWatermark.staleImportOver45Days ? (
+            <Badge tone="amber" dot>
+              Baz İş Kitabı &gt;45 Gün Eski
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {staleSavedRunCount > 0 ? (
+            <Badge tone="amber" dot>
+              {`${staleSavedRunCount} Kayıtlı Koşu Bayat Bazda`}
+            </Badge>
+          ) : recentRuns.length > 0 ? (
+            <Badge tone="green" dot>
+              {`${recentRuns.length} Kayıtlı Koşu Güncel Bazda`}
+            </Badge>
+          ) : (
+            <Badge tone="neutral">Kayıtlı koşu yok</Badge>
+          )}
+          <Link href="/scenarios/history" className="font-mono text-[11px] font-semibold text-info hover:underline">
+            Geçmiş &amp; Tazelik Durumu →
+          </Link>
+        </div>
+      </div>
 
       {/* Row 1: 2-Column First-Screen Simulation Cockpit (Fan Chart + Stress Bridge) */}
       <div className="grid gap-3.5 xl:grid-cols-12">
@@ -572,6 +636,12 @@ export default async function NewScenarioPage({
               <input type="hidden" name="paymentDelayDays" value={up.paymentDelayDays} />
               <input type="hidden" name="revenueDeltaPct" value={up.revenueDeltaPct} />
               <input type="hidden" name="passThroughPct" value={up.passThroughPct} />
+              <input type="hidden" name="loanInterestShockPct" value={up.loanInterestShockPct} />
+              <input
+                type="hidden"
+                name="capacityUtilizationDeltaPct"
+                value={up.capacityUtilizationDeltaPct}
+              />
               <input type="hidden" name="autoDrawFacility" value="on" />
               <input type="hidden" name="useExternalAssumptions" value="on" />
               <button type="submit" className="button-ghost px-3 py-1.5 text-xs font-medium">
@@ -636,6 +706,30 @@ export default async function NewScenarioPage({
             />
           </label>
           <label className="text-xs">
+            Kredi / Rotatif Faiz Şoku (Puan %)
+            <input
+              name="loanInterestShockPct"
+              type="number"
+              min="-50"
+              max="200"
+              step="0.5"
+              defaultValue="0"
+              className={field}
+            />
+          </label>
+          <label className="text-xs">
+            İmalat Kapasite Değişimi (%)
+            <input
+              name="capacityUtilizationDeltaPct"
+              type="number"
+              min="-95"
+              max="300"
+              step="0.5"
+              defaultValue="0"
+              className={field}
+            />
+          </label>
+          <label className="text-xs">
             BOM/Kur Maliyet Fiyat Geçişi (%)
             <input
               name="passThroughPct"
@@ -668,7 +762,7 @@ export default async function NewScenarioPage({
               className={field}
             />
           </label>
-          <div className="flex flex-col justify-end gap-2 text-xs">
+          <div className="flex flex-col justify-end gap-2 text-xs sm:col-span-2 lg:col-span-3">
             <label className="flex items-center gap-2">
               <input type="hidden" name="autoDrawFacility" value="false" />
               <input name="autoDrawFacility" type="checkbox" value="on" defaultChecked />
@@ -1087,7 +1181,7 @@ export default async function NewScenarioPage({
               step="0.1"
               placeholder={
                 externalBaseline.defaultAssumptions.revenuePct != null
-                  ? `Baz: %${(externalBaseline.defaultAssumptions.revenuePct * 100).toFixed(1)}`
+                  ? `Baz: %${decimal(externalBaseline.defaultAssumptions.revenuePct).times(100).toFixed(1)}`
                   : undefined
               }
               className={field}
@@ -1101,7 +1195,21 @@ export default async function NewScenarioPage({
               step="0.1"
               placeholder={
                 externalBaseline.defaultAssumptions.expensePct != null
-                  ? `Baz: %${(externalBaseline.defaultAssumptions.expensePct * 100).toFixed(1)}`
+                  ? `Baz: %${decimal(externalBaseline.defaultAssumptions.expensePct).times(100).toFixed(1)}`
+                  : undefined
+              }
+              className={field}
+            />
+          </label>
+          <label className="text-xs">
+            Kredi faizi şoku %
+            <input
+              name="loanInterestShockPct"
+              type="number"
+              step="0.1"
+              placeholder={
+                externalBaseline.defaultAssumptions.loanInterestShockPct != null
+                  ? `Baz: %${decimal(externalBaseline.defaultAssumptions.loanInterestShockPct).times(100).toFixed(1)}`
                   : undefined
               }
               className={field}
@@ -1154,7 +1262,7 @@ export default async function NewScenarioPage({
               step="0.01"
               placeholder={
                 externalBaseline.defaultAssumptions.factoringFeePct != null
-                  ? `Baz: %${(externalBaseline.defaultAssumptions.factoringFeePct * 100).toFixed(2)}`
+                  ? `Baz: %${decimal(externalBaseline.defaultAssumptions.factoringFeePct).times(100).toFixed(2)}`
                   : undefined
               }
               className={field}
@@ -1162,7 +1270,14 @@ export default async function NewScenarioPage({
           </label>
           <label className="text-xs">
             Kapasite kullanımı %
-            <input name="capacityUtilizationPct" type="number" min="0" step="0.1" className={field} />
+            <input
+              name="capacityUtilizationPct"
+              type="number"
+              min="-95"
+              max="300"
+              step="0.1"
+              className={field}
+            />
           </label>
           <label className="text-xs">
             Verim değişimi %

@@ -6,7 +6,13 @@ import { EmptyState, PageHeader, TableShell } from "@/components/ui/shell";
 import type { ChartModel, ChartTone } from "@/lib/analytics/chart";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
-import { listScenarioRuns, loadScenarioComparisonMatrix } from "@/lib/scenarios/engine";
+import { decimal, money } from "@/lib/money";
+import { istanbulDateISO } from "@/lib/reports/rules";
+import {
+  isValidScenarioUuid,
+  listScenarioRuns,
+  loadScenarioComparisonMatrix,
+} from "@/lib/scenarios/engine";
 
 export const dynamic = "force-dynamic";
 
@@ -14,21 +20,50 @@ type SP = { a?: string; b?: string; c?: string; d?: string };
 
 const SERIES_TONES: ChartTone[] = ["info", "positive", "warning", "negative"];
 
+function sanitizeParamUuid(raw: string | undefined): { valid: string | null; rejected: boolean } {
+  if (raw === undefined) return { valid: null, rejected: false };
+  const trimmed = raw.trim();
+  if (trimmed === "") return { valid: "", rejected: false };
+  if (isValidScenarioUuid(trimmed)) return { valid: trimmed, rejected: false };
+  return { valid: "", rejected: true };
+}
+
 export default async function ComparePage({ searchParams }: { searchParams: Promise<SP> }) {
   const denied = await requireRouteAccess("/scenarios/compare");
   if (denied) return denied;
 
   const sp = await searchParams;
+  const parsedA = sanitizeParamUuid(sp.a);
+  const parsedB = sanitizeParamUuid(sp.b);
+  const parsedC = sanitizeParamUuid(sp.c);
+  const parsedD = sanitizeParamUuid(sp.d);
+  const rejectedSlots = [
+    parsedA.rejected ? "a" : null,
+    parsedB.rejected ? "b" : null,
+    parsedC.rejected ? "c" : null,
+    parsedD.rejected ? "d" : null,
+  ].filter((s): s is string => Boolean(s));
+
   const pool = getPool();
   const runs = await listScenarioRuns(pool);
 
-  const defaultA = sp.a ?? runs[0]?.id ?? "";
-  const defaultB = sp.b ?? (runs[1]?.id && runs[1].id !== defaultA ? runs[1].id : "");
-  const selectedIds = [defaultA, defaultB, sp.c ?? "", sp.d ?? ""].filter(Boolean);
+  const defaultA = parsedA.valid === null ? (runs[0]?.id ?? "") : parsedA.valid;
+  const defaultB =
+    parsedB.valid === null
+      ? runs[1]?.id && runs[1].id !== defaultA
+        ? runs[1].id
+        : ""
+      : parsedB.valid;
+  const selectedIds = [
+    defaultA,
+    defaultB,
+    parsedC.valid ?? "",
+    parsedD.valid ?? "",
+  ].filter((id) => isValidScenarioUuid(id));
 
   const matrix = await loadScenarioComparisonMatrix(pool, selectedIds);
   const compared = matrix.runs;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = istanbulDateISO();
 
   const useWeeklyAxis = compared.some((r) => r.weeks.length > 0);
   const compareChartModel: ChartModel = {
@@ -89,16 +124,67 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
         }
       />
 
+      {rejectedSlots.length > 0 ? (
+        <div
+          data-testid="compare-invalid-uuid-banner"
+          role="alert"
+          className="border p-2.5 text-xs"
+          style={{
+            background: "var(--surface-2)",
+            borderColor: "var(--warn)",
+            borderRadius: "var(--radius)",
+            color: "var(--text-1)",
+          }}
+        >
+          Geçersiz senaryo kimliği parametresi ({rejectedSlots.join(", ")}) yok sayıldı.
+        </div>
+      ) : null}
+
+      {matrix.hasStaleRun || matrix.hasBaselineMismatch ? (
+        <div
+          data-testid="compare-freshness-warning"
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
+          style={{
+            background: "var(--surface-2)",
+            borderColor: "var(--warn)",
+            borderRadius: "var(--radius)",
+            color: "var(--text-1)",
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="amber" dot>
+              {matrix.hasBaselineMismatch ? "Farklı Baz Kesitleri" : "Kaynak Veri Güncellendi (Bayat Baz)"}
+            </Badge>
+            <span>
+              {matrix.hasBaselineMismatch
+                ? "Seçili senaryolar farklı baz veri kesitleri üzerinde çalıştırılmış; birebir kıyas için güncel bazda yeniden simüle edin."
+                : "Seçili senaryolardan en az birinin çalıştırılmasından sonra kaynak veri güncellendi."}
+            </span>
+          </div>
+          <Link href="/scenarios" className="button-ghost px-2.5 py-1 text-xs">
+            Güncel Bazda Çalıştır →
+          </Link>
+        </div>
+      ) : null}
+
       <Panel title="KARŞILAŞTIRILACAK SENARYOLARI SEÇİN (EN FAZLA 4 ÇALIŞMA)">
         <form method="get" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
           {(["a", "b", "c", "d"] as const).map((slot, idx) => {
-            const defVal = slot === "a" ? defaultA : slot === "b" ? defaultB : sp[slot] ?? "";
+            const defVal =
+              slot === "a"
+                ? defaultA
+                : slot === "b"
+                  ? defaultB
+                  : slot === "c"
+                    ? parsedC.valid ?? ""
+                    : parsedD.valid ?? "";
             return (
               <select key={slot} name={slot} defaultValue={defVal} className="field-control p-2 text-xs">
                 <option value="">{`${String.fromCharCode(65 + idx)} Senaryosu (${idx < 2 ? "Ana" : "Opsiyonel"})`}</option>
                 {runs.map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.name} · {r.is_unified_13w ? "13H" : "Aylık"} · {r.run_at}
+                    {r.name} · {r.is_unified_13w ? "13H" : "Aylık"} · {r.is_stale ? "Bayat Baz" : "Güncel"} · {r.run_at}
                   </option>
                 ))}
               </select>
@@ -155,6 +241,21 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
                 <tbody>
                   {[
                     {
+                      label: "Baz Veri Tazeliği",
+                      render: (c: (typeof compared)[number]) => (
+                        <div className="inline-flex flex-wrap justify-end gap-1">
+                          <Badge tone={c.isStale ? "amber" : "green"} dot>
+                            {c.isStale ? "Bayat Baz" : "Güncel Baz"}
+                          </Badge>
+                          {c.missingFxCurrencies.length > 0 ? (
+                            <Badge tone="red">
+                              Kur Eksik: {c.missingFxCurrencies.join(", ")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      ),
+                    },
+                    {
                       label: "Baz Final Kasa",
                       render: (c: (typeof compared)[number]) => fmtTL(c.baselineFinalCash),
                     },
@@ -165,7 +266,15 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
                     {
                       label: "Net Kasa Farkı (Δ)",
                       render: (c: (typeof compared)[number]) => (
-                        <span className={(c.finalDelta ?? 0) < 0 ? "text-neg font-semibold" : "text-pos font-semibold"}>
+                        <span
+                          className={
+                            c.finalDelta == null
+                              ? "text-tone-3"
+                              : c.finalDelta < 0
+                                ? "text-neg font-semibold"
+                                : "text-pos font-semibold"
+                          }
+                        >
                           {fmtTL(c.finalDelta)}
                         </span>
                       ),
@@ -258,7 +367,9 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
                         return c.monthlyLines.find((m) => m.monthStart === pk)?.scenarioClosing ?? null;
                       });
                       const diffBA =
-                        vals.length >= 2 && vals[0] != null && vals[1] != null ? vals[1] - vals[0] : null;
+                        vals.length >= 2 && vals[0] != null && vals[1] != null
+                          ? money(decimal(vals[1]).minus(decimal(vals[0])))
+                          : null;
                       return (
                         <tr
                           key={pk}
