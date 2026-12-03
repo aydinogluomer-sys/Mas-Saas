@@ -1,5 +1,14 @@
 import Link from "@/components/ui/app-link";
+import {
+  CanonicalContextStrip,
+  formatEntityScopeLabel,
+} from "@/components/overview/canonical-context-strip";
 import { getPool } from "@/lib/db";
+import { getActiveEntityScope } from "@/lib/entities/engine";
+import {
+  loadCanonicalDecisionConfidence,
+  loadCanonicalTreasuryCashKpi,
+} from "@/lib/metrics/canonical-kpis";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import { ANALYSES } from "@/lib/analytics/registry";
 import {
@@ -108,9 +117,16 @@ const SNAPSHOT_SERIES_META: Array<{
 ];
 
 const COMPARISON_MODES: PeriodComparison[] = ["mom", "qoq", "yoy"];
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_MONTH_RE = /^\d{4}-\d{2}$/;
 
 interface AnalysisPageProps {
-  searchParams?: Promise<{ comparison?: string }>;
+  searchParams?: Promise<{
+    comparison?: string;
+    asOf?: string;
+    from?: string;
+    to?: string;
+  }>;
 }
 
 export default async function AnalysisPage({ searchParams }: AnalysisPageProps) {
@@ -119,9 +135,11 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
   const sp = (await searchParams) ?? {};
   const comparison: PeriodComparison =
     sp.comparison === "qoq" || sp.comparison === "yoy" ? sp.comparison : "mom";
+  const asOf = sp.asOf && ISO_DAY_RE.test(sp.asOf) ? sp.asOf : istanbulDateISO();
+  const fromMonth = sp.from && ISO_MONTH_RE.test(sp.from.slice(0, 7)) ? sp.from.slice(0, 7) : undefined;
+  const toMonth = sp.to && ISO_MONTH_RE.test(sp.to.slice(0, 7)) ? sp.to.slice(0, 7) : undefined;
 
   const pool = getPool();
-  const asOf = istanbulDateISO();
 
   const [
     insights,
@@ -134,8 +152,11 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
     histMaturityOutflow,
     histLoanRemaining,
     histDecisionConfidence,
+    scope,
+    decisionConfidence,
+    treasuryCash,
   ] = await Promise.all([
-    loadInsightsHubBundle(pool, asOf, comparison),
+    loadInsightsHubBundle(pool, asOf, comparison, { from: fromMonth, to: toMonth }),
     runVarianceDecomposition(pool, asOf),
     runParetoConcentration(pool, asOf),
     runAgeingDistribution(pool, "sales", asOf),
@@ -145,6 +166,17 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
     loadMetricHistory(pool, "maturity_outflow", 90),
     loadMetricHistory(pool, "loan_remaining", 90),
     loadMetricHistory(pool, "decision_confidence", 90),
+    getActiveEntityScope(pool),
+    loadCanonicalDecisionConfidence(pool),
+    loadCanonicalTreasuryCashKpi(pool).catch(() => ({
+      availableNowTry: null,
+      accountCountTry: 0,
+      unknownOpeningCountTry: 0,
+      unknownCashAccountCount: 0,
+      cashSourceStatus: "SOURCE_UNAVAILABLE" as const,
+      legacyUnverified: false,
+      foreignBuckets: [],
+    })),
   ]);
 
   const metricHistoryMap: Record<string, MetricSnapshotRow[]> = {
@@ -207,6 +239,36 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
     : `Envanter hariç (DSO − DPO) · ${liveWc.dioUnmeasurableReason ?? "DIO ölçülemez"}`;
 
   const hasRollingData = rollingTrendChart.series.some((s) => s.points.some((p) => p.value != null));
+  const enrichedRollingChart = {
+    ...rollingTrendChart,
+    scopeLabel: formatEntityScopeLabel(scope),
+    confidenceTier: decisionConfidence.tier,
+  };
+
+  const buildComparisonHref = (nextComp: PeriodComparison) => {
+    const qs = new URLSearchParams({ comparison: nextComp });
+    if (sp.asOf && ISO_DAY_RE.test(sp.asOf)) qs.set("asOf", asOf);
+    if (fromMonth) qs.set("from", fromMonth);
+    if (toMonth) qs.set("to", toMonth);
+    return `/insights/analysis?${qs.toString()}`;
+  };
+
+  const buildPopExportHref = (format: "csv" | "xlsx") => {
+    const qs = new URLSearchParams({
+      analysis: "period_over_period",
+      comparison,
+      asOf,
+      format,
+    });
+    if (fromMonth) qs.set("from", fromMonth);
+    if (toMonth) qs.set("to", toMonth);
+    return `/api/analytics/export?${qs.toString()}`;
+  };
+
+  const periodContextLabel =
+    fromMonth || toMonth
+      ? `${fromMonth ?? "Başlangıç"} → ${toMonth ?? asOf.slice(0, 7)} (${COMPARISON_LABEL[comparison]})`
+      : `90G Köprü · 6A Rolling · ${COMPARISON_LABEL[comparison]}`;
 
   return (
     <>
@@ -214,6 +276,17 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
         title="Analiz Merkezi"
         subtitle={`${Object.keys(ANALYSES).length} adlandırılmış analiz · 11 adımlı CFO nakit köprüsü, MoM/QoQ/YoY varyans ve canlı CCC`}
         meta={<Badge tone="green" dot>deterministik</Badge>}
+      />
+
+      <CanonicalContextStrip
+        scope={scope}
+        asOf={asOf}
+        periodLabel={periodContextLabel}
+        currencyPolicyLabel="TRY Baz + TCMB Spot Konsolide (Döviz 1:1 Toplanmaz)"
+        filterLabel={`Karşılaştırma: ${comparison.toUpperCase()}${fromMonth || toMonth ? ` · ${fromMonth ?? "*"}..${toMonth ?? "*"}` : ""}`}
+        confidenceTier={decisionConfidence.tier}
+        confidenceScore={decisionConfidence.score}
+        unknownOpeningCount={treasuryCash.unknownCashAccountCount}
       />
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
@@ -329,7 +402,7 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
         {!hasRollingData ? (
           <EmptyState>6 aylık hareketli trend için yeterli aylık nakit akışı gözlemi bulunmuyor.</EmptyState>
         ) : (
-          <AnalyticsChart model={rollingTrendChart} kind="line" defaultPeriod="6m" />
+          <AnalyticsChart model={enrichedRollingChart} kind="line" defaultPeriod="6m" />
         )}
       </Panel>
 
@@ -394,11 +467,11 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
         title={`DÖNEMSEL VARYANS KARŞILAŞTIRMA — ${COMPARISON_LABEL[comparison].toUpperCase()}`}
         subtitle={`Kaynak: ${insights.popSourceLabel} · MoM (Aylık), QoQ (Çeyreklik) ve YoY (Yıllık) karşılaştırma`}
         right={
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {COMPARISON_MODES.map((m) => (
               <Link
                 key={m}
-                href={`/insights/analysis?comparison=${m}`}
+                href={buildComparisonHref(m)}
                 style={{
                   background: comparison === m ? "var(--text-1)" : "var(--surface-2)",
                   color: comparison === m ? "var(--surface-1)" : "var(--text-1)",
@@ -409,6 +482,22 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
                 {m.toUpperCase()}
               </Link>
             ))}
+            <a
+              href={buildPopExportHref("csv")}
+              download
+              data-no-nav-skeleton="true"
+              className="button-ghost px-2 py-1 text-[11px]"
+            >
+              CSV
+            </a>
+            <a
+              href={buildPopExportHref("xlsx")}
+              download
+              data-no-nav-skeleton="true"
+              className="button-ghost px-2 py-1 text-[11px]"
+            >
+              Excel
+            </a>
           </div>
         }
       >

@@ -7,16 +7,27 @@ import {
   type AgingBucketItem,
   type DonutSlice,
 } from "@/components/charts/editorial-cockpit-charts";
+import {
+  CanonicalContextStrip,
+  formatEntityScopeLabel,
+} from "@/components/overview/canonical-context-strip";
 import { fmtTL, Panel } from "@/components/ui/panel";
 import { KpiCard, PageHeader, TableShell } from "@/components/ui/shell";
 import type { ChartModel } from "@/lib/analytics/chart";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
+import { getActiveEntityScope } from "@/lib/entities/engine";
 import { loadFinanceDashboard } from "@/lib/financing/engine";
 import { loadLatestTryFxRateMap } from "@/lib/financing/fx-consolidation";
 import { isMissingSchemaError } from "@/lib/ledger/accounts";
+import {
+  consolidateCanonicalBucketsTry,
+  loadCanonicalDecisionConfidence,
+  loadCanonicalPayablesKpi,
+  loadCanonicalReceivablesKpi,
+} from "@/lib/metrics/canonical-kpis";
 import { decimal, intOrNull, money, moneyOrNull, rateOrNull } from "@/lib/money";
-import { formatMoney } from "@/lib/money-format";
+import { formatForeignBucketNote, formatMoney } from "@/lib/money-format";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import { loadUnknownOpeningAccountCount } from "@/lib/treasury/engine";
 
@@ -53,97 +64,126 @@ export default async function FinanceSummaryPage() {
   if (denied) return denied;
   const pool = getPool();
   const today = istanbulDateISO();
-  const [{ summary, months }, unknownOpening, wcRes, liveWcRes, facilitiesRes, covenantsRes, fxMap] =
-    await Promise.all([
-      loadFinanceDashboard(pool, today),
-      loadUnknownOpeningAccountCount(pool),
-      pool.query<{
-        ym: string;
-        period_start: string;
-        receivables_open: string;
-        payables_open: string;
-        net_working_capital_ex_inventory: string;
+  const [
+    { summary, months },
+    unknownOpening,
+    wcRes,
+    liveWcRes,
+    facilitiesRes,
+    covenantsRes,
+    fxMap,
+    scope,
+    decisionConfidence,
+    canonicalReceivables,
+    canonicalPayables,
+  ] = await Promise.all([
+    loadFinanceDashboard(pool, today),
+    loadUnknownOpeningAccountCount(pool),
+    pool.query<{
+      ym: string;
+      period_start: string;
+      receivables_open: string;
+      payables_open: string;
+      net_working_capital_ex_inventory: string;
+      dso_days: string | null;
+      dpo_days: string | null;
+      dio_days: string | null;
+      cash_cycle_excluding_inventory: string | null;
+      cash_inflow_try: string;
+      cash_outflow_try: string;
+      cash_net_try: string;
+      foreign_invoice_count: number;
+      foreign_cash_tx_count: number;
+    }>(
+      `select to_char(period_start, 'YYYY-MM') as ym,
+              to_char(period_start, 'YYYY-MM-DD') as period_start,
+              receivables_open::text,
+              payables_open::text,
+              net_working_capital_ex_inventory::text,
+              dso_days::text,
+              dpo_days::text,
+              dio_days::text,
+              cash_cycle_excluding_inventory::text,
+              cash_inflow_try::text,
+              cash_outflow_try::text,
+              cash_net_try::text,
+              foreign_invoice_count,
+              foreign_cash_tx_count
+         from public.working_capital_monthly_v
+        order by period_start desc
+        limit 12`,
+    ),
+    pool
+      .query<{
         dso_days: string | null;
         dpo_days: string | null;
         dio_days: string | null;
-        cash_cycle_excluding_inventory: string | null;
-        cash_inflow_try: string;
-        cash_outflow_try: string;
-        cash_net_try: string;
-        foreign_invoice_count: number;
-        foreign_cash_tx_count: number;
+        cash_conversion_cycle_days: string | null;
       }>(
-        `select to_char(period_start, 'YYYY-MM') as ym,
-                to_char(period_start, 'YYYY-MM-DD') as period_start,
-                receivables_open::text,
-                payables_open::text,
-                net_working_capital_ex_inventory::text,
-                dso_days::text,
+        `select dso_days::text,
                 dpo_days::text,
                 dio_days::text,
-                cash_cycle_excluding_inventory::text,
-                cash_inflow_try::text,
-                cash_outflow_try::text,
-                cash_net_try::text,
-                foreign_invoice_count,
-                foreign_cash_tx_count
-           from public.working_capital_monthly_v
-          order by period_start desc
-          limit 12`,
-      ),
-      pool
-        .query<{
-          dso_days: string | null;
-          dpo_days: string | null;
-          dio_days: string | null;
-          cash_conversion_cycle_days: string | null;
-        }>(
-          `select dso_days::text,
-                  dpo_days::text,
-                  dio_days::text,
-                  cash_conversion_cycle_days::text
-             from public.working_capital_metrics
-            limit 1`,
-        )
-        .catch((err: unknown) => {
-          if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
-          throw err;
-        }),
-      pool
-        .query<{
-          currency: string;
-          status: string;
-          limit_amount: string;
-          drawn_amount: string;
-          available_amount: string;
-        }>(
-          `select currency,
-                  status,
-                  limit_amount::text,
-                  drawn_amount::text,
-                  available_amount::text
-             from public.credit_facility_utilization
-            where status = 'active'`,
-        )
-        .catch((err: unknown) => {
-          if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
-          throw err;
-        }),
-      pool
-        .query<{
-          status: string;
-          last_test_result: string | null;
-        }>(
-          `select status, last_test_result
-             from public.covenant_records
-            where status = 'active'`,
-        )
-        .catch((err: unknown) => {
-          if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
-          throw err;
-        }),
-      loadLatestTryFxRateMap(pool, today).catch(() => new Map()),
-    ]);
+                cash_conversion_cycle_days::text
+           from public.working_capital_metrics
+          limit 1`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+        throw err;
+      }),
+    pool
+      .query<{
+        currency: string;
+        status: string;
+        limit_amount: string;
+        drawn_amount: string;
+        available_amount: string;
+      }>(
+        `select currency,
+                status,
+                limit_amount::text,
+                drawn_amount::text,
+                available_amount::text
+           from public.credit_facility_utilization
+          where status = 'active'`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+        throw err;
+      }),
+    pool
+      .query<{
+        status: string;
+        last_test_result: string | null;
+      }>(
+        `select status, last_test_result
+           from public.covenant_records
+          where status = 'active'`,
+      )
+      .catch((err: unknown) => {
+        if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };
+        throw err;
+      }),
+    loadLatestTryFxRateMap(pool, today).catch(() => new Map()),
+    getActiveEntityScope(pool),
+    loadCanonicalDecisionConfidence(pool),
+    loadCanonicalReceivablesKpi(pool).catch(() => ({
+      tryTotal: 0,
+      tryCount: 0,
+      totalCount: 0,
+      overdueCount: 0,
+      overdueTryTotal: 0,
+      foreignBuckets: [],
+    })),
+    loadCanonicalPayablesKpi(pool).catch(() => ({
+      tryTotal: 0,
+      tryCount: 0,
+      totalCount: 0,
+      overdueCount: 0,
+      overdueTryTotal: 0,
+      foreignBuckets: [],
+    })),
+  ]);
 
   const liveWc = liveWcRes.rows[0] ?? null;
   const liveDsoDays = rateOrNull(liveWc?.dso_days);
@@ -231,6 +271,9 @@ export default async function FinanceSummaryPage() {
     timeDirection: "forward",
     preferredView: "stacked",
     summaryMode: "sum",
+    currencyCode: "CONSOLIDATED",
+    confidenceTier: decisionConfidence.tier,
+    scopeLabel: formatEntityScopeLabel(scope),
     minimumVisibleSeries: ["check", "loan_installment"],
     sourceLabel: "Çekler ve kredi taksitleri",
     sourceHref: "/finance/maturities",
@@ -241,16 +284,28 @@ export default async function FinanceSummaryPage() {
       label: kind === "check" ? "Çek / Senet" : "Kredi taksiti",
       tone: kind === "check" ? "warning" : "negative",
       format: "currency",
-      points: chartMonthKeys.map((month) => ({
-        key: month.slice(0, 7),
-        label: month.slice(0, 7),
-        value: money(
-          months
-            .filter((row) => row.kind === kind && row.direction === "outflow" && row.monthStart === month)
-            .reduce((acc, row) => acc.plus(row.knownAmount), decimal(0)),
-        ),
-        href: "/finance/maturities",
-      })),
+      points: chartMonthKeys.map((month) => {
+        const matchingRows = months.filter(
+          (row) => row.kind === kind && row.direction === "outflow" && row.monthStart === month,
+        );
+        const totalCount = matchingRows.reduce((s, r) => s + r.count, 0);
+        const unresolvedCount = matchingRows.reduce(
+          (s, r) => s + r.missingCount + (r.missingFxCount ?? 0),
+          0,
+        );
+        const allUnknown = totalCount > 0 && unresolvedCount >= totalCount;
+        return {
+          key: month.slice(0, 7),
+          label: month.slice(0, 7),
+          value: allUnknown
+            ? null
+            : money(matchingRows.reduce((acc, row) => acc.plus(row.knownAmount), decimal(0))),
+          href: "/finance/maturities",
+          meta: {
+            unknownAmountCount: unresolvedCount,
+          },
+        };
+      }),
     })),
   };
 
@@ -269,8 +324,21 @@ export default async function FinanceSummaryPage() {
     .reduce((acc, r) => acc.plus(r.knownAmount), decimal(0));
   const checkOutflowTry = money(checkOutflowTotal);
 
-  const arOpenVal = latestWc ? latestWc.receivablesOpen : 0;
-  const apOpenVal = latestWc ? latestWc.payablesOpen : 0;
+  const arConsolidated = consolidateCanonicalBucketsTry(
+    canonicalReceivables.tryTotal,
+    canonicalReceivables.foreignBuckets,
+    fxMap,
+  );
+  const apConsolidated = consolidateCanonicalBucketsTry(
+    canonicalPayables.tryTotal,
+    canonicalPayables.foreignBuckets,
+    fxMap,
+  );
+  const arForeignNote = formatForeignBucketNote(canonicalReceivables.foreignBuckets);
+  const apForeignNote = formatForeignBucketNote(canonicalPayables.foreignBuckets);
+
+  const arOpenVal = arConsolidated.consolidatedTry ?? canonicalReceivables.tryTotal;
+  const apOpenVal = apConsolidated.consolidatedTry ?? canonicalPayables.tryTotal;
   const portfolioTotalTry = money(
     decimal(arOpenVal)
       .plus(apOpenVal)
@@ -283,16 +351,20 @@ export default async function FinanceSummaryPage() {
       key: "ar-open",
       label: "Açık Alacak",
       value: arOpenVal,
-      formattedValue: latestWc ? fmtTL(arOpenVal) : "—",
-      sublabel: latestWc ? `${latestWc.ym} dönemi` : "Dönem verisi bekleniyor",
+      formattedValue: fmtTL(arOpenVal),
+      sublabel: arForeignNote
+        ? `TRY: ${fmtTL(canonicalReceivables.tryTotal)} · ${arForeignNote}`
+        : `${canonicalReceivables.totalCount} açık satış faturası`,
       tone: "pos",
     },
     {
       key: "ap-open",
       label: "Açık Ticari Borç",
       value: apOpenVal,
-      formattedValue: latestWc ? fmtTL(apOpenVal) : "—",
-      sublabel: latestWc ? `${latestWc.ym} dönemi` : "Dönem verisi bekleniyor",
+      formattedValue: fmtTL(apOpenVal),
+      sublabel: apForeignNote
+        ? `TRY: ${fmtTL(canonicalPayables.tryTotal)} · ${apForeignNote}`
+        : `${canonicalPayables.totalCount} açık alış faturası`,
       tone: "warn",
     },
     {
@@ -388,6 +460,17 @@ export default async function FinanceSummaryPage() {
             </Link>
           </div>
         }
+      />
+
+      <CanonicalContextStrip
+        scope={scope}
+        asOf={today}
+        periodLabel="30G · 6A · 24A Borç Ufku"
+        currencyPolicyLabel="TRY Baz + TCMB Spot Konsolide (Döviz 1:1 Toplanmaz)"
+        filterLabel="Aktif Kredi, Çek & Açık Cari"
+        confidenceTier={decisionConfidence.tier}
+        confidenceScore={decisionConfidence.score}
+        unknownOpeningCount={unknownOpening.totalUnknown}
       />
 
       {unknownOpening.totalUnknown > 0 ? (

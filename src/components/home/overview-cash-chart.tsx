@@ -1,33 +1,76 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ArrowUpRight, BarChart3, Coins, TrendingUp } from "lucide-react";
 import Link from "@/components/ui/app-link";
 import { AnalyticsChart } from "@/components/charts/analytics-chart";
 import type {
   OverviewChartCurrency,
+  OverviewChartCurrencyMode,
   OverviewCurrencyChartBundle,
 } from "@/lib/home/overview-snapshot";
 
+export type OverviewChartsMap = Record<OverviewChartCurrency, OverviewCurrencyChartBundle> &
+  Partial<Record<"GBP", OverviewCurrencyChartBundle>>;
+
 interface OverviewCashChartProps {
-  chartsByCurrency: Record<OverviewChartCurrency, OverviewCurrencyChartBundle>;
+  chartsByCurrency: OverviewChartsMap;
   fxRateSummary: string | null;
+  defaultCurrency?: OverviewChartCurrencyMode;
 }
 
-const CURRENCY_TABS: Array<{ key: OverviewChartCurrency; label: string; short: string }> = [
+const CURRENCY_TABS: Array<{ key: OverviewChartCurrencyMode; label: string; short: string }> = [
   { key: "CONSOLIDATED", label: "Konsolide ₺", short: "TCMB" },
   { key: "TRY", label: "TRY ₺", short: "TL" },
   { key: "USD", label: "USD $", short: "USD" },
   { key: "EUR", label: "EUR €", short: "EUR" },
 ];
 
-export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewCashChartProps) {
-  const [currency, setCurrency] = useState<OverviewChartCurrency>("CONSOLIDATED");
+const ALL_CURRENCY_OPTIONS: Array<{ key: OverviewChartCurrencyMode; label: string }> = [
+  { key: "CONSOLIDATED", label: "Konsolide ₺ (TCMB)" },
+  { key: "TRY", label: "TRY ₺" },
+  { key: "USD", label: "USD $" },
+  { key: "EUR", label: "EUR €" },
+  { key: "GBP", label: "GBP £" },
+];
+
+const VALID_CURRENCIES = new Set<OverviewChartCurrencyMode>([
+  "CONSOLIDATED",
+  "TRY",
+  "USD",
+  "EUR",
+  "GBP",
+]);
+
+export function OverviewCashChart({
+  chartsByCurrency,
+  fxRateSummary,
+  defaultCurrency = "CONSOLIDATED",
+}: OverviewCashChartProps) {
+  const [currency, setCurrency] = useState<OverviewChartCurrencyMode>(defaultCurrency);
   const [lens, setLens] = useState<"pressure" | "balance">("pressure");
   const baseId = useId();
   const pressureTabId = `${baseId}-tab-pressure`;
   const balanceTabId = `${baseId}-tab-balance`;
   const panelId = `${baseId}-tabpanel`;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const raw = new URL(window.location.href).searchParams.get("chartCurrency")?.toUpperCase();
+    if (raw && VALID_CURRENCIES.has(raw as OverviewChartCurrencyMode)) {
+      setCurrency(raw as OverviewChartCurrencyMode);
+    }
+  }, []);
+
+  const selectCurrency = (next: OverviewChartCurrencyMode) => {
+    setCurrency(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (next === "CONSOLIDATED") url.searchParams.delete("chartCurrency");
+      else url.searchParams.set("chartCurrency", next);
+      window.history.replaceState(window.history.state, "", url);
+    }
+  };
 
   const bundle = chartsByCurrency[currency] ?? chartsByCurrency.CONSOLIDATED;
   const activeModel = lens === "pressure" ? bundle.pressureChart : bundle.balanceChart;
@@ -125,7 +168,7 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => setCurrency(tab.key)}
+                  onClick={() => selectCurrency(tab.key)}
                   aria-pressed={active}
                   className="rounded-[6px] px-2.5 py-1 text-[11.5px] font-semibold transition-[background-color,color] duration-75"
                   style={{
@@ -138,6 +181,24 @@ export function OverviewCashChart({ chartsByCurrency, fxRateSummary }: OverviewC
               );
             })}
           </div>
+
+          <select
+            aria-label="Para birimi kovası (GBP dahil)"
+            value={currency}
+            onChange={(e) => selectCurrency(e.target.value as OverviewChartCurrencyMode)}
+            className="rounded-[7px] border px-2 py-1 font-mono text-[11px] font-semibold"
+            style={{
+              borderColor: "var(--line)",
+              background: "var(--surface-1)",
+              color: "var(--text-2)",
+            }}
+          >
+            {ALL_CURRENCY_OPTIONS.map((opt) => (
+              <option key={opt.key} value={opt.key}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
 
           <Link
             href={lens === "pressure" ? "/payments" : "/cashflow"}

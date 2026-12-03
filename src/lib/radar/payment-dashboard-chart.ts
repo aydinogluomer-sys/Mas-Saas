@@ -10,6 +10,7 @@ export function paymentDashboardChart(
   criticalThreshold: number | undefined,
   options?: {
     currencyLabel?: string;
+    currencyCode?: ChartModel["currencyCode"];
     unconvertibleCount?: number;
   },
 ): ChartModel {
@@ -33,6 +34,7 @@ export function paymentDashboardChart(
     timeDirection: "forward",
     preferredView: "stacked",
     summaryMode: "sum",
+    currencyCode: options?.currencyCode,
     minimumVisibleSeries: [...statuses],
     availableGranularities: ["day", "week", "month"],
     defaultGranularityByPeriod: { "3m": "day", "6m": "week", "12m": "month", "24m": "month", all: "month" },
@@ -59,8 +61,15 @@ export function paymentDashboardChart(
       points: dates.flatMap((date) => {
         const rows = (byDate.get(date) ?? []).filter((row) => row.status === status);
         if (!rows.length) return [];
-        const knownCount = rows.reduce((sum, row) => sum + row.count - row.unknownCount, 0);
-        const value = knownCount ? amount(rows) : null;
+        const knownCount = rows.reduce(
+          (sum, row) =>
+            sum +
+            (row.knownCount !== undefined
+              ? row.knownCount
+              : Math.max(0, row.count - row.unknownCount - (row.foreignCurrencyCount ?? 0))),
+          0,
+        );
+        const value = knownCount > 0 ? amount(rows) : null;
         const meta: PaymentPressurePointMeta = {
           overdueCount: status === "overdue" ? count(rows) : 0,
           partialCount: status === "partial" ? count(rows) : 0,

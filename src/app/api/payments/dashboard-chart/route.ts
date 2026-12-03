@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPool } from "@/lib/db";
 import { requireApiSession } from "@/lib/auth";
+import { APP_ROLES, canSeeRoute } from "@/lib/authz/matrix";
 import { apiError, withApiHandler } from "@/lib/api-response";
 import { CORRELATION_HEADER } from "@/lib/correlation";
 import { istanbulDateISO } from "@/lib/reports/rules";
@@ -12,7 +13,12 @@ export const dynamic = "force-dynamic";
 
 function parseCurrencyMode(raw: string | null): DashboardCurrencyMode {
   const normalized = (raw ?? "TRY").trim().toUpperCase();
-  if (normalized === "USD" || normalized === "EUR" || normalized === "CONSOLIDATED") {
+  if (
+    normalized === "USD" ||
+    normalized === "EUR" ||
+    normalized === "GBP" ||
+    normalized === "CONSOLIDATED"
+  ) {
     return normalized;
   }
   return "TRY";
@@ -46,6 +52,12 @@ export async function GET(request: Request) {
   return withApiHandler(request, async ({ requestId }) => {
     const user = await requireApiSession();
     if (!user) return apiError(401, "Yetkisiz.", { code: "unauthorized", requestId });
+    if (
+      !(APP_ROLES as readonly string[]).includes(user.role) ||
+      !canSeeRoute(user.role, "/payments")
+    ) {
+      return apiError(403, "Bu işlem için yetkiniz yok.", { code: "forbidden", requestId });
+    }
 
     const url = new URL(request.url);
     const currencyMode = parseCurrencyMode(url.searchParams.get("currency"));
@@ -69,6 +81,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       paymentDashboardChart(buckets, today, criticalThreshold, {
         currencyLabel,
+        currencyCode: currencyMode,
         unconvertibleCount: unconvertibleForeignCount,
       }),
       {

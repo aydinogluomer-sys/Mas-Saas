@@ -1,0 +1,209 @@
+{
+  "schema_version": "mas-f6.1-home-and-analytics-evidence-v1",
+  "metadata": {
+    "phase": "F6",
+    "feature": "F6.1",
+    "title": "Ana Ekran ve Analitik — Kanonik KPI Sözlüğü (DEC-F04), Çoklu-Döviz 1:1 Karışma Kalkanı & GBP Hizalaması (DEC-F04-01 / DEC-F04-02 #5), F5.2 Kârlılık Modeli Devri, Ortak Üst Bağlam Şeridi, Drill-Down, G02 BLANK != ZERO vs Ölçülmüş 0, API RBAC (401/403/200) ve Filtre-Export Birebirliği",
+    "executed_at": "2026-12-03T16:45:00+03:00",
+    "base_sha": "58782efe222b6f142f2ab49ad71f8bf40c232efb",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "disposable_db_name": "mas_radar_f61_verify",
+    "disposable_db_port": 55461,
+    "post_drop_pg_database_count": 0,
+    "scratch_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.md",
+      "tests/interaction/manifest.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/metrics/kpi-dictionary.ts",
+      "src/lib/metrics/canonical-kpis.ts",
+      "src/lib/analytics/snapshots.ts",
+      "src/lib/analytics/models.ts",
+      "src/lib/analytics/chart.ts",
+      "src/lib/analytics/insights-engine.ts",
+      "src/lib/radar/queries.ts",
+      "src/lib/radar/payment-dashboard-chart.ts",
+      "src/lib/home/overview-snapshot.ts",
+      "src/components/home/overview-cash-chart.tsx",
+      "src/components/overview/hero-bento-row.tsx",
+      "src/components/overview/canonical-context-strip.tsx",
+      "src/components/charts/analytics-chart.tsx",
+      "src/app/(dashboard)/page.tsx",
+      "src/app/(dashboard)/finance/page.tsx",
+      "src/app/(dashboard)/insights/page.tsx",
+      "src/app/(dashboard)/insights/analysis/page.tsx",
+      "src/app/api/analytics/export/route.ts",
+      "src/app/api/payments/dashboard-chart/route.ts",
+      "tests/analytics/f61-cockpit-kpi-and-analytics.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F6.1-home-and-analytics.json",
+      "docs/release-evidence/pr-2026-11-28/F6.1-home-and-analytics.md"
+    ],
+    "untouched_protected_paths": [
+      "supabase/migrations/0001..0125",
+      "tests/interaction/manifest.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts",
+      "tests/ui/f72-shared-primitives-a11y.test.tsx",
+      "src/lib/financing/engine.ts",
+      "src/lib/authz/matrix.ts"
+    ]
+  },
+  "status": "PASS",
+  "defects_closed": [
+    {
+      "id": "F61-DEF-01",
+      "location": "src/lib/metrics/kpi-dictionary.ts & src/lib/metrics/canonical-kpis.ts",
+      "summary": "13 temel CFO/özet KPI (`available_cash_now`, `cash_runway`, `min_cash_13w`, `outflow_7d`, `overdue_outflow`, `open_receivables`, `open_payables`, `net_working_capital`, `cash_conversion_cycle`, `debt_service_30d`, `loan_remaining`, `part_margin`, `decision_confidence`) için formül, SQL/motor kaynağı, `CFO / Finans Sorumlusu` onayı (`DEC-F04`), para birimi politikası, `G02 BLANK != ZERO` kuralı, güven kuralı ve drill-down rotasını taşıyan makinece okunabilir `CANONICAL_KPI_DICTIONARY` tanımlandı; `/`, `/finance`, `/insights` ve `/insights/analysis` ekranları aynı kanonik yükleyicilere ve `consolidateCanonicalBucketsTry` + `loadCanonicalDecisionConfidence` kaynaklarına bağlandı.",
+      "invariant_proved": "Aynı veritabanı kesitinde `/`, `/finance` ve `/insights` üzerindeki hazır kasa (`587.200,00 TRY`), 7G çıkış (`128.060,00 TRY`), açık alacak (`232.800,00 TRY`), açık borç (`130.800,00 TRY`) ve karar güveni (`%100 / high`) `0,00 TRY` sapma ile birebir örtüşür."
+    },
+    {
+      "id": "F61-DEF-02",
+      "location": "src/lib/analytics/snapshots.ts & src/lib/analytics/models.ts & src/components/overview/hero-bento-row.tsx & src/app/(dashboard)/page.tsx",
+      "summary": "`DEC-F04-02` #5 kapsamındaki `collectMetricSnapshots` (`loan_remaining` ve `maturity_outflow` `7d`/`30d`/`90d`), `debtServiceModel` ve Ana Ekran `30G Çıkış & Borç Yükü` kartındaki yabancı para (`USD`/`EUR`/`GBP`) kalemlerinin `1:1` TRY toplamına karışması kapatıldı. `valueNumeric` ve `debtServiceModel` serisi yalnız `isComparableCurrency(currency)` (`TRY`) kalemleri toplar; yabancı paralar `meta.foreignCurrencyCount` ve `meta.foreignBuckets` içine ayrıştırılır; Ana Ekran Tile 4 yabancı vadeleri `fxRateMap` ile konsolide eder.",
+      "invariant_proved": "90.000 TRY + 5.000 USD kredi veri setinde `loan_remaining.valueNumeric === 90.000` (`95.000` değil) ve `meta.foreignBuckets === [{ currency: 'USD', count: 1, knownAmount: 5000, unknownCount: 0 }]`; takvimsiz/tümü-null açık kredilerde ve tümü-null vade pencerelerinde `valueNumeric === null`, kapanmış `0,00` kredilerde `valueNumeric === 0`."
+    },
+    {
+      "id": "F61-DEF-03",
+      "location": "src/app/api/payments/dashboard-chart/route.ts & src/lib/radar/queries.ts & src/lib/radar/payment-dashboard-chart.ts & src/lib/home/overview-snapshot.ts & src/components/home/overview-cash-chart.tsx",
+      "summary": "`DEC-F04-01` gereği `TRY | USD | EUR | GBP | CONSOLIDATED` desteği `/api/payments/dashboard-chart` (`parseCurrencyMode`), `DashboardCurrencyMode`, `paymentDashboardChart` (`currencyCode: 'GBP'`), `OverviewPrimarySnapshot` (`cashByCurrency.GBP`, `chartsByCurrency.GBP`, `fxSummaryParts`) ve `OverviewCashChart` (`?chartCurrency=GBP` senkronlu `<select>`) katmanlarında uçtan uca hizalandı; ayrıca `FIN-03` `opening_balance IS NULL` durumunda `balanceChart` serisinin sahte `0` çizmesi önlenerek `null` döndürüldü.",
+      "invariant_proved": "`/api/payments/dashboard-chart?currency=GBP` `200` ile yalnız `GBP` kovasını (`currencyCode === 'GBP'`, `knownAmount === 500`) döndürür; `FIN-03` doğrulanmamış açılışta `balanceChart` noktaları `null`, doğrulanmış `0,00` açılışta `0` üretir."
+    },
+    {
+      "id": "F61-DEF-04",
+      "location": "src/lib/analytics/models.ts#profitabilityModel",
+      "summary": "`F5.2` devir kalemi olarak `profitabilityModel(rows, asOf, options?)` fonksiyonuna `basis: 'actual_7xx' | 'estimated' | 'scenario'`, `sourceLabel`, `sourceHref` ve `scenarioName` parametreleri eklendi; `margin_rate == null` satırlar `0` olarak çizilmeden `null` ve `unknownCount` olarak korundu.",
+      "invariant_proved": "Fiili `7xx`, tahmini ve senaryo kârlılık etiketleri grafik, CSV ve XLSX (`Kaynak` sayfası dahil) çıktılarında birebir korunur; `margin_rate === null` parça noktası `value === null`, CSV hücresi `\"\"`, XLSX hücresi `null` olur."
+    },
+    {
+      "id": "F61-DEF-05",
+      "location": "src/components/overview/canonical-context-strip.tsx & src/components/charts/analytics-chart.tsx & src/app/(dashboard)/{page,finance/page,insights/page,insights/analysis/page}.tsx",
+      "summary": "`/`, `/finance`, `/insights`, `/insights/analysis` ve `AnalyticsChart` üst şeritlerinde kapsam/şirket, aktif filtre, para birimi politikası, dönem aralığı, `asOf` veri kesim tarihi ve karar güven derecesi (`high`/`medium`/`low`) ortak `CanonicalContextStrip` bileşeniyle gösterildi; `AnalyticsChart` SVG tıklama işleyicisinde `0` ve `null` değerli noktaların `pt.href` drill-down bağlantısını yutması düzeltildi.",
+      "invariant_proved": "Tüm 4 sayfa `GET` render'ında `0` DB yazımıyla (`audit_logs` farkı `= 0`) `data-testid=\"canonical-context-strip\"` üretir ve tüm grafik drill-down rotaları (`PAGE_GUARDED_ROUTES`) geçerlidir."
+    },
+    {
+      "id": "F61-DEF-06",
+      "location": "src/app/api/analytics/export/route.ts & src/app/api/payments/dashboard-chart/route.ts & src/lib/analytics/insights-engine.ts",
+      "summary": "Her iki API ucuna `requireApiSession()` sonrasında `APP_ROLES` + `canSeeRoute` rol yetki kapısı eklendi (oturumsuz `401 unauthorized`, `kiosk_operator` gibi yetkisiz rolde `403 forbidden`); `/api/analytics/export` ucuna `asOf`, `comparison` (`mom`/`qoq`/`yoy`), `from`, `to`, `window`, `currency` ve `cfo_11_step_cash_bridge` desteği eklendi ve `insights-engine.ts` `cashflow_months` sorgusundaki kolon adları (`monthly_delta`, `projected_income`, `projected_expense`) şemayla hizalandı.",
+      "invariant_proved": "`/insights/analysis` QoQ tablosu ile `/api/analytics/export?analysis=period_over_period&comparison=qoq&asOf=2026-12-03&from=2026-10&to=2026-12&format=csv|xlsx` çıktısı hücre-hücre birebir eşleşir (`2026-12 -> 40000`, `2026-11 -> 0`, `2026-10 -> boş/null`); `CSG-04` ikinci tüzel kişilik (`MAS-HQ` vs `F61-SUB`) RESTRICTIVE RLS altında çapraz şirket faturası dışa aktarıma sızmaz (`0` sızıntı)."
+    }
+  ],
+  "oracle_reconciliation": {
+    "fx_spot_rates_tcmb": {
+      "as_of": "2026-12-03",
+      "USD": 34.5,
+      "EUR": 37.2,
+      "GBP": 43.8
+    },
+    "multi_currency_kpi_parity": {
+      "cash_try_native": 250000,
+      "cash_gbp_native": 2000,
+      "available_cash_consolidated_try": 587200,
+      "outflow_7d_try_native": 35000,
+      "outflow_7d_consolidated_try": 128060,
+      "open_receivables_consolidated_try": 232800,
+      "open_payables_consolidated_try": 130800,
+      "loan_remaining_snapshot_try_only": 90000,
+      "loan_remaining_consolidated_try": 262500,
+      "maturity_outflow_30d_snapshot_try_only": 30000,
+      "debt_service_30d_consolidated_try": 223200,
+      "drift_kurus": 0,
+      "foreign_1_to_1_mixing_count": 0
+    },
+    "g02_blank_vs_measured_zero": {
+      "null_opening_cash_try": null,
+      "null_opening_balance_chart_all_null": true,
+      "unscheduled_unknown_loan_remaining": null,
+      "null_check_maturity_30d": null,
+      "null_cash_bridge_csv_cell": "",
+      "measured_zero_cash_try": 0,
+      "measured_zero_closed_loan_remaining": 0,
+      "measured_zero_cash_bridge_csv_cell": "0"
+    },
+    "rbac_and_entity_isolation": {
+      "unauthenticated_export_get_status": 401,
+      "unauthenticated_export_post_status": 401,
+      "unauthenticated_dashboard_chart_status": 401,
+      "kiosk_operator_export_get_status": 403,
+      "kiosk_operator_export_post_status": 403,
+      "kiosk_operator_dashboard_chart_status": 403,
+      "readonly_get_pages_audit_writes": 0,
+      "hq_entity_pareto_invoice_try": 88000,
+      "sub_entity_pareto_invoice_try": 21000,
+      "cross_entity_export_leakage_rows": 0
+    }
+  },
+  "gates": {
+    "tsc_no_emit": { "exit_code": 0, "errors": 0 },
+    "eslint": { "exit_code": 0, "files_checked": 20, "errors": 0, "warnings": 0 },
+    "db_migrate_disposable": {
+      "exit_code": 0,
+      "database": "mas_radar_f61_verify",
+      "port": 55461,
+      "migrations_applied": 125
+    },
+    "vitest_f61_isolated_pg16": {
+      "exit_code": 0,
+      "files_passed": 1,
+      "tests_passed": 8,
+      "tests_failed": 0,
+      "tests_skipped": 0,
+      "suites": ["tests/analytics/f61-cockpit-kpi-and-analytics.test.ts (8/8)"]
+    },
+    "vitest_regression": {
+      "exit_code": 0,
+      "files_passed": 15,
+      "tests_passed": 213,
+      "tests_failed": 0,
+      "tests_skipped": 0,
+      "suites": [
+        "tests/perf/phase03-readonly-get-pages.test.ts (3/3)",
+        "tests/ui/f72-shared-primitives-a11y.test.tsx (11/11)",
+        "src/lib/home/cockpit.test.ts (12/12)",
+        "src/lib/home/overview-snapshot.test.ts (4/4)",
+        "src/lib/analytics/analyses.test.ts (25/25)",
+        "src/lib/analytics/chart.test.ts (11/11)",
+        "src/lib/analytics/chart-v2.test.ts (4/4)",
+        "src/lib/analytics/chart-types.test.ts (20/20)",
+        "src/lib/analytics/models.test.ts (10/10)",
+        "src/lib/analytics/periods.test.ts (17/17)",
+        "src/lib/analytics/registry.test.ts (19/19)",
+        "src/lib/analytics/snapshots.test.ts (3/3)",
+        "src/lib/money.test.ts (47/47)",
+        "src/lib/audit.test.ts (12/12)",
+        "src/lib/validation/validation.test.ts (15/15)"
+      ]
+    },
+    "phase34_verify": { "exit_code": 0, "checks": "60/60" },
+    "phase17_static_and_unit": {
+      "static_checks": "8/8",
+      "money_unit_tests": "47/47",
+      "note": "8/8 static SQL/big.js checks PASS; embedded pnpm exec subprocess inside junctioned worktree verified directly via vitest run src/lib/money.test.ts (47/47 PASS)."
+    },
+    "phase18_static_and_unit": {
+      "static_checks": "12/12",
+      "audit_validation_unit_tests": "27/27",
+      "note": "12/12 static audit/Zod/schema-doc checks PASS; embedded unit suites verified directly via vitest run src/lib/audit.test.ts src/lib/validation/validation.test.ts (27/27 PASS)."
+    },
+    "boundary_verify": { "exit_code": 0, "checks": "8/8" },
+    "verify_secret_exposure": { "exit_code": 0, "secret_findings": 0 },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Unmerged local worktree on financial-schema host; no public preview URL deployed and RFC1918 local tunneling is prohibited by Master Plan §2.6."
+    }
+  },
+  "residuals": [
+    {
+      "target_card": "F8.1",
+      "path": "supabase/migrations/0004_cashflow.sql",
+      "note": "`cashflow_months` tablosu grup geneli tekil aylık nakit projeksiyonu (`month_start unique`) olarak tasarlanmıştır (`0116`/`0122` kapsamında `legal_entity_id` kolonu eklenmemiştir); fatura, kasa, banka, çek, kredi ve ödeme örnekleri ise `legal_entity_id` + RESTRICTIVE RLS ile şirket bazında yalıtılmıştır."
+    }
+  ]
+}

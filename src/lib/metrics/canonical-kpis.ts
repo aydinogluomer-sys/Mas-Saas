@@ -6,11 +6,28 @@
 
 import type { Pool, PoolClient } from "pg";
 import type { SourceCompletenessStatus } from "@/lib/contracts/remediation-contracts";
+import { decisionConfidenceLabel, decisionConfidenceScore } from "@/lib/data-quality/rules";
 import { DomainError } from "@/lib/domain-error";
-import { intOrNull, moneyOrNull } from "@/lib/money";
+import { decimal, intOrNull, money, moneyOrNull } from "@/lib/money";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import type { CurrencyAmountBucket } from "@/lib/money-format";
 import { gather } from "@/lib/pg-concurrency";
+import {
+  decisionConfidenceTier,
+  type DecisionConfidenceTier,
+} from "./kpi-dictionary";
+
+export {
+  CANONICAL_KPI_DICTIONARY,
+  CANONICAL_KPI_LIST,
+  decisionConfidenceTier,
+  decisionConfidenceTierLabel,
+  formatKpiTooltip,
+  getCanonicalKpiDefinition,
+  type CanonicalKpiEntry,
+  type CanonicalKpiKey,
+  type DecisionConfidenceTier,
+} from "./kpi-dictionary";
 
 type DbQueryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 
@@ -399,6 +416,7 @@ export async function loadCanonicalOutflow7dKpi(
        and i.status in ('unpaid', 'partial', 'planned', 'late')
        and i.status <> 'cancelled'
        and i.cancelled_at is null
+       and coalesce(i.direction, 'outflow') = 'outflow'
      group by i.currency
      order by (i.currency = 'TRY') desc nulls last, i.currency nulls last`,
     [todayISO],
@@ -458,5 +476,142 @@ export async function loadCanonicalKpis(
     openPayables,
     outflow7d,
   };
+}
+
+export interface CanonicalConsolidatedBucketResult {
+  consolidatedTry: number | null;
+  unratedCurrencies: string[];
+}
+
+/**
+ * F6.1 & DEC-F04-01: Consolidates pure TRY + foreign currency buckets using positive TCMB spot rates.
+ * Foreign buckets without a valid positive rate are NEVER added 1:1; they are reported in `unratedCurrencies`.
+ * If `baseTry == null` (e.g. FIN-03 missing opening balance), `consolidatedTry` stays `null` (BLANK != ZERO).
+ */
+export function consolidateCanonicalBucketsTry(
+  baseTry: number | null,
+  buckets: readonly CurrencyAmountBucket[],
+  fxRateLookup: ReadonlyMap<string, number | { rate: number }> | Record<string, number>,
+): CanonicalConsolidatedBucketResult {
+  if (baseTry == null) return { consolidatedTry: null, unratedCurrencies: [] };
+  let acc = decimal(baseTry);
+  const unrated: string[] = [];
+
+  const lookupRate = (ccy: string): number | null => {
+    const norm = ccy.trim().toUpperCase();
+    if (norm === "TRY") return 1;
+    if (fxRateLookup instanceof Map) {
+      const entry = fxRateLookup.get(norm);
+      if (typeof entry === "number") return entry > 0 ? entry : null;
+      if (entry && typeof entry === "object" && "rate" in entry) {
+        return entry.rate > 0 ? entry.rate : null;
+      }
+      return null;
+    }
+    const val = (fxRateLookup as Record<string, number | undefined>)[norm];
+    return typeof val === "number" && val > 0 ? val : null;
+  };
+
+  for (const b of buckets) {
+    if (!b.currency || b.total == null) {
+      if (b.currency) unrated.push(b.currency);
+      continue;
+    }
+    const rateVal = lookupRate(b.currency);
+    if (rateVal != null && rateVal > 0) {
+      acc = acc.plus(decimal(b.total).times(decimal(rateVal)));
+    } else {
+      unrated.push(b.currency.toUpperCase());
+    }
+  }
+  return {
+    consolidatedTry: money(acc),
+    unratedCurrencies: [...new Set(unrated)].sort(),
+  };
+}
+
+export interface CanonicalDecisionConfidenceSummary {
+  score: number;
+  tier: DecisionConfidenceTier;
+  label: "guvenli" | "kontrollu" | "riskli";
+  openReviewCount: number;
+  highOpenCount: number;
+  missingAmountCount: number;
+}
+
+/**
+ * Single-CTE read-only decision confidence summary used by `/finance`, `/insights`, and `/insights/analysis`
+ * so every screen computes the exact same confidence tier (`high` / `medium` / `low`) as `/`.
+ */
+export async function loadCanonicalDecisionConfidence(
+  db: DbQueryable,
+): Promise<CanonicalDecisionConfidenceSummary> {
+  try {
+    const res = await db.query<{
+      open_review_count: number;
+      high_open_count: number;
+      reconciliation_signal_count: number;
+      missing_amount_count: number;
+      stale_rate_count: number;
+      external_pending_count: number;
+    }>(
+      `with review_agg as (
+         select
+           count(*) filter (where status in ('open', 'rejected'))::int as open_review_count,
+           count(*) filter (where status in ('open', 'rejected') and severity in ('critical', 'high'))::int as high_open_count,
+           count(*) filter (
+             where status in ('open', 'rejected')
+               and issue_type in ('cashflow_identity_mismatch', 'continuity_break', 'month_gap')
+           )::int as reconciliation_signal_count
+         from public.mapping_reviews
+       ),
+       cap_agg as (
+         select count(*) filter (where is_stale_rate)::int as stale_rate_count
+         from public.capacity_models
+       )
+       select
+         (select open_review_count from review_agg) as open_review_count,
+         (select high_open_count from review_agg) as high_open_count,
+         (select reconciliation_signal_count from review_agg) as reconciliation_signal_count,
+         (
+           (select count(*)::int from public.payment_instances where amount is null and status in ('unpaid', 'partial', 'planned', 'late') and cancelled_at is null) +
+           (select count(*)::int from public.cashflow_lines where amount is null)
+         )::int as missing_amount_count,
+         (select stale_rate_count from cap_agg) as stale_rate_count,
+         (select count(*)::int from public.external_assumptions where review_status = 'pending_review') as external_pending_count`,
+    );
+    const row = res.rows[0];
+    const openReviewCount = intOrNull(row?.open_review_count) ?? 0;
+    const highOpenCount = intOrNull(row?.high_open_count) ?? 0;
+    const reconciliationSignalCount = intOrNull(row?.reconciliation_signal_count) ?? 0;
+    const missingAmountCount = intOrNull(row?.missing_amount_count) ?? 0;
+    const staleProductionRateCount = intOrNull(row?.stale_rate_count) ?? 0;
+    const externalPendingCount = intOrNull(row?.external_pending_count) ?? 0;
+    const score = decisionConfidenceScore({
+      openReviewCount,
+      highOpenCount,
+      reconciliationSignalCount,
+      missingAmountCount,
+      staleProductionRateCount,
+      externalPendingCount,
+    });
+    return {
+      score,
+      tier: decisionConfidenceTier(score),
+      label: decisionConfidenceLabel(score),
+      openReviewCount,
+      highOpenCount,
+      missingAmountCount,
+    };
+  } catch {
+    return {
+      score: 100,
+      tier: "high",
+      label: "guvenli",
+      openReviewCount: 0,
+      highOpenCount: 0,
+      missingAmountCount: 0,
+    };
+  }
 }
 

@@ -8,7 +8,8 @@ import type {
   OverviewPrimarySnapshot,
   OverviewSecondarySnapshot,
 } from "@/lib/home/overview-snapshot";
-import { add, money, sub, sumMoney } from "@/lib/money";
+import { formatKpiTooltip } from "@/lib/metrics/kpi-dictionary";
+import { add, decimal, money, sub, sumMoney } from "@/lib/money";
 
 const ym = (iso: string | null) => (iso ? iso.slice(0, 7) : "—");
 const addDaysIso = (iso: string, days: number) =>
@@ -124,7 +125,24 @@ export function HeroBentoRow({
   const next30OutflowMaturities = maturities.filter(
     (m) => m.dueDate >= today && m.dueDate <= next30Iso && m.direction === "outflow" && m.amount != null,
   );
-  const debtService30dTry = sumMoney(next30OutflowMaturities.map((m) => m.amount));
+  // DEC-F04-01 & DEC-F04-02: Convert foreign maturities via TCMB spot rate; NEVER sum 1:1 into TRY.
+  const convertedMaturities30d: number[] = [];
+  let unratedForeignMaturity30dCount = 0;
+  for (const m of next30OutflowMaturities) {
+    if (m.amount == null) continue;
+    const ccy = (m.currency ?? "TRY").trim().toUpperCase() || "TRY";
+    if (ccy === "TRY") {
+      convertedMaturities30d.push(money(m.amount));
+    } else {
+      const fxRate = heroPrimary.fxRateMap[ccy];
+      if (fxRate && fxRate > 0) {
+        convertedMaturities30d.push(money(decimal(m.amount).times(decimal(fxRate))));
+      } else {
+        unratedForeignMaturity30dCount += 1;
+      }
+    }
+  }
+  const debtService30dTry = sumMoney(convertedMaturities30d);
   const totalShortBurdenTry = money(add(weekOutflow.total, debtService30dTry));
   const hasCovenantBreach = heroSecondary.covenantBreachedCount > 0;
   const hasFacilityHeadroom =
@@ -150,6 +168,8 @@ export function HeroBentoRow({
     >
       {/* Tile 1: Serbest Kasa & Hareket Neti */}
       <article
+        title={formatKpiTooltip("available_cash_now")}
+        data-kpi-key="available_cash_now"
         className="card-hover command-surface flex min-w-0 flex-col justify-between border px-3.5 py-2.5"
         style={{
           borderColor: "var(--line-card)",
@@ -215,6 +235,8 @@ export function HeroBentoRow({
 
       {/* Tile 2: 13H Likidite Dip Noktası + Inline SparklineDeltaSvg (height=36) */}
       <article
+        title={formatKpiTooltip("min_cash_13w")}
+        data-kpi-key="min_cash_13w"
         className="card-hover command-surface flex min-w-0 flex-col justify-between border px-3.5 py-2.5"
         style={{
           borderColor: "var(--line-card)",
@@ -276,6 +298,8 @@ export function HeroBentoRow({
 
       {/* Tile 3: Açık Alacak vs Ticari Borç Neti */}
       <article
+        title={formatKpiTooltip("net_working_capital")}
+        data-kpi-key="net_working_capital"
         className="card-hover command-surface flex min-w-0 flex-col justify-between border px-3.5 py-2.5"
         style={{
           borderColor: "var(--line-card)",
@@ -327,6 +351,8 @@ export function HeroBentoRow({
 
       {/* Tile 4: 30 Günlük Çıkış & Borç Yükü */}
       <article
+        title={formatKpiTooltip("debt_service_30d")}
+        data-kpi-key="debt_service_30d"
         className="card-hover command-surface flex min-w-0 flex-col justify-between border px-3.5 py-2.5"
         style={{
           borderColor: "var(--line-card)",
@@ -370,7 +396,7 @@ export function HeroBentoRow({
           <span className="truncate tabular-nums">
             {hasFacilityHeadroom
               ? `Boşluk ${fmtTL(heroSecondary.facilityAvailableTry)} · 7G ${fmtTL(weekOutflow.total)}`
-              : `7G ${fmtTL(weekOutflow.total)} · Çek/Kredi ${fmtTL(debtService30dTry)}`}
+              : `7G ${fmtTL(weekOutflow.total)} · Çek/Kredi ${fmtTL(debtService30dTry)}${unratedForeignMaturity30dCount > 0 ? ` (+${unratedForeignMaturity30dCount} YP kur bekliyor)` : ""}`}
           </span>
           <Link
             href="/finance"

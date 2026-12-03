@@ -80,11 +80,21 @@ const addDays = (iso: string, days: number) =>
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export type OverviewChartCurrency = "CONSOLIDATED" | "TRY" | "USD" | "EUR";
+export type OverviewChartCurrencyMode = OverviewChartCurrency | "GBP";
+export const OVERVIEW_CHART_CURRENCIES: readonly OverviewChartCurrencyMode[] = [
+  "CONSOLIDATED",
+  "TRY",
+  "USD",
+  "EUR",
+  "GBP",
+] as const;
 
 export interface OverviewCurrencyChartBundle {
   balanceChart: ChartModel;
   pressureChart: ChartModel;
 }
+
+export type OverviewChartsByCurrency = Record<OverviewChartCurrencyMode, OverviewCurrencyChartBundle>;
 
 export interface KnownOutflowBucket {
   total: number;
@@ -241,7 +251,7 @@ export interface OverviewHeroPrimary {
   freeCashConsolidatedTry: number | null;
   freeCashTryOnly: number | null;
   fxCashTryEquivalent: number;
-  cashByCurrency: Record<"TRY" | "USD" | "EUR", number | null>;
+  cashByCurrency: Record<"TRY" | "USD" | "EUR" | "GBP", number | null>;
   unknownOpeningCount: number;
   activeAccountCount: number;
   fxRateMap: Record<string, number>;
@@ -312,7 +322,7 @@ export interface OverviewPrimarySnapshot {
   maturityMissingFxCurrencies?: string[];
   unconvertedForeignMaturityCount?: number;
   heroPrimary: OverviewHeroPrimary;
-  chartsByCurrency: Record<OverviewChartCurrency, OverviewCurrencyChartBundle>;
+  chartsByCurrency: OverviewChartsByCurrency;
 }
 
 export interface OverviewSecondarySnapshot {
@@ -335,9 +345,10 @@ function buildOverviewChartsByCurrency(params: {
   forecastRows: NonNullable<OverviewRawPrimary["forecastRows"]>;
   fxRateMap: Record<string, number>;
   freeCashConsolidatedTry: number | null;
-  cashByCurrency: Record<"TRY" | "USD" | "EUR", number | null>;
+  cashByCurrency: Record<"TRY" | "USD" | "EUR" | "GBP", number | null>;
+  unknownOpeningCount?: number;
   fallbackOpeningTry: number | null;
-}): Record<OverviewChartCurrency, OverviewCurrencyChartBundle> {
+}): OverviewChartsByCurrency {
   const {
     todayISO,
     months,
@@ -345,10 +356,15 @@ function buildOverviewChartsByCurrency(params: {
     fxRateMap,
     freeCashConsolidatedTry,
     cashByCurrency,
+    unknownOpeningCount = 0,
     fallbackOpeningTry,
   } = params;
 
-  const convert = (amount: number, rowCcy: string, target: OverviewChartCurrency): number | null => {
+  const convert = (
+    amount: number,
+    rowCcy: string,
+    target: OverviewChartCurrencyMode,
+  ): number | null => {
     if (target === "CONSOLIDATED") {
       if (rowCcy === "TRY") return amount;
       const r = fxRateMap[rowCcy];
@@ -357,7 +373,7 @@ function buildOverviewChartsByCurrency(params: {
     return rowCcy === target ? amount : null;
   };
 
-  const buildForMode = (mode: OverviewChartCurrency): OverviewCurrencyChartBundle => {
+  const buildForMode = (mode: OverviewChartCurrencyMode): OverviewCurrencyChartBundle => {
     const currencyCode = mode === "CONSOLIDATED" ? "CONSOLIDATED" : mode;
     const modeLabel =
       mode === "CONSOLIDATED"
@@ -366,7 +382,9 @@ function buildOverviewChartsByCurrency(params: {
           ? "Türk Lirası (TRY)"
           : mode === "USD"
             ? "Amerikan Doları (USD)"
-            : "Euro (EUR)";
+            : mode === "EUR"
+              ? "Euro (EUR)"
+              : "İngiliz Sterlini (GBP)";
 
     // Aggregate daily flows for this currency mode
     const byDate = new Map<
@@ -417,7 +435,7 @@ function buildOverviewChartsByCurrency(params: {
               key: m.monthStart.slice(0, 7),
               label: m.monthStart.slice(0, 7),
               value: m.expense,
-              href: "/cashflow",
+              href: `/cashflow/monthly?month=${m.monthStart.slice(0, 7)}`,
               confidence: "medium",
               freshness: todayISO,
               projectionKind: "projected",
@@ -435,7 +453,7 @@ function buildOverviewChartsByCurrency(params: {
               key: m.monthStart.slice(0, 7),
               label: m.monthStart.slice(0, 7),
               value: m.income,
-              href: "/cashflow",
+              href: `/cashflow/monthly?month=${m.monthStart.slice(0, 7)}`,
               confidence: "medium",
               freshness: todayISO,
               projectionKind: "projected",
@@ -456,7 +474,7 @@ function buildOverviewChartsByCurrency(params: {
               key: m.monthStart.slice(0, 7),
               label: m.monthStart.slice(0, 7),
               value: m.closing,
-              href: "/cashflow",
+              href: `/cashflow/monthly?month=${m.monthStart.slice(0, 7)}`,
               confidence: "medium",
               freshness: todayISO,
               projectionKind: "projected",
@@ -512,7 +530,7 @@ function buildOverviewChartsByCurrency(params: {
     for (const k of sortedKeys) {
       const bucket = byDate.get(k);
       const isOverdue = k < todayISO;
-      const href = isOverdue ? "/payments?filter=overdue" : `/payments?from=${k}&to=${k}`;
+      const href = isOverdue ? "/payments/items?status=overdue" : `/payments/calendar?date=${k}`;
       confirmedOutPoints.push({
         key: k,
         label: k,
@@ -544,14 +562,21 @@ function buildOverviewChartsByCurrency(params: {
     }
 
     // Forward cumulative balance horizon (from todayISO .. +365 days)
-    const opening =
+    // FIN-03 & G02 BLANK != ZERO: when an active account in this currency has `opening_balance IS NULL`,
+    // `opening` stays `null` so cumulative balances are NEVER fabricated from a fake 0.00 opening.
+    const hasUnknownOpeningForMode =
       mode === "CONSOLIDATED"
+        ? freeCashConsolidatedTry == null && unknownOpeningCount > 0
+        : cashByCurrency[mode] === null;
+    const opening: number | null = hasUnknownOpeningForMode
+      ? null
+      : mode === "CONSOLIDATED"
         ? (freeCashConsolidatedTry ?? fallbackOpeningTry ?? 0)
         : (cashByCurrency[mode] ?? 0);
 
     const forwardKeys = sortedKeys.filter((k) => k >= todayISO);
     const balancePoints: ChartPoint[] = [];
-    let running = opening;
+    let running = opening ?? 0;
     let cursorDate = todayISO;
 
     // Walk day-by-day up to last forward key so cumulative balance includes every intermediate flow
@@ -559,17 +584,18 @@ function buildOverviewChartsByCurrency(params: {
     const forwardKeySet = new Set(forwardKeys);
     while (cursorDate <= maxForwardKey) {
       const flow = byDate.get(cursorDate);
-      if (flow) {
+      if (opening != null && flow) {
         running = round2(running + flow.net);
       }
       if (forwardKeySet.has(cursorDate)) {
         balancePoints.push({
           key: cursorDate,
           label: cursorDate,
-          value: running,
-          href: "/cashflow",
-          confidence: "high",
+          value: opening == null ? null : running,
+          href: `/cashflow/monthly?month=${cursorDate.slice(0, 7)}`,
+          confidence: opening == null ? "low" : "high",
           freshness: todayISO,
+          statusReason: opening == null ? "FIN-03: Açılış bakiyesi tanımsız" : undefined,
           projectionKind: cursorDate <= addDays(todayISO, 30) ? "confirmed" : "projected",
         });
       }
@@ -580,7 +606,9 @@ function buildOverviewChartsByCurrency(params: {
       balanceChart: {
         title: `13H & Yıllık Kümülatif Kasa Ufku · ${modeLabel}`,
         description:
-          "Serbest banka/kasa açılışından itibaren fatura, 0102 çek statüleri, kredi taksitleri ve ödeme planlarının kümülatif seyri.",
+          opening == null
+            ? "FIN-03: Açılış bakiyesi tanımsız hesap bulunduğundan kümülatif bakiye 0 TL kabul edilmedi."
+            : "Serbest banka/kasa açılışından itibaren fatura, 0102 çek statüleri, kredi taksitleri ve ödeme planlarının kümülatif seyri.",
         series: [
           {
             id: "cumulative-cash",
@@ -592,7 +620,7 @@ function buildOverviewChartsByCurrency(params: {
           },
         ],
         annotations: [],
-        unknownCount: 0,
+        unknownCount: opening == null ? balancePoints.length : 0,
         sourceLabel: "Hazine & Likidite Projeksiyonu",
         sourceHref: "/cashflow",
         asOf: todayISO,
@@ -664,6 +692,7 @@ function buildOverviewChartsByCurrency(params: {
     TRY: buildForMode("TRY"),
     USD: buildForMode("USD"),
     EUR: buildForMode("EUR"),
+    GBP: buildForMode("GBP"),
   };
 }
 
@@ -726,7 +755,7 @@ export function computeOverviewPrimary(
     if (r != null && r > 0) {
       const baseCcy = String(fx.base_currency).trim().toUpperCase();
       fxRateMap[baseCcy] = r;
-      if (baseCcy === "USD" || baseCcy === "EUR") {
+      if (baseCcy === "USD" || baseCcy === "EUR" || baseCcy === "GBP") {
         fxSummaryParts.push(
           `${baseCcy} ${new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(r)}`,
         );
@@ -817,10 +846,11 @@ export function computeOverviewPrimary(
   let unknownOpeningCount = 0;
   let unknownTryCount = 0;
   let activeAccountCount = 0;
-  const cashByCurrency: Record<"TRY" | "USD" | "EUR", number | null> = {
+  const cashByCurrency: Record<"TRY" | "USD" | "EUR" | "GBP", number | null> = {
     TRY: 0,
     USD: 0,
     EUR: 0,
+    GBP: 0,
   };
 
   for (const r of treasuryRows) {
@@ -836,7 +866,7 @@ export function computeOverviewPrimary(
       freeCashTryOnly = unkCount > 0 ? null : (avail ?? 0);
       cashByCurrency.TRY = freeCashTryOnly;
     } else {
-      if (ccy === "USD" || ccy === "EUR") {
+      if (ccy === "USD" || ccy === "EUR" || ccy === "GBP") {
         cashByCurrency[ccy] = avail;
       }
       if (avail != null) {
@@ -847,7 +877,7 @@ export function computeOverviewPrimary(
   }
 
   let freeCashConsolidatedTry: number | null =
-    unknownTryCount > 0
+    unknownTryCount > 0 || (activeAccountCount > 0 && unknownOpeningCount >= activeAccountCount)
       ? null
       : activeAccountCount > 0
         ? round2((freeCashTryOnly ?? 0) + fxCashTryEquivalent)
@@ -952,6 +982,7 @@ export function computeOverviewPrimary(
     fxRateMap,
     freeCashConsolidatedTry,
     cashByCurrency,
+    unknownOpeningCount,
     fallbackOpeningTry: currentMonthRow?.opening ?? currentMonthRow?.closing ?? null,
   });
 
@@ -1519,8 +1550,13 @@ async function fetchOverviewPrimaryUncached(
          i.status,
          i.currency
        from public.payment_instances i
-       where (i.due_date >= $1::date and i.due_date <= $3::date)
-          or (i.due_date < $1::date and i.status in ('unpaid', 'partial', 'planned', 'late'))
+       where i.cancelled_at is null
+         and i.status <> 'cancelled'
+         and coalesce(i.direction, 'outflow') = 'outflow'
+         and (
+           (i.due_date >= $1::date and i.due_date <= $3::date)
+           or (i.due_date < $1::date and i.status in ('unpaid', 'partial', 'planned', 'late'))
+         )
        order by i.due_date, i.amount desc nulls last
      ),
      maturities as (
@@ -1570,13 +1606,19 @@ async function fetchOverviewPrimaryUncached(
        from public.treasury_position_summary tps
      ),
      fx_rates as (
-       select distinct on (base_currency)
-         base_currency,
+       select distinct on (upper(base_currency))
+         upper(base_currency) as base_currency,
          rate::text as rate,
          to_char(rate_date, 'YYYY-MM-DD') as rate_date
        from public.fx_rate_snapshots
        where quote_currency = 'TRY'
-       order by base_currency, rate_date desc, fetched_at desc
+         and rate > 0
+         and rate_date <= $1::date
+       order by upper(base_currency),
+                rate_date desc,
+                case source when 'tcmb' then 0 when 'bank' then 1 when 'manual' then 2 else 3 end,
+                fetched_at desc,
+                created_at desc
      ),
      forecast_rows as (
        select
@@ -1653,8 +1695,13 @@ async function fetchOverviewPrimaryUncached(
          i.status,
          i.currency
        from public.payment_instances i
-       where (i.due_date >= $1::date and i.due_date <= $3::date)
-          or (i.due_date < $1::date and i.status in ('unpaid', 'partial', 'planned', 'late'))
+       where i.cancelled_at is null
+         and i.status <> 'cancelled'
+         and coalesce(i.direction, 'outflow') = 'outflow'
+         and (
+           (i.due_date >= $1::date and i.due_date <= $3::date)
+           or (i.due_date < $1::date and i.status in ('unpaid', 'partial', 'planned', 'late'))
+         )
        order by i.due_date, i.amount desc nulls last
      ),
      maturities as (

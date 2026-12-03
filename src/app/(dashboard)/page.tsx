@@ -20,6 +20,10 @@ import {
 } from "@/components/charts/editorial-cockpit-charts";
 import { EvidenceDrawer } from "@/components/facts/evidence-drawer";
 import { OverviewCashChart } from "@/components/home/overview-cash-chart";
+import {
+  CanonicalContextStrip,
+  CanonicalKpiDictionaryDrawer,
+} from "@/components/overview/canonical-context-strip";
 import { HeroBentoRow, renderFormattedMetric } from "@/components/overview/hero-bento-row";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Panel, fmtTL } from "@/components/ui/panel";
@@ -27,7 +31,7 @@ import { PanelSkeleton } from "@/components/ui/panel-skeleton";
 import { requireSession } from "@/lib/auth";
 import { can, canSeeRoute, type AppRole } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
-import { foreignNote } from "@/lib/currency-policy";
+import { foreignNote, isComparableCurrency } from "@/lib/currency-policy";
 import { getPool } from "@/lib/db";
 import { getActiveEntityScope, type ActiveEntityScope } from "@/lib/entities/engine";
 import { closingTrend } from "@/lib/home/cockpit";
@@ -37,6 +41,7 @@ import {
   type OverviewPrimarySnapshot,
   type OverviewSecondarySnapshot,
 } from "@/lib/home/overview-snapshot";
+import { decisionConfidenceTier } from "@/lib/metrics/kpi-dictionary";
 import { decimal, money, sumMoney } from "@/lib/money";
 import { OPERATIONAL_INTENTS } from "@/lib/navigation/intent-index";
 import { istanbulDateISO } from "@/lib/reports/rules";
@@ -713,6 +718,7 @@ function buildOverviewTryVisuals(
   waterfallSteps: WaterfallStep[];
   donutSlices: DonutSlice[];
   donutTotalTry: number;
+  foreignMaturity30Count: number;
 } {
   const { today, weekOutflow: wOut, overdueOutflow: oOut, maturities, chartsByCurrency } = primary;
   const { heroSecondary } = secondary;
@@ -779,17 +785,17 @@ function buildOverviewTryVisuals(
     },
   ];
 
-  // Pure TRY 30-day check & loan installment burden
+  // Pure TRY 30-day check & loan installment burden (DEC-F04-01 & DEC-F04-02: never sum foreign 1:1 into TRY)
   const next30Iso = addDaysIso(today, 30);
+  const next30Outflows = maturities.filter(
+    (m) => m.dueDate >= today && m.dueDate <= next30Iso && m.direction === "outflow",
+  );
+  const foreignMaturity30Count = next30Outflows.filter(
+    (m) => !isComparableCurrency(m.currency),
+  ).length;
   const debtCheckLoad30Try = sumMoney(
-    maturities
-      .filter(
-        (m) =>
-          m.dueDate >= today &&
-          m.dueDate <= next30Iso &&
-          m.direction === "outflow" &&
-          m.amount != null,
-      )
+    next30Outflows
+      .filter((m) => isComparableCurrency(m.currency) && m.amount != null)
       .map((m) => m.amount),
   );
 
@@ -843,6 +849,7 @@ function buildOverviewTryVisuals(
     waterfallSteps,
     donutSlices,
     donutTotalTry,
+    foreignMaturity30Count,
   };
 }
 
@@ -863,10 +870,22 @@ function AnaEkranView({
   secondary: OverviewSecondarySnapshot | null;
   secondaryPromise?: Promise<OverviewSecondarySnapshot> | null;
 }) {
+  const confidenceTier = decisionConfidenceTier(primary.dataQuality.decisionConfidence);
+
   if (!primary.hasData || !secondary) {
     return (
       <div className="space-y-3.5">
         <PriorityActionRibbon today={today} scope={scope} primary={primary} secondary={null} />
+        <CanonicalContextStrip
+          scope={scope}
+          asOf={today}
+          periodLabel="T+0..14G · 13H · 24–36A"
+          currencyPolicyLabel="TRY Baz + TCMB Spot Konsolide (Döviz Kovaları: USD/EUR/GBP)"
+          filterLabel="Canlı Ana Ekran"
+          confidenceTier={confidenceTier}
+          confidenceScore={primary.dataQuality.decisionConfidence}
+          unknownOpeningCount={primary.heroPrimary.unknownOpeningCount}
+        />
         <Panel title="Başlangıç Kurulumu" accent="info">
           <p className="max-w-[68ch] text-[13.5px] leading-relaxed text-tone-2">
             Henüz finansal hareket bulunmuyor.{" "}
@@ -902,16 +921,25 @@ function AnaEkranView({
       ? heroPrimary.trajectory13wValues
       : monthlyTrend.values;
 
-  const { waterfallSteps, donutSlices, donutTotalTry } = buildOverviewTryVisuals(
-    primary,
-    secondary,
-  );
-  const foreignOpenCount = oOut.foreign + wOut.foreign;
+  const { waterfallSteps, donutSlices, donutTotalTry, foreignMaturity30Count } =
+    buildOverviewTryVisuals(primary, secondary);
+  const foreignOpenCount = oOut.foreign + wOut.foreign + foreignMaturity30Count;
 
   return (
     <div className="space-y-3">
       {/* 1. Compact Single-Line Priority & Action Ribbon (~42px) */}
       <PriorityActionRibbon today={today} scope={scope} primary={primary} secondary={secondary} />
+
+      <CanonicalContextStrip
+        scope={scope}
+        asOf={today}
+        periodLabel="T+0..14G · 13H · 24–36A"
+        currencyPolicyLabel="TRY Baz + TCMB Spot Konsolide (Döviz Kovaları: USD/EUR/GBP)"
+        filterLabel="Canlı Ana Ekran"
+        confidenceTier={confidenceTier}
+        confidenceScore={primary.dataQuality.decisionConfidence}
+        unknownOpeningCount={heroPrimary.unknownOpeningCount}
+      />
 
       {/* 2. Compact 4-Column Executive Metric Strip (~105px) */}
       <HeroBentoRow
@@ -1026,6 +1054,7 @@ function OverviewSecondaryContent({ secondary }: { secondary: OverviewSecondaryS
   return (
     <>
       <ExecutiveCockpitGrid secondary={secondary} />
+      <CanonicalKpiDictionaryDrawer />
 
       <section className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <div className="rounded-[var(--radius-md)] border border-line bg-surface-1 p-3">

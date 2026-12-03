@@ -191,12 +191,65 @@ export function paymentPressureModel(rows: InstanceRow[], asOf: string, options:
 }
 
 export function debtServiceModel(items: MaturityItem[], asOf: string): ChartModel {
+  const outflowItems = items.filter((item) => item.direction === "outflow");
   const months = [...new Set(items.map((item) => item.dueDate.slice(0, 7)))].sort();
   const kinds = ["check", "loan_installment"] as const;
+  const foreignCurrencyCount = outflowItems.filter((item) => !isComparableCurrency(item.currency)).length;
+  const unknownCount = outflowItems.filter((item) => item.amount == null).length;
+  const foreignSuffix =
+    foreignCurrencyCount > 0
+      ? ` · ${foreignCurrencyCount} TRY-dışı kalem 1:1 TRY toplamına karıştırılmadı`
+      : "";
   return {
-    title: "Borç servisi", description: "Çek ve kredi taksitlerinin bugünden ileri aylık bilinen ödeme yükü.",
-    asOf, timeDirection: "forward", preferredView: "stacked", summaryMode: "sum", minimumVisibleSeries: ["check", "loan_installment"], sourceLabel: "Çekler ve kredi taksitleri", sourceHref: "/finance/maturities", unknownCount: items.filter((item) => item.amount == null).length, annotations: [],
-    series: kinds.map((kind) => ({ id: kind, label: kind === "check" ? "Çek" : "Kredi taksiti", tone: kind === "check" ? "warning" : "negative", format: "currency", points: months.map((month) => point(month, month, items.filter((item) => item.kind === kind && item.direction === "outflow" && item.dueDate.startsWith(month) && item.amount != null).reduce((sum, item) => sum + (item.amount ?? 0), 0), "/finance/maturities")) })),
+    title: "Borç servisi",
+    description: `Çek ve kredi taksitlerinin bugünden ileri aylık bilinen ödeme yükü${foreignSuffix}.`,
+    asOf,
+    timeDirection: "forward",
+    preferredView: "stacked",
+    summaryMode: "sum",
+    currencyCode: "TRY",
+    minimumVisibleSeries: ["check", "loan_installment"],
+    sourceLabel: "Çekler ve kredi taksitleri",
+    sourceHref: "/finance/maturities",
+    unknownCount,
+    annotations: [],
+    series: kinds.map((kind) => ({
+      id: kind,
+      label: kind === "check" ? "Çek" : "Kredi taksiti",
+      tone: kind === "check" ? "warning" : "negative",
+      format: "currency",
+      points: months.map((month) => {
+        const matching = outflowItems.filter(
+          (item) => item.kind === kind && item.dueDate.startsWith(month),
+        );
+        const comparable = matching.filter((item) => isComparableCurrency(item.currency));
+        const foreignInMonth = matching.length - comparable.length;
+        const unknownInMonth = matching.filter((item) => item.amount == null).length;
+        const comparableUnknown = comparable.filter((item) => item.amount == null).length;
+        const knownTry = comparable
+          .map((item) => item.amount)
+          .filter((val): val is number => val != null);
+
+        // BLANK != ZERO (G02): If matching items exist in this month and all comparable/matching
+        // amounts are NULL, emit `null` instead of fabricating `0`. Truly zero or empty months emit `0`.
+        const allComparableNull = comparable.length > 0 && knownTry.length === 0 && comparableUnknown > 0;
+        const allMatchingNull = matching.length > 0 && unknownInMonth === matching.length;
+        const value =
+          allComparableNull || allMatchingNull
+            ? null
+            : knownTry.length > 0
+              ? sumMoney(knownTry)
+              : 0;
+
+        return {
+          ...point(month, month, value, "/finance/maturities"),
+          meta: {
+            unknownAmountCount: unknownInMonth,
+            foreignCurrencyCount: foreignInMonth,
+          },
+        };
+      }),
+    })),
   };
 }
 
@@ -204,8 +257,89 @@ export function capacityModel(rows: Array<{ operation_type: string; utilization_
   return { title: "Makine kapasite kullanımı", description: "Operasyon bazında talep / kullanılabilir dakika oranı.", asOf, timeDirection: "categorical", sourceLabel: "Makine dakika tahsisleri", sourceHref: "/production/capacity", unknownCount: rows.filter((r) => r.utilization_rate == null).length, annotations: rows.filter((r) => (r.utilization_rate ?? 0) > 1).map((r) => ({ pointKey: `${r.capacity_model_name}:${r.operation_type}`, label: "Kapasite aşıldı", severity: "critical" })), series: [{ id: "utilization", label: "Kullanım", tone: "info", format: "percent", points: rows.map((r) => point(`${r.capacity_model_name}:${r.operation_type}`, `${r.capacity_model_name} · ${r.operation_type}`, r.utilization_rate, "/production/capacity")) }] };
 }
 
-export function profitabilityModel(rows: Array<{ part_code: string | null; part_name: string; margin_rate: number | null }>, asOf: string): ChartModel {
-  return { title: "Parça marj dağılımı", description: "En düşük marjlı parçalar; eksik oranlar çizilmez.", asOf, timeDirection: "categorical", sourceLabel: "Parça kârlılık çalışmaları", sourceHref: "/production/profitability", unknownCount: rows.filter((r) => r.margin_rate == null).length, annotations: [], series: [{ id: "margin", label: "Marj", tone: "scenario", format: "percent", points: rows.slice(0, 40).map((r, index) => point(`${r.part_code ?? index}`, r.part_code ?? r.part_name, r.margin_rate, "/production/profitability")) }] };
+export interface ProfitabilityModelOptions {
+  basis?: "actual_7xx" | "estimated" | "scenario";
+  sourceLabel?: string;
+  sourceHref?: string;
+  scenarioName?: string;
+}
+
+export function profitabilityModel(
+  rows: Array<{ part_code: string | null; part_name: string; margin_rate: number | null }>,
+  asOf: string,
+  options?: ProfitabilityModelOptions,
+): ChartModel {
+  const basis = options?.basis;
+  const scenarioName = options?.scenarioName?.trim() || undefined;
+  const basisLabel =
+    basis === "actual_7xx"
+      ? "Fiili (7xx Yönetim Defteri)"
+      : basis === "estimated"
+        ? "Tahmini (Kitabi Model)"
+        : basis === "scenario"
+          ? scenarioName
+            ? `Senaryo (${scenarioName})`
+            : "Senaryo Modeli"
+          : null;
+  const scenarioSuffix =
+    scenarioName && basis !== "scenario" ? ` · Senaryo: ${scenarioName}` : "";
+  const resolvedTitle = basisLabel
+    ? `Parça marj dağılımı · ${basisLabel}${scenarioSuffix}`
+    : scenarioName
+      ? `Parça marj dağılımı · Senaryo: ${scenarioName}`
+      : "Parça marj dağılımı";
+  const resolvedDescription = basisLabel
+    ? `${basisLabel}${scenarioSuffix} bazında en düşük marjlı parçalar; eksik oranlar çizilmez.`
+    : scenarioName
+      ? `Senaryo (${scenarioName}) bazında en düşük marjlı parçalar; eksik oranlar çizilmez.`
+      : "En düşük marjlı parçalar; eksik oranlar çizilmez.";
+  const defaultSourceLabel =
+    basis === "actual_7xx"
+      ? `TDHP 7xx yönetim defteri fiili maliyet köprüsü${scenarioName ? ` (${scenarioName})` : ""}`
+      : basis === "estimated"
+        ? `Kitabi maliyet modeli (15_MALIYET)${scenarioName ? ` (${scenarioName})` : ""}`
+        : basis === "scenario"
+          ? `Senaryo kârlılık modeli${scenarioName ? ` (${scenarioName})` : ""}`
+          : "Parça kârlılık çalışmaları";
+  const resolvedSourceLabel = options?.sourceLabel ?? defaultSourceLabel;
+  const defaultSourceHref =
+    basis === "actual_7xx"
+      ? "/production/profitability?basis=actual"
+      : basis === "estimated"
+        ? "/production/profitability?basis=estimated"
+        : "/production/profitability";
+  const resolvedSourceHref = options?.sourceHref ?? defaultSourceHref;
+  const unknownCount = rows.filter((r) => r.margin_rate == null || !Number.isFinite(r.margin_rate)).length;
+
+  return {
+    title: resolvedTitle,
+    description: resolvedDescription,
+    asOf,
+    timeDirection: "categorical",
+    sourceLabel: resolvedSourceLabel,
+    sourceHref: resolvedSourceHref,
+    unknownCount,
+    annotations: [],
+    series: [
+      {
+        id: "margin",
+        label: "Marj",
+        tone: "scenario",
+        format: "percent",
+        points: rows.slice(0, 40).map((r, index) => {
+          const cleanRate = r.margin_rate != null && Number.isFinite(r.margin_rate) ? r.margin_rate : null;
+          return {
+            ...point(`${r.part_code ?? index}`, r.part_code ?? r.part_name, cleanRate, resolvedSourceHref),
+            meta: {
+              basis: basis ?? "estimated",
+              scenario: scenarioName ?? null,
+              unknownAmountCount: cleanRate == null ? 1 : 0,
+            },
+          };
+        }),
+      },
+    ],
+  };
 }
 
 export function metricHistoryModel(rows: Array<{ snapshot_date: string; dimension_key: string; value_numeric: number | null; unknown_count: number }>, title: string, format: "currency" | "percent" | "count", asOf: string): ChartModel {

@@ -133,6 +133,8 @@ export interface PaymentDashboardBucket {
   knownAmount: number;
   unknownCount: number;
   maxAmount: number | null;
+  /** Karşılaştırılabilir (veya seçili kurda çevrilebilir) bilinen kalan tutarlı kalem sayısı. */
+  knownCount?: number;
   /**
    * Risk bayrakları için `dayFlags()` ile BİREBİR alanlar. Görüntüleme alanlarından ayrı
    * tutulmaları bilerek: `knownAmount`/`maxAmount` `remaining` üzerinden ("baskı"), bunlar ise
@@ -602,7 +604,7 @@ export async function allMissingAmountInstances(pool: Pool): Promise<InstanceRow
   ).rows.map(mapInstanceRow);
 }
 
-export type DashboardCurrencyMode = "TRY" | "USD" | "EUR" | "CONSOLIDATED";
+export type DashboardCurrencyMode = "TRY" | "USD" | "EUR" | "GBP" | "CONSOLIDATED";
 
 export interface CurrencyDashboardResult {
   buckets: PaymentDashboardBucket[];
@@ -771,6 +773,7 @@ export async function loadPaymentDashboardForCurrency(
       status: PaymentDashboardBucket["status"];
       count: number;
       knownSum: ReturnType<typeof decimal>;
+      knownCount: number;
       unknownCount: number;
       maxAmount: number | null;
       openCount: number;
@@ -788,8 +791,11 @@ export async function loadPaymentDashboardForCurrency(
   let unconvertibleForeignCount = 0;
 
   for (const item of items) {
-    // Single-currency foreign filter: when viewing USD or EUR specifically, show only that currency
-    if ((currencyMode === "USD" || currencyMode === "EUR") && item.currency !== currencyMode) {
+    // Single-currency foreign filter: when viewing USD, EUR, or GBP specifically, show only that currency
+    if (
+      (currencyMode === "USD" || currencyMode === "EUR" || currencyMode === "GBP") &&
+      item.currency !== currencyMode
+    ) {
       continue;
     }
 
@@ -803,6 +809,7 @@ export async function loadPaymentDashboardForCurrency(
         status: pressureStatus,
         count: 0,
         knownSum: decimal(0),
+        knownCount: 0,
         unknownCount: 0,
         maxAmount: null,
         openCount: 0,
@@ -855,6 +862,7 @@ export async function loadPaymentDashboardForCurrency(
     if (item.remaining == null) {
       acc.unknownCount += 1;
     } else {
+      acc.knownCount += 1;
       const convertedRemaining = decimal(item.remaining).times(fxMultiplier);
       acc.knownSum = acc.knownSum.plus(convertedRemaining);
       const remNum = round2(convertedRemaining);
@@ -878,6 +886,7 @@ export async function loadPaymentDashboardForCurrency(
       status: b.status,
       count: b.count,
       knownAmount: round2(b.knownSum),
+      knownCount: b.knownCount,
       unknownCount: b.unknownCount,
       maxAmount: b.maxAmount,
       openCount: b.openCount,

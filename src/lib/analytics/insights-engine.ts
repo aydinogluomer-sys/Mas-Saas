@@ -611,10 +611,16 @@ export async function loadLiveWorkingCapitalCcc(pool: Pool): Promise<LiveWorking
   };
 }
 
+export interface InsightsHubOptions {
+  from?: string;
+  to?: string;
+}
+
 export async function loadInsightsHubBundle(
   pool: Pool,
   asOf: string,
   comparison: PeriodComparison = "mom",
+  options?: InsightsHubOptions,
 ): Promise<InsightsHubBundle> {
   const [cfoBridge, liveWc, monthlyRes, cfMonthsRes] = await Promise.all([
     loadCfoCashAndEbitdaBridge(pool, asOf, 90),
@@ -632,7 +638,7 @@ export async function loadInsightsHubBundle(
                 cash_net_try::text
            from public.working_capital_monthly_v
           order by period_start asc
-          limit 24`,
+          limit 36`,
       )
       .catch((err: unknown) => {
         if (isMissingRelation(err)) return { rows: [] };
@@ -646,12 +652,12 @@ export async function loadInsightsHubBundle(
         outflow: string | null;
       }>(
         `select to_char(month_start, 'YYYY-MM') as period_month,
-                (coalesce(total_inflow, 0) - coalesce(total_outflow, 0))::text as net_flow,
-                total_inflow::text as inflow,
-                total_outflow::text as outflow
+                monthly_delta::text as net_flow,
+                projected_income::text as inflow,
+                projected_expense::text as outflow
            from public.cashflow_months
           order by month_start asc
-          limit 24`,
+          limit 36`,
       )
       .catch((err: unknown) => {
         if (isMissingRelation(err)) return { rows: [] };
@@ -660,7 +666,7 @@ export async function loadInsightsHubBundle(
   ]);
 
   const useLiveMonthly = monthlyRes.rows.length > 0;
-  const rawMonths = useLiveMonthly
+  const allMonths = useLiveMonthly
     ? monthlyRes.rows.map((r) => ({
         month: r.period_month,
         inflow: moneyOrNull(r.cash_inflow_try),
@@ -674,7 +680,15 @@ export async function loadInsightsHubBundle(
         net: moneyOrNull(r.net_flow),
       }));
 
-  const byMonth = new Map(rawMonths.map((m) => [m.month, m]));
+  const fromMonth = options?.from?.slice(0, 7);
+  const toMonth = options?.to?.slice(0, 7);
+  const inMonthWindow = (ym: string) =>
+    (!fromMonth || ym >= fromMonth) && (!toMonth || ym <= toMonth);
+
+  const rawMonths =
+    fromMonth || toMonth ? allMonths.filter((m) => inMonthWindow(m.month)) : allMonths;
+
+  const byMonth = new Map(allMonths.map((m) => [m.month, m]));
   const sortedMonths = rawMonths.map((m) => m.month).sort();
 
   // Compute 6-month rolling net cash average/sum for each month
@@ -693,6 +707,7 @@ export async function loadInsightsHubBundle(
       key: mKey,
       label: mKey,
       value: count > 0 ? money(sumDec.div(count).toString()) : null,
+      href: `/cashflow/monthly?month=${mKey}`,
       meta: { windowMonths: count },
     };
   });
@@ -711,6 +726,7 @@ export async function loadInsightsHubBundle(
           key: m.month,
           label: m.month,
           value: m.inflow,
+          href: `/cashflow/monthly?month=${m.month}`,
         })),
       },
       {
@@ -722,6 +738,7 @@ export async function loadInsightsHubBundle(
           key: m.month,
           label: m.month,
           value: m.outflow != null ? -Math.abs(m.outflow) : null,
+          href: `/cashflow/monthly?month=${m.month}`,
         })),
       },
       {
@@ -734,9 +751,9 @@ export async function loadInsightsHubBundle(
       },
     ],
     annotations: [],
-    unknownCount: 0,
+    unknownCount: rawMonths.filter((m) => m.inflow == null || m.outflow == null).length,
     sourceLabel: useLiveMonthly ? "working_capital_monthly_v" : "cashflow_months",
-    sourceHref: "/insights/analysis",
+    sourceHref: "/cashflow/monthly",
     asOf,
     timeDirection: "historical",
     availableGranularities: ["month"],
@@ -744,11 +761,17 @@ export async function loadInsightsHubBundle(
     currencyCode: "TRY",
   };
 
-  const datedNetSeries: DatedValue[] = rawMonths.map((m) => ({
+  // Compute PoP on full series first so baseline months outside `[fromMonth, toMonth]` remain available,
+  // then slice to the requested `[fromMonth, toMonth]` window (or latest 12 months).
+  const datedNetSeries: DatedValue[] = allMonths.map((m) => ({
     key: m.month,
     value: m.net,
   }));
   const popAll = periodOverPeriod(datedNetSeries, comparison);
+  const popWindowed =
+    fromMonth || toMonth
+      ? popAll.filter((r) => inMonthWindow(r.key)).reverse()
+      : popAll.slice(-12).reverse();
 
   return {
     comparison,
@@ -756,7 +779,7 @@ export async function loadInsightsHubBundle(
     cfoBridge,
     liveWc,
     rollingTrendChart,
-    popRows: popAll.slice(-12).reverse(),
+    popRows: popWindowed,
     popSourceLabel: useLiveMonthly ? "working_capital_monthly_v" : "cashflow_months",
   };
 }

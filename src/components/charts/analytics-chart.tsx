@@ -383,26 +383,6 @@ export function AnalyticsChart({
     img.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(text)));
   };
 
-  const downloadExcel = async () => {
-    const exportKeys = [...new Set(shown.flatMap((series) => series.points.map((point) => point.key)))].sort();
-    const rows: (string | number | null)[][] = [
-      ["Tarih", "Dönem", ...shown.map((series) => series.label)],
-      ...exportKeys.map((key) => [
-        key,
-        shown.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key,
-        ...shown.map((series) => series.points.find((point) => point.key === key)?.value ?? null),
-      ]),
-    ];
-    const response = await fetch("/api/analytics/export", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ filename: slugName, sheets: [{ name: "Veri", rows }] }),
-    });
-    if (!response.ok) return;
-    const blob = await response.blob();
-    saveBlob(blob, `${slugName}.xlsx`);
-  };
-
   const emptySeries = view.series.filter((series) => series.points.every((point) => point.value == null || point.value === 0));
 
   const hasProjectedData = useMemo(
@@ -415,6 +395,56 @@ export function AnalyticsChart({
       ),
     [shown],
   );
+
+  const resolvedConfidenceTier: "high" | "medium" | "low" = useMemo(() => {
+    if (model.confidenceTier) return model.confidenceTier;
+    if ((model.unknownCount ?? 0) > 0) return "low";
+    if (hasProjectedData) return "medium";
+    return "high";
+  }, [hasProjectedData, model.confidenceTier, model.unknownCount]);
+
+  const resolvedCurrencyBadge = useMemo(() => {
+    if (model.currencyPolicyLabel) return model.currencyPolicyLabel;
+    const code = model.currencyCode ?? "TRY";
+    if (code === "CONSOLIDATED") return "Konsolide TRY (TCMB)";
+    return `${code} (1:1 karışmaz)`;
+  }, [model.currencyCode, model.currencyPolicyLabel]);
+
+  const downloadExcel = async () => {
+    const exportKeys = [...new Set(shown.flatMap((series) => series.points.map((point) => point.key)))].sort();
+    const rows: (string | number | null)[][] = [
+      ["Tarih", "Dönem", ...shown.map((series) => series.label)],
+      ...exportKeys.map((key) => [
+        key,
+        shown.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key,
+        ...shown.map((series) => series.points.find((point) => point.key === key)?.value ?? null),
+      ]),
+    ];
+    const metaRows: (string | number | null)[][] = [
+      ["Alan", "Değer"],
+      ["Başlık", model.title],
+      ["Kaynak", model.sourceLabel],
+      ["Veri tarihi (asOf)", model.asOf],
+      ["Para birimi", model.currencyCode ?? "TRY"],
+      ["Dönem / Çözünürlük", `${period} / ${granularity}`],
+      ["Güven derecesi", resolvedConfidenceTier],
+      ["Bilinmeyen (NULL) kayıt", model.unknownCount ?? 0],
+    ];
+    const response = await fetch("/api/analytics/export", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        filename: slugName,
+        sheets: [
+          { name: "Veri", rows },
+          { name: "Kaynak", rows: metaRows },
+        ],
+      }),
+    });
+    if (!response.ok) return;
+    const blob = await response.blob();
+    saveBlob(blob, `${slugName}.xlsx`);
+  };
 
   const periodSummary = useMemo(() => {
     if (!model.summaryMode) return null;
@@ -459,7 +489,14 @@ export function AnalyticsChart({
       if (!activeKey) return;
       for (const s of shown) {
         const pt = s.points.find((p) => p.key === activeKey);
-        if (pt?.href && (pt.value ?? 0) !== 0) {
+        if (pt?.href && pt.value != null && pt.value !== 0) {
+          router.push(pt.href);
+          return;
+        }
+      }
+      for (const s of shown) {
+        const pt = s.points.find((p) => p.key === activeKey);
+        if (pt?.href) {
           router.push(pt.href);
           return;
         }
@@ -547,6 +584,23 @@ export function AnalyticsChart({
               {model.description}
             </p>
           )}
+          <div
+            className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px]"
+            style={{ color: "var(--text-3)" }}
+            data-chart-context="true"
+          >
+            {model.scopeLabel ? <span>Kapsam: {model.scopeLabel} ·</span> : null}
+            <span>Kur: {resolvedCurrencyBadge}</span>
+            <span>·</span>
+            <span>
+              Dönem: {model.timeDirection === "categorical" ? "Kategorik" : period.toUpperCase()}
+              {model.timeDirection !== "categorical" ? ` (${granularity})` : ""}
+            </span>
+            <span>·</span>
+            <span>asOf: {model.asOf}</span>
+            <span>·</span>
+            <span>Güven: {resolvedConfidenceTier}</span>
+          </div>
         </div>
 
         <div className="chart-toolbar flex flex-wrap items-center gap-1" aria-label="Grafik araçları">
@@ -1110,7 +1164,15 @@ export function AnalyticsChart({
           <AccessibleChartTable model={{ ...view, series: shown }} currencyCode={model.currencyCode} />
         </details>
         <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
-          Kaynak: {model.sourceLabel} · itibarıyla <span className="font-mono">{model.asOf}</span>
+          Kaynak:{" "}
+          {model.sourceHref ? (
+            <Link href={model.sourceHref} className="font-medium underline underline-offset-2 hover:text-[var(--info)]">
+              {model.sourceLabel}
+            </Link>
+          ) : (
+            model.sourceLabel
+          )}{" "}
+          · itibarıyla <span className="font-mono">{model.asOf}</span>
         </p>
       </div>
     </section>

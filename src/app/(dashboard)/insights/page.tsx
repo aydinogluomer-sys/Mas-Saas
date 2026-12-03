@@ -1,14 +1,18 @@
 import Link from "@/components/ui/app-link";
+import { CanonicalContextStrip } from "@/components/overview/canonical-context-strip";
 import { Badge } from "@/components/ui/badge";
 import { Panel, fmtTL } from "@/components/ui/panel";
 import { KeyStat, PageHeader } from "@/components/ui/shell";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
+import { getActiveEntityScope } from "@/lib/entities/engine";
+import { loadLatestTryFxRateMap } from "@/lib/financing/fx-consolidation";
 import {
+  consolidateCanonicalBucketsTry,
+  loadCanonicalDecisionConfidence,
   loadCanonicalKpis,
   loadCanonicalOutflow7dKpi,
 } from "@/lib/metrics/canonical-kpis";
-import { decimal, money, rateOrNull } from "@/lib/money";
 import { formatForeignBucketNote, type CurrencyAmountBucket } from "@/lib/money-format";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
@@ -47,54 +51,19 @@ const INSIGHT_SURFACES = [
   },
 ] as const;
 
-function consolidateBucketsTry(
-  baseTry: number | null,
-  buckets: readonly CurrencyAmountBucket[],
-  fxMap: ReadonlyMap<string, number>,
-): { consolidatedTry: number | null; unratedCurrencies: string[] } {
-  if (baseTry == null) return { consolidatedTry: null, unratedCurrencies: [] };
-  let acc = decimal(baseTry);
-  const unrated: string[] = [];
-  for (const b of buckets) {
-    if (!b.currency || b.total == null) {
-      if (b.currency) unrated.push(b.currency);
-      continue;
-    }
-    const rate = fxMap.get(b.currency.toUpperCase());
-    if (rate != null && rate > 0) {
-      acc = acc.plus(decimal(b.total).times(decimal(rate)));
-    } else {
-      unrated.push(b.currency);
-    }
-  }
-  return { consolidatedTry: money(acc), unratedCurrencies: unrated };
-}
-
 export default async function InsightsOverviewPage() {
   const denied = await requireRouteAccess("/insights");
   if (denied) return denied;
 
   const today = istanbulDateISO();
   const pool = getPool();
-  const [canonical, outflow7d, fxRes] = await Promise.all([
+  const [canonical, outflow7d, fxMap, scope, decisionConfidence] = await Promise.all([
     loadCanonicalKpis(pool, today),
     loadCanonicalOutflow7dKpi(pool, today),
-    pool
-      .query<{ base_currency: string; rate: string }>(
-        `select distinct on (base_currency) base_currency, rate::text as rate
-           from public.fx_rate_snapshots
-          where quote_currency = 'TRY' and rate_date <= $1::date
-          order by base_currency, rate_date desc, id desc`,
-        [today],
-      )
-      .catch(() => ({ rows: [] as Array<{ base_currency: string; rate: string }> })),
+    loadLatestTryFxRateMap(pool, today).catch(() => new Map()),
+    getActiveEntityScope(pool),
+    loadCanonicalDecisionConfidence(pool),
   ]);
-
-  const fxMap = new Map<string, number>([["TRY", 1]]);
-  for (const r of fxRes.rows) {
-    const parsed = rateOrNull(r.rate);
-    if (parsed != null && parsed > 0) fxMap.set(r.base_currency.toUpperCase(), parsed);
-  }
 
   const cashTry = canonical.treasuryCash.availableNowTry;
   const cashForeignBuckets: CurrencyAmountBucket[] = canonical.treasuryCash.foreignBuckets.map((b) => ({
@@ -102,10 +71,10 @@ export default async function InsightsOverviewPage() {
     total: b.availableNow,
     count: b.accountCount,
   }));
-  const cashCons = consolidateBucketsTry(cashTry, cashForeignBuckets, fxMap);
-  const out7Cons = consolidateBucketsTry(outflow7d.tryRemainingTotal, outflow7d.foreignBuckets, fxMap);
-  const arCons = consolidateBucketsTry(canonical.openReceivables.tryTotal, canonical.openReceivables.foreignBuckets, fxMap);
-  const apCons = consolidateBucketsTry(canonical.openPayables.tryTotal, canonical.openPayables.foreignBuckets, fxMap);
+  const cashCons = consolidateCanonicalBucketsTry(cashTry, cashForeignBuckets, fxMap);
+  const out7Cons = consolidateCanonicalBucketsTry(outflow7d.tryRemainingTotal, outflow7d.foreignBuckets, fxMap);
+  const arCons = consolidateCanonicalBucketsTry(canonical.openReceivables.tryTotal, canonical.openReceivables.foreignBuckets, fxMap);
+  const apCons = consolidateCanonicalBucketsTry(canonical.openPayables.tryTotal, canonical.openPayables.foreignBuckets, fxMap);
 
   const arNote = formatForeignBucketNote(canonical.openReceivables.foreignBuckets);
   const apNote = formatForeignBucketNote(canonical.openPayables.foreignBuckets);
@@ -122,6 +91,17 @@ export default async function InsightsOverviewPage() {
             {today} itibarıyla kanonik doğrulama
           </Badge>
         }
+      />
+
+      <CanonicalContextStrip
+        scope={scope}
+        asOf={today}
+        periodLabel="T+0 Anlık Bakiye · 7G Çıkış · Açık Alacak/Borç"
+        currencyPolicyLabel="TRY Baz + TCMB Spot Konsolide (Döviz 1:1 Toplanmaz)"
+        filterLabel="Kanonik Özet"
+        confidenceTier={decisionConfidence.tier}
+        confidenceScore={decisionConfidence.score}
+        unknownOpeningCount={canonical.treasuryCash.unknownCashAccountCount}
       />
 
       <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">

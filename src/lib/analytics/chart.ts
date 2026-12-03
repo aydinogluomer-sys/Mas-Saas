@@ -77,6 +77,10 @@ export interface ChartModel {
   summaryMode?: "sum" | "endpoint";
   overdueSummary?: ChartOverdueSummary | null;
   currencyCode?: "TRY" | "USD" | "EUR" | "GBP" | "CONSOLIDATED";
+  confidenceTier?: "high" | "medium" | "low";
+  scopeLabel?: string;
+  currencyPolicyLabel?: string;
+  periodHorizonLabel?: string;
 }
 
 export type AnalyticsPeriod = "3m" | "6m" | "12m" | "24m" | "all";
