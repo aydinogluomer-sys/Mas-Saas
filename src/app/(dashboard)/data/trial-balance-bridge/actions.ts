@@ -5,9 +5,9 @@ import { redirect } from "next/navigation";
 import { requireActionPermission } from "@/lib/auth";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
-import { importStatutoryMizan } from "@/lib/ledger/statutory-mizan-importer";
 import {
   createActionFromReconciliationItem,
+  importAndReconcileStatutoryMizan,
   reconcileTrialBalance,
 } from "@/lib/ledger/trial-balance-bridge";
 import { formObject } from "@/lib/validation";
@@ -24,7 +24,8 @@ function domainRedirect(e: unknown): never {
     redirect(`${BASE}?error=${encodeURIComponent(e.message)}`);
   }
   if (e instanceof Error && e.name === "ZodError") {
-    redirect(`${BASE}?error=${encodeURIComponent(e.message.slice(0, 240))}`);
+    const shortMsg = e.message.slice(0, 240);
+    redirect(`${BASE}?error=${encodeURIComponent(shortMsg)}`);
   }
   throw e;
 }
@@ -61,8 +62,9 @@ export async function importAndReconcileMizanAction(formData: FormData): Promise
   }
 
   let runId = "";
+  let resultSlug = "mizan-mutabakati-tamamlandi";
   try {
-    const imported = await importStatutoryMizan(
+    const outcome = await importAndReconcileStatutoryMizan(
       getPool(),
       {
         asOfDate,
@@ -73,14 +75,19 @@ export async function importAndReconcileMizanAction(formData: FormData): Promise
       },
       session.id,
     );
-    const recon = await reconcileTrialBalance(getPool(), imported.trialBalanceId, session.id);
-    runId = recon.runId;
+    runId = outcome.run.runId;
+    if (outcome.imported.idempotentReplay && outcome.reusedExistingRun) {
+      resultSlug = "mizan-idempotent-mevcut-korundu";
+    } else if (outcome.imported.versionNo > 1) {
+      resultSlug = "mizan-yeni-surum-mutabakati-tamamlandi";
+    }
   } catch (e) {
     domainRedirect(e);
   }
 
   revalidatePath(BASE);
-  redirect(`${BASE}?runId=${encodeURIComponent(runId)}&result=mizan-mutabakati-tamamlandi`);
+  revalidatePath("/data/reconciliation");
+  redirect(`${BASE}?runId=${encodeURIComponent(runId)}&result=${resultSlug}`);
 }
 
 export async function reconcileExistingMizanAction(formData: FormData): Promise<void> {
@@ -100,6 +107,7 @@ export async function reconcileExistingMizanAction(formData: FormData): Promise<
   }
 
   revalidatePath(BASE);
+  revalidatePath("/data/reconciliation");
   redirect(`${BASE}?runId=${encodeURIComponent(runId)}&result=mutabakat-yenilendi`);
 }
 
@@ -119,8 +127,8 @@ export async function createReconciliationTaskAction(formData: FormData): Promis
   }
 
   revalidatePath(BASE);
+  revalidatePath("/data/reconciliation");
   redirect(
     `${BASE}?${runId ? `runId=${encodeURIComponent(runId)}&` : ""}result=gorev-olusturuldu`,
   );
 }
-

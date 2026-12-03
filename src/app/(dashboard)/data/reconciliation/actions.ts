@@ -3,10 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireActionPermission } from "@/lib/auth";
+import { ROLE_LABEL } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
 import { formObject } from "@/lib/validation";
 import {
+  canSignOffReconciliation,
   createReconciliationTask,
   signOffReconciliation,
 } from "@/lib/reconciliation/signoffs";
@@ -22,6 +24,10 @@ function safeReturnTo(raw: unknown): string {
 function domainRedirect(e: unknown, base: string): never {
   if (e instanceof DomainError) {
     redirect(`${base}?error=${encodeURIComponent(e.message)}`);
+  }
+  if (e instanceof Error && e.name === "ZodError") {
+    const shortMsg = e.message.slice(0, 240);
+    redirect(`${base}?error=${encodeURIComponent(shortMsg)}`);
   }
   throw e;
 }
@@ -40,6 +46,8 @@ export async function createReconciliationTaskAction(formData: FormData): Promis
       {
         title: f.title,
         severity: f.severity || "high",
+        owner: f.owner || undefined,
+        sourceHref: base,
         relatedEntityTable: f.relatedEntityTable || null,
         relatedEntityId: f.relatedEntityId || null,
         note: f.note || undefined,
@@ -57,6 +65,10 @@ export async function createReconciliationTaskAction(formData: FormData): Promis
 
 export async function signOffReconciliationAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("reconciliation_signoffs", "insert", DEFAULT_BASE);
+  if (!canSignOffReconciliation(session.role)) {
+    const msg = `Dönem mutabakatı imzalama yetkisi bulunmuyor (${ROLE_LABEL[session.role]}); yalnız finans onaylayıcı, finans yöneticisi veya yönetici imzalayabilir.`;
+    redirect(`${DEFAULT_BASE}?error=${encodeURIComponent(msg)}`);
+  }
   const f = formObject(formData);
   try {
     await signOffReconciliation(
@@ -69,6 +81,7 @@ export async function signOffReconciliationAction(formData: FormData): Promise<v
         notes: f.notes || undefined,
       },
       session.id,
+      { actorRole: session.role },
     );
   } catch (e) {
     domainRedirect(e, DEFAULT_BASE);

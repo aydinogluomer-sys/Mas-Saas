@@ -1,0 +1,313 @@
+{
+  "schema_version": "mas-f4.4-smmm-and-four-way-reconciliation-evidence-v1",
+  "metadata": {
+    "phase": "F4",
+    "feature": "F4.4",
+    "title": "SMMM Yasal Mizan Köprüsü (4 Fark Sınıfı · 12 Kök Neden · CSG-04 · CSG-06), Canlı Dört Yönlü Alt-Defter ↔ TDHP Yönetim Defteri Mutabakatı (Bug A/B/C · DEC-F04-02 · G06), Açık Yuvarlama Toleransı (±0,05 TRY · Flag, Never Mutate) ve Sunucu Doğrulamalı Dönem Mutabakat İmzası",
+    "executed_at": "2026-12-03T11:16:30+03:00",
+    "base_sha": "118ffc81f0be52bb71a6f1d7d6a4b5b979921abd",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_cluster_5432_touched": false,
+    "pnpm_install_executed": false,
+    "visible_button_labels_changed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#ek-a",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.md",
+      "docs/release-evidence/pr-2026-11-28/F3.3-receivables-and-collections.md",
+      "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.md",
+      "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md",
+      "tests/fixtures/pr-golden/generator.ts",
+      "tests/fixtures/pr-golden/oracle.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/ledger/trial-balance-bridge.ts",
+      "src/lib/reconciliation/four-way-health.ts",
+      "src/lib/reconciliation/signoffs.ts",
+      "src/app/(dashboard)/data/reconciliation/page.tsx",
+      "src/app/(dashboard)/data/reconciliation/actions.ts",
+      "src/app/(dashboard)/data/trial-balance-bridge/page.tsx",
+      "src/app/(dashboard)/data/trial-balance-bridge/actions.ts",
+      "tests/finance/f44-smmm-and-four-way-reconciliation.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F4.4-smmm-and-four-way-reconciliation.json",
+      "docs/release-evidence/pr-2026-11-28/F4.4-smmm-and-four-way-reconciliation.md"
+    ],
+    "untouched_reserved_paths": [
+      "src/lib/ledger/posting-engine.ts",
+      "src/lib/ledger/reports.ts",
+      "src/app/api/ledger/reconciliation/[runId]/export/route.ts",
+      "supabase/migrations/**"
+    ]
+  },
+  "status": "PASS",
+  "deliverables": {
+    "1_four_way_subledger_health_and_currency_isolation": {
+      "contracts_verified": [
+        "FIN-03",
+        "DEC-F04-02",
+        "G06",
+        "F3.3-OPEN-AR-AP",
+        "F3.5-PARTIAL-LOAN-PRINCIPAL",
+        "FLAG-NEVER-MUTATE"
+      ],
+      "files": [
+        "src/lib/reconciliation/four-way-health.ts",
+        "src/app/(dashboard)/data/reconciliation/page.tsx",
+        "tests/finance/f44-smmm-and-four-way-reconciliation.test.ts"
+      ],
+      "verified_pg16_proof": {
+        "fin03_null_opening_guard": {
+          "bank_opening_null_status": "unknown_opening_balance",
+          "subledger_try": null,
+          "delta_try": null,
+          "aligned": false,
+          "unknown_count": 1
+        },
+        "bug_a_ar_ap_120_320": {
+          "formula": "greatest(coalesce(payable_amount, gross_amount) - greatest(coalesce(allocated_amount, 0), coalesce(paid_amount, 0)), 0)",
+          "employee_spender_335_excluded": true,
+          "measured_net_ar_ap_try": -5000.0,
+          "measured_gl_120_minus_320_try": -5000.0,
+          "delta_try": 0.0
+        },
+        "bug_b_loans_300_400": {
+          "partial_installment_principal_slice_deducted": true,
+          "leasing_301_excluded": true,
+          "delta_try": 0.0
+        },
+        "bug_c_fx_and_vuk280_isolation": {
+          "pure_try_pillars_aligned": 4,
+          "usd_bank_native": 1000.0,
+          "usd_bank_gl_book_try_incl_vuk280": 32500.0,
+          "usd_ar_native": 2000.0,
+          "usd_ar_gl_book_try_incl_vuk280": 65000.0,
+          "gbp_missing_rate_spot_try": null,
+          "gbp_missing_rate_subledger_spot_try": null,
+          "missing_spot_currencies": ["GBP"]
+        },
+        "rounding_tolerance_vs_material_discrepancy": {
+          "tolerance_threshold_try": 0.05,
+          "within_tolerance_sample_delta_try": 0.03,
+          "within_tolerance_preserved_not_zeroed": true,
+          "within_tolerance_match_kind": "within_rounding_tolerance",
+          "material_sample_delta_try": 0.08,
+          "material_status": "divergent"
+        }
+      }
+    },
+    "2_smmm_statutory_mizan_bridge_four_discrepancy_classes_and_vkn_subaccounts": {
+      "contracts_verified": [
+        "FOUR-DISCREPANCY-CLASSES",
+        "12-ROOT-CAUSES",
+        "FLAG-NEVER-MUTATE",
+        "ROUNDING-TOLERANCE-0.05",
+        "G06-VKN-BRIDGE"
+      ],
+      "files": [
+        "src/lib/ledger/trial-balance-bridge.ts",
+        "src/app/(dashboard)/data/trial-balance-bridge/page.tsx",
+        "src/app/(dashboard)/data/trial-balance-bridge/actions.ts",
+        "tests/finance/f44-smmm-and-four-way-reconciliation.test.ts"
+      ],
+      "measured_discrepancy_matrix": {
+        "missing_transaction": {
+          "tdhp_group": "320",
+          "discrepancy_class": "missing_transaction",
+          "root_cause_code": "MISSING_PURCHASE_INVOICE",
+          "delta_try": 36000.0,
+          "evidence_doc_ref": "F44-PUR-MISSING-36K",
+          "task_created_and_resolved_with_evidence": true
+        },
+        "cutoff_timing_shift": {
+          "tdhp_group": "120",
+          "discrepancy_class": "cutoff_timing_shift",
+          "root_cause_code": "CUTOFF_UNBILLED_OR_UNALLOCATED_CASH",
+          "delta_try": -24000.0,
+          "evidence_doc_ref": "F44-SLS-CUTOFF-24K",
+          "evidence_doc_date": "2026-12-02",
+          "as_of_cutoff_date": "2026-11-30"
+        },
+        "reversed_or_sign_flipped_2x_transposition": {
+          "tdhp_group": "131/331",
+          "discrepancy_class": "reversed_or_sign_flipped",
+          "management_net_try": 15000.0,
+          "statutory_net_try": -15000.0,
+          "delta_try": 30000.0
+        },
+        "reversed_or_sign_flipped_missing_storno": {
+          "tdhp_group": "100",
+          "discrepancy_class": "reversed_or_sign_flipped",
+          "management_net_try": 50000.0,
+          "statutory_net_try": 42000.0,
+          "delta_try": 8000.0
+        },
+        "fx_valuation_difference": {
+          "tdhp_group": "102",
+          "discrepancy_class": "fx_valuation_difference",
+          "root_cause_code": "UNBOOKED_BANK_TXN_OR_FX",
+          "management_net_try": 132500.0,
+          "statutory_net_try": 130000.0,
+          "delta_try": 2500.0
+        },
+        "rounding_tolerance": {
+          "tdhp_group": "190/191/391",
+          "discrepancy_class": "rounding_tolerance",
+          "root_cause_code": "MATCHED",
+          "delta_try": 0.03,
+          "within_rounding_tolerance": true,
+          "ledger_lines_mutated": 0
+        },
+        "vkn_subaccount_bridge_and_g06": {
+          "120_01_001_vkn_delta_try": -24000.0,
+          "320_01_001_vkn_delta_try": 36000.0,
+          "unrated_chf_invoice_mas_open_net_try": null,
+          "unrated_chf_invoice_delta_try": null,
+          "unrated_chf_missing_fx_rate_count": 1
+        }
+      }
+    },
+    "3_golden_smmm_mizan_csg06_idempotency_and_csg04_entity_isolation": {
+      "contracts_verified": [
+        "CSG-04",
+        "CSG-06",
+        "GOLDEN-ORACLE-SMMM"
+      ],
+      "verified_pg16_proof": {
+        "concurrent_promise_all_workers": 3,
+        "statutory_headers_created_on_3x_concurrent_upload": 1,
+        "reconciliation_runs_created_on_3x_concurrent_upload": 1,
+        "sequential_replay_idempotent_reused_existing_run": true,
+        "golden_exact_leaf_count": 14,
+        "golden_exact_non_leaf_count": 2,
+        "golden_exact_total_debit_try": 1221200.0,
+        "golden_exact_total_credit_try": 1221200.0,
+        "golden_exact_discrepancy_group_count": 0,
+        "revised_upload_version_no": 2,
+        "revised_upload_links_previous_trial_balance_id": true,
+        "secondary_entity_mas_sub_isolated": true,
+        "cross_entity_load_returns_null": true,
+        "cross_entity_reconcile_throws_not_found": true
+      }
+    },
+    "4_server_verified_signoffs_rbac_and_readonly_xlsx_export": {
+      "contracts_verified": [
+        "RBAC-5-TIER",
+        "SERVER-VERIFIED-SIGNED-CLEAN",
+        "APPEND-ONLY-23514",
+        "READONLY-XLSX-EXPORT"
+      ],
+      "files": [
+        "src/lib/reconciliation/signoffs.ts",
+        "src/app/(dashboard)/data/reconciliation/actions.ts",
+        "src/app/api/ledger/reconciliation/[runId]/export/route.ts"
+      ],
+      "verified_pg16_proof": {
+        "denied_roles": ["viewer", "finance_operator"],
+        "allowed_roles": ["finance_approver", "finance_manager", "admin"],
+        "spoofed_clean_signoff_rejected_on_fin03": true,
+        "spoofed_clean_signoff_rejected_on_four_way_divergence": true,
+        "spoofed_clean_signoff_rejected_on_provisional_fx": true,
+        "spoofed_clean_signoff_rejected_on_missing_or_divergent_mizan": true,
+        "exception_signoff_clamps_count_to_server_minimum": true,
+        "row_count_checked_before_audit": true,
+        "direct_update_rejected_sqlstate": "23514",
+        "direct_delete_rejected_sqlstate": "23514",
+        "xlsx_export_sheets": [
+          "1_Ozet_Fark_Tablosu",
+          "2_Eksik_Belge_Kanit_Listesi",
+          "3_EBITDA_690_Koprusu"
+        ],
+        "xlsx_export_db_mutations": 0,
+        "xlsx_export_cross_entity_http_status": 404
+      }
+    }
+  },
+  "disposable_db_lifecycle": {
+    "postgres_version": "16.14",
+    "cluster_isolation": "Ephemeral loopback-only PostgreSQL 16.14 cluster (127.0.0.1:55452) initialized in scratch directory; live host port 5432 and mas_radar_dev were never connected or modified.",
+    "database_name": "mas_radar_f44_verify",
+    "migrations_applied": 125,
+    "drop_command": "DROP DATABASE IF EXISTS mas_radar_f44_verify WITH (FORCE);",
+    "post_drop_pg_database_count": 0,
+    "ephemeral_cluster_stopped_and_deleted": true
+  },
+  "verification_commands": [
+    {
+      "command": "MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55452/mas_radar_f44_verify> DATABASE_URL=<ephemeral:127.0.0.1:55452/mas_radar_f44_verify> node ./node_modules/tsx/dist/cli.mjs scripts/db/migrate.ts",
+      "exit": 0,
+      "migrations_applied": 125
+    },
+    {
+      "command": "MAS_REQUIRE_DISPOSABLE_DB_TEST=1 MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55452/mas_radar_f44_verify> DATABASE_URL=<ephemeral:127.0.0.1:55452/mas_radar_f44_verify> node ./node_modules/vitest/vitest.mjs run --fileParallelism=false tests/finance/f44-smmm-and-four-way-reconciliation.test.ts",
+      "exit": 0,
+      "tests_passed": 7,
+      "tests_failed": 0
+    },
+    {
+      "command": "MAS_REQUIRE_DISPOSABLE_DB_TEST=1 MIGRATION_DATABASE_URL=<ephemeral:127.0.0.1:55452/mas_radar_f44_verify> DATABASE_URL=<ephemeral:127.0.0.1:55452/mas_radar_f44_verify> node ./node_modules/vitest/vitest.mjs run --fileParallelism=false tests/finance/f43-management-ledger-and-g10.test.ts tests/financial/statutory-mizan-bridge.test.ts tests/financial/management-ledger-tdhp.test.ts tests/financial/period-lock.test.ts tests/unit/wave5a-cfo-unblockers.test.ts",
+      "exit": 0,
+      "test_files": 5,
+      "tests_passed": 39,
+      "tests_failed": 0
+    },
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run --fileParallelism=false src/lib/authz/route-access.test.ts",
+      "exit": 0,
+      "tests_passed": 500,
+      "tests_failed": 0
+    },
+    {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "NODE_PATH=./node_modules/.pnpm/node_modules node ./node_modules/eslint/bin/eslint.js --max-warnings=0 src/lib/ledger/trial-balance-bridge.ts src/lib/reconciliation/four-way-health.ts src/lib/reconciliation/signoffs.ts \"src/app/(dashboard)/data/reconciliation/page.tsx\" \"src/app/(dashboard)/data/reconciliation/actions.ts\" \"src/app/(dashboard)/data/trial-balance-bridge/page.tsx\" \"src/app/(dashboard)/data/trial-balance-bridge/actions.ts\" tests/finance/f44-smmm-and-four-way-reconciliation.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node ./node_modules/tsx/dist/cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "assertions": 9
+    },
+    {
+      "command": "pnpm_config_verify_deps_before_run=false node ./node_modules/tsx/dist/cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "assertions": 13
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_preflight": {
+      "cli_version": "0.3.0",
+      "auth_status": "authenticated (key_7f6a6f1b4d37)",
+      "config_json_present": true
+    },
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "F4.4 değişiklikleri yerel izole worktree üzerindedir ve kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel ortam harici test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F7.5",
+        "summary": "tests/interaction/domain-mutations-data-system.spec.ts içindeki 'reconciliation/signoff' Playwright testi /data/reconciliation sayfasını 'finance_operator' rolüyle açmaktadır; F4.4 ile dönem mutabakat imzası ikinci göz onayına (finance_approver / finance_manager / admin) kapatıldığından F7.5 ekran paketi QA aşamasında ilgili test rolü finance_approver olarak hizalanmalıdır."
+      },
+      {
+        "target_card": "F8.1",
+        "summary": "0116 migration'ında oluşturulan cash_accounts ve management_journal_entries.legal_entity_id kolonlarında DB-seviyesi default public.current_legal_entity_id() bulunmadığından, ikincil tüzel kişilik yazımlarında posting-engine.ts ve treasury/engine.ts INSERT ifadelerinin aktif tüzel kişiliği açıkça yazması F8.1 veri mimarisi kartında ele alınmalıdır."
+      }
+    ]
+  }
+}

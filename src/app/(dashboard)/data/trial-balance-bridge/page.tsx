@@ -4,14 +4,18 @@ import { Panel } from "@/components/ui/panel";
 import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/shell";
 import { SubmitButton } from "@/components/ui/submit-button";
 import { getRequestUser } from "@/lib/auth";
-import { can } from "@/lib/authz/matrix";
+import { can, ROLE_LABEL } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import {
+  DISCREPANCY_CLASS_LABEL,
+  TRIAL_BALANCE_ROUNDING_TOLERANCE_TRY,
+  listStatutoryTrialBalances,
   loadReconciliationRun,
   loadSubAccountCounterpartyBridge,
 } from "@/lib/ledger/trial-balance-bridge";
 import { formatMoney } from "@/lib/money";
+import { SIGN_OFF_ALLOWED_ROLES } from "@/lib/reconciliation/signoffs";
 import {
   createReconciliationTaskAction,
   importAndReconcileMizanAction,
@@ -19,6 +23,14 @@ import {
 } from "./actions";
 
 export const dynamic = "force-dynamic";
+
+const ACTION_STATUS_LABEL: Record<string, string> = {
+  open: "Görev Açık",
+  in_progress: "İnceleniyor",
+  blocked: "Engelli",
+  done: "Çözüldü",
+  cancelled: "İptal",
+};
 
 export default async function TrialBalanceBridgePage({
   searchParams,
@@ -37,34 +49,9 @@ export default async function TrialBalanceBridgePage({
     ? can(session.role, "trial_balance_reconciliation_runs", "select")
     : false;
 
-  const [summary, mizanListRes] = await Promise.all([
+  const [summary, mizanList] = await Promise.all([
     loadReconciliationRun(pool, sp.runId ?? null).catch(() => null),
-    pool
-      .query<{
-        id: string;
-        as_of_date: string;
-        period_label: string;
-        source_software: string | null;
-        original_filename: string;
-        total_debit_try: string;
-        total_credit_try: string;
-        is_self_balanced: boolean;
-        imported_at: string;
-      }>(
-        `select id::text,
-                to_char(as_of_date, 'YYYY-MM-DD') as as_of_date,
-                period_label,
-                source_software,
-                original_filename,
-                total_debit_try::text,
-                total_credit_try::text,
-                is_self_balanced,
-                to_char(imported_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as imported_at
-           from public.statutory_trial_balances
-          order by as_of_date desc, imported_at desc
-          limit 20`,
-      )
-      .catch(() => ({ rows: [], rowCount: 0 })),
+    listStatutoryTrialBalances(pool, { limit: 20 }).catch(() => []),
   ]);
 
   const subAccountRows = summary
@@ -75,16 +62,17 @@ export default async function TrialBalanceBridgePage({
       ).catch(() => [])
     : [];
   const b = summary?.ebitdaTo690Bridge;
+  const signOffRolesLabel = SIGN_OFF_ALLOWED_ROLES.map((r) => ROLE_LABEL[r]).join(" · ");
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Yönetim Defteri ↔ SMMM Yasal Mizan Mutabakat Köprüsü (12 Kök Neden)"
-        subtitle="Luca, Logo, Mikro, Zirve ve Paraşüt yasal mizanlarını (.xlsx / .csv / .xml) çift sayım korumalı (is_leaf) içeri aktarır; 120.xx/320.xx alt hesapları VKN bazında carilerle eşleştirir ve 3 sekmeli Mali Müşavir Mutabakat Paketi (.xlsx) üretir."
+        subtitle="Luca, Logo, Mikro, Zirve ve Paraşüt yasal mizanlarını (.xlsx / .csv / .xml) SHA-256 idempotent (CSG-06), tüzel kişilik izoleli (CSG-04) ve çift sayım korumalı (is_leaf) içeri aktarır; eksik hareket, dönem kesim (cutoff), ters kayıt/storno ve döviz farklarını ayrıştırır."
         meta={
           summary ? (
             <Badge tone={summary.discrepancyGroupCount === 0 ? "green" : "amber"} dot>
-              {summary.periodLabel} · {summary.matchedGroupCount} mutabık /{" "}
+              {summary.periodLabel} (v{summary.versionNo}) · {summary.matchedGroupCount} mutabık /{" "}
               {summary.discrepancyGroupCount} fark grubu
             </Badge>
           ) : (
@@ -109,15 +97,19 @@ export default async function TrialBalanceBridgePage({
           <strong>KRİTİK MİZAN ÖZ-DENGE UYARISI:</strong> Yüklenen yasal mizan kendi içinde dengeli
           değil (Borç: {formatMoney(summary.statutoryTotalDebitTry)} TRY ≠ Alacak:{" "}
           {formatMoney(summary.statutoryTotalCreditTry)} TRY). Eksik sayfa veya bozuk mizan kesimi
-          olabilir; kayıt reddedilmeden bayraklanmıştır.
+          olabilir; kayıt reddedilmeden bayraklanmıştır ve dönem temiz imzasına kapatılmıştır.
         </div>
       ) : null}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <KeyStat
           label="Yüklenen Yasal Mizan"
-          value={mizanListRes.rowCount ?? 0}
-          sub={summary ? `Son: ${summary.periodLabel}` : "Bekleniyor"}
+          value={mizanList.length}
+          sub={
+            summary
+              ? `v${summary.versionNo} · SHA ${summary.fileSha256.slice(0, 10)}…`
+              : "Bekleniyor"
+          }
           tone="info"
         />
         <KeyStat
@@ -135,16 +127,58 @@ export default async function TrialBalanceBridgePage({
         <KeyStat
           label="Mutabık TDHP Grubu"
           value={summary ? summary.matchedGroupCount : 0}
-          sub="Fark = 0,00 TRY"
+          sub={
+            summary && summary.roundingToleranceGroupCount > 0
+              ? `${summary.roundingToleranceGroupCount} grup ±${formatMoney(summary.roundingToleranceTry)} TRY toleransta`
+              : `Tolerans: ±${formatMoney(TRIAL_BALANCE_ROUNDING_TOLERANCE_TRY)} TRY`
+          }
           tone="pos"
         />
         <KeyStat
           label="Fark Tespit Edilen Grup"
           value={summary ? summary.discrepancyGroupCount : 0}
-          sub="12 kök neden sınıflandırmalı"
+          sub="4 fark sınıfı · 12 kök neden"
           tone={summary && summary.discrepancyGroupCount > 0 ? "warn" : "pos"}
         />
       </div>
+
+      {/* Sözleşme ve Tolerans Özeti */}
+      <Panel
+        title="EŞLEŞME KURALLARI, TOLERANS VE SÜRÜM İZLENEBİLİRLİĞİ"
+        subtitle="CSG-04 tüzel kişilik izolasyonu · CSG-06 SHA-256 idempotency · Flag, Never Mutate"
+      >
+        <div className="grid gap-2 text-xs text-[var(--text-2)] md:grid-cols-3">
+          <div className="rounded border border-[var(--line)] bg-[var(--surface-2)] p-2.5">
+            <div className="font-semibold text-[var(--text-1)]">1. 4 Zorunlu Fark Sınıfı ve Kanıt</div>
+            <p className="mt-1 leading-relaxed">
+              Her TDHP grubunda <strong>Eksik Hareket</strong>,{" "}
+              <strong>Dönem Kesim (Cutoff) Kayması</strong> (aynı tutar farklı tarih),{" "}
+              <strong>Ters Kayıt / Storno Farkı</strong> (2× borç/alacak tersliği veya eksik iptal) ve{" "}
+              <strong>Döviz Kur Değerleme Farkı</strong> (VUK 280 / TCMB) deterministik olarak ayrıştırılır.
+            </p>
+          </div>
+          <div className="rounded border border-[var(--line)] bg-[var(--surface-2)] p-2.5">
+            <div className="font-semibold text-[var(--text-1)]">
+              2. Yuvarlama Toleransı (±{formatMoney(TRIAL_BALANCE_ROUNDING_TOLERANCE_TRY)} TRY)
+            </div>
+            <p className="mt-1 leading-relaxed">
+              <span className="font-mono">
+                0,00 &lt; |fark| ≤ {formatMoney(TRIAL_BALANCE_ROUNDING_TOLERANCE_TRY)} TRY
+              </span>{" "}
+              kuruş farkları maddi uyuşmazlık sayılmaz; ancak hiçbir yönetim fişi veya mizan satırı
+              otomatik değiştirilmez ve gerçek fark kuruşu kuruşuna görünür kalır.
+            </p>
+          </div>
+          <div className="rounded border border-[var(--line)] bg-[var(--surface-2)] p-2.5">
+            <div className="font-semibold text-[var(--text-1)]">3. CSG-06 İdempotent Sürüm &amp; İmza Sınırı</div>
+            <p className="mt-1 leading-relaxed">
+              Aynı <span className="font-mono">(tüzel kişilik, tarih, SHA-256)</span> dosyası tekrar
+              yüklendiğinde mükerrer kayıt açılmaz; revize mizan yeni sürüm (<span className="font-mono">v2+</span>)
+              üretir. Dönem temiz imzası yalnız <strong>{signOffRolesLabel}</strong> rollerince atılabilir.
+            </p>
+          </div>
+        </div>
+      </Panel>
 
       {/* ① Yasal Mizan Yükleme ve Geçmiş Mizanlar */}
       <Panel
@@ -230,17 +264,17 @@ export default async function TrialBalanceBridgePage({
           ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {mizanListRes.rows.length > 0 && canImport ? (
+            {mizanList.length > 0 && canImport ? (
               <form action={reconcileExistingMizanAction} className="flex items-center gap-2 text-xs">
                 <select
                   name="trialBalanceId"
-                  defaultValue={summary?.statutoryTrialBalanceId ?? mizanListRes.rows[0].id}
+                  defaultValue={summary?.statutoryTrialBalanceId ?? mizanList[0].id}
                   className="rounded border border-[var(--line)] bg-[var(--surface-1)] px-2.5 py-1.5 text-[var(--text-1)]"
                 >
-                  {mizanListRes.rows.map((m) => (
+                  {mizanList.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.as_of_date} — {m.period_label} ({m.source_software ?? "Mizan"} ·{" "}
-                      {m.original_filename})
+                      {m.asOfDate} (v{m.versionNo}) — {m.periodLabel} ({m.sourceSoftware ?? "Mizan"} ·{" "}
+                      {m.originalFilename} · {m.fileSha256.slice(0, 8)})
                     </option>
                   ))}
                 </select>
@@ -270,7 +304,7 @@ export default async function TrialBalanceBridgePage({
       {/* ② 12 Kök Nedenli Otomatik Fark Tablosu */}
       <Panel
         title="② 12 KÖK NEDENLİ OTOMATİK YÖNETİM ↔ YASAL MİZAN MUTABAKAT TABLOSU"
-        subtitle="Hiçbir yönetim fişi veya yasal mizan satırı otomatik değiştirilmez; farklar Türkiye muhasebe pratiğine özgü 12 deterministik kök nedene ayrılır ve aday kanıt belgeleriyle listelenir."
+        subtitle="Hiçbir yönetim fişi veya yasal mizan satırı otomatik değiştirilmez; her farkta tutar, fark sınıfı, kaynak aday kanıt belgeleri, sorumlu ve çözüm kanıtı görünür."
       >
         {summary ? (
           <TableShell>
@@ -282,35 +316,57 @@ export default async function TrialBalanceBridgePage({
                   <th className="text-right">MAS Yönetim Net (TRY)</th>
                   <th className="text-right">SMMM Yasal Net (TRY)</th>
                   <th className="text-right">Fark (MAS - Yasal)</th>
-                  <th>Kök Neden Kodu</th>
+                  <th>Fark Sınıfı &amp; Kök Neden</th>
                   <th>Durum</th>
+                  <th>Sorumlu &amp; Çözüm Kanıtı</th>
                   <th>Teşhis &amp; Aday Kanıt Belgeleri</th>
                   <th>Aksiyon</th>
                 </tr>
               </thead>
               <tbody>
                 {summary.items.map((item) => (
-                  <tr key={item.id}>
+                  <tr key={item.id} className="align-top">
                     <td className="font-mono text-xs font-semibold">{item.tdhpGroupCode}</td>
                     <td className="text-xs">{item.tdhpGroupName}</td>
-                    <td className="text-right font-mono text-xs">
+                    <td className="text-right font-mono text-xs tabular-nums">
                       {formatMoney(item.managementNetTry)}
                     </td>
-                    <td className="text-right font-mono text-xs">
+                    <td className="text-right font-mono text-xs tabular-nums">
                       {formatMoney(item.statutoryNetTry)}
                     </td>
                     <td
-                      className={`text-right font-mono text-xs font-semibold ${
+                      className={`text-right font-mono text-xs font-semibold tabular-nums ${
                         Math.abs(item.deltaTry) < 0.005
                           ? "text-emerald-700"
-                          : item.deltaTry > 0
-                            ? "text-amber-700"
-                            : "text-red-700"
+                          : item.withinRoundingTolerance
+                            ? "text-[var(--text-1)]"
+                            : item.deltaTry > 0
+                              ? "text-amber-700"
+                              : "text-red-700"
                       }`}
                     >
                       {formatMoney(item.deltaTry)}
                     </td>
-                    <td className="font-mono text-[11px]">{item.rootCauseCode}</td>
+                    <td className="space-y-1">
+                      <div>
+                        <Badge
+                          tone={
+                            item.discrepancyClass === "exact_match"
+                              ? "green"
+                              : item.discrepancyClass === "rounding_tolerance"
+                                ? "blue"
+                                : item.discrepancyClass === "reversed_or_sign_flipped"
+                                  ? "red"
+                                  : "amber"
+                          }
+                        >
+                          {DISCREPANCY_CLASS_LABEL[item.discrepancyClass]}
+                        </Badge>
+                      </div>
+                      <div className="font-mono text-[10px] text-[var(--text-3)]">
+                        {item.rootCauseCode}
+                      </div>
+                    </td>
                     <td>
                       <Badge
                         tone={
@@ -323,19 +379,34 @@ export default async function TrialBalanceBridgePage({
                                 : "blue"
                         }
                       >
-                        {item.severity}
+                        {item.withinRoundingTolerance ? "tolerans" : item.severity}
                       </Badge>
+                    </td>
+                    <td className="max-w-[210px] space-y-1 text-xs">
+                      <div className="font-medium text-[var(--text-1)]">
+                        {item.actionItemOwner ?? item.responsibleOwner}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-3)]">
+                        {item.resolutionEvidence
+                          ? item.resolutionEvidence
+                          : item.withinRoundingTolerance
+                            ? `Yuvarlama toleransı (±${formatMoney(TRIAL_BALANCE_ROUNDING_TOLERANCE_TRY)} TRY) içinde izleniyor`
+                            : item.severity === "match"
+                              ? "Tam mutabık — ek aksiyon gerekmiyor"
+                              : "Çözüm kanıtı bekleniyor (SMMM / MAS fiş eşleştirmesi)"}
+                      </div>
                     </td>
                     <td className="max-w-md space-y-1 text-xs">
                       <div>{item.explanation}</div>
                       {item.candidateEvidence.length > 0 ? (
                         <div className="rounded border border-[var(--line)] bg-[var(--surface-2)] p-1.5 text-[11px] text-[var(--text-2)]">
                           <div className="font-semibold text-[var(--text-1)]">
-                            Aday MAS Kanıt Kayıtları ({item.candidateEvidence.length}):
+                            Aday Kaynak Kanıt Kayıtları ({item.candidateEvidence.length}):
                           </div>
                           <ul className="list-inside list-disc">
                             {item.candidateEvidence.map((ev) => (
                               <li key={`${ev.entityTable}:${ev.entityId}`}>
+                                <span className="font-mono text-[10px]">[{ev.entityTable}]</span>{" "}
                                 <span className="font-mono">{ev.docDate}</span> ·{" "}
                                 <span className="font-mono font-semibold">{ev.docRef}</span> ·{" "}
                                 {formatMoney(ev.amountTry)} TRY — {ev.summary}
@@ -347,8 +418,12 @@ export default async function TrialBalanceBridgePage({
                     </td>
                     <td>
                       {item.actionItemId ? (
-                        <Badge tone="green">Görev Açıldı</Badge>
-                      ) : item.severity !== "match" && canCreateTask ? (
+                        <Badge tone={item.actionItemStatus === "done" ? "green" : "amber"}>
+                          {item.actionItemStatus
+                            ? (ACTION_STATUS_LABEL[item.actionItemStatus] ?? "Görev Açıldı")
+                            : "Görev Açıldı"}
+                        </Badge>
+                      ) : item.severity !== "match" && !item.withinRoundingTolerance && canCreateTask ? (
                         <form action={createReconciliationTaskAction}>
                           <input type="hidden" name="itemId" value={item.id} />
                           <input type="hidden" name="runId" value={summary.runId} />
@@ -513,21 +588,43 @@ export default async function TrialBalanceBridgePage({
                         </Badge>
                       </td>
                       <td className="text-right font-mono text-xs tabular-nums">
-                        {formatMoney(row.masOpenNetTry)}
+                        {row.masOpenNetTry == null ? "Kur Yok (G06)" : formatMoney(row.masOpenNetTry)}
                       </td>
                       <td className="text-right font-mono text-xs tabular-nums">
                         {formatMoney(row.statutoryNetTry)}
                       </td>
                       <td
                         className={`text-right font-mono text-xs font-semibold tabular-nums ${
-                          row.aligned ? "text-pos" : "text-neg"
+                          row.deltaTry == null
+                            ? "text-warn"
+                            : row.withinRoundingTolerance
+                              ? "text-[var(--text-1)]"
+                              : row.aligned
+                                ? "text-pos"
+                                : "text-neg"
                         }`}
                       >
-                        {formatMoney(row.deltaTry)}
+                        {row.deltaTry == null ? "—" : formatMoney(row.deltaTry)}
                       </td>
                       <td>
-                        <Badge tone={row.aligned ? "green" : "amber"}>
-                          {row.aligned ? "Mutabık" : "Fark Var"}
+                        <Badge
+                          tone={
+                            row.missingFxRateCount > 0
+                              ? "amber"
+                              : row.withinRoundingTolerance
+                                ? "blue"
+                                : row.aligned
+                                  ? "green"
+                                  : "amber"
+                          }
+                        >
+                          {row.missingFxRateCount > 0
+                            ? "Kur Eksik · G06"
+                            : row.withinRoundingTolerance
+                              ? `Yuvarlama (±${formatMoney(TRIAL_BALANCE_ROUNDING_TOLERANCE_TRY)})`
+                              : row.aligned
+                                ? "Mutabık"
+                                : "Fark Var"}
                         </Badge>
                       </td>
                     </tr>
