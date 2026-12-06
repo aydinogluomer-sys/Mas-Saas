@@ -23,8 +23,9 @@
 import type { Pool } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
-import { answerQuestion, type AskAnswerResult } from "@/lib/ai/engine";
+import { answerQuestion, type AnswerQuestionInput, type AskAnswerResult } from "@/lib/ai/engine";
 import { mutationIntent, sanitizeQuestion } from "@/lib/ai/rules";
+import { DomainError } from "@/lib/domain-error";
 import { loadDecisionFacts, type DecisionFact } from "@/lib/facts/engine";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import type { AppRole } from "@/lib/authz/matrix";
@@ -55,6 +56,7 @@ export interface AssistantAnswer {
   answeredQuestion: string;
   answerMd: string;
   responseMode: string;
+  mutationRefused?: boolean;
   /** Screens the reader can open to check the answer themselves. */
   drillDowns: DrillDown[];
   /** Full provenance: which facts, from which screens, as of when. */
@@ -69,21 +71,71 @@ export interface AssistantAnswer {
   safetyNotes: string[];
 }
 
-/** `42P01` (`undefined_table`) veya `42703` (`undefined_column`) şema geçiş koruması. */
+const STRICT_CONV_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const SNAPSHOT_ENTITY_EXPR = `(
+  case
+    when (s1.meta->>'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    then (s1.meta->>'legalEntityId')::uuid
+    else null
+  end
+)`;
+
+const CONVERSATION_ENTITY_ISOLATION_SQL = `
+  (
+    not exists (
+      select 1
+        from public.ai_response_snapshots s0
+       where s0.conversation_id = c.id
+    )
+    or exists (
+      select 1
+        from public.ai_response_snapshots s1
+       where s1.conversation_id = c.id
+         and (
+           public.current_legal_entity_id() is null
+           or ${SNAPSHOT_ENTITY_EXPR} = public.current_legal_entity_id()
+           or (
+             ${SNAPSHOT_ENTITY_EXPR} is null
+             and exists (
+               select 1
+                 from public.legal_entities le
+                where le.id = public.current_legal_entity_id()
+                  and le.is_default = true
+             )
+           )
+         )
+    )
+  )
+`;
+
+/** `42P01` (`undefined_table`), `42703` (`undefined_column`) veya `42883` (`undefined_function`) şema geçiş koruması. */
 export function isMissingSchemaError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const code = (err as { code?: unknown }).code;
   return code === "42P01" || code === "42703";
 }
 
+function isMissingEntityFunctionError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  return (err as { code?: unknown }).code === "42883";
+}
+
 /** Turns of one conversation, oldest first. */
 export async function loadHistory(pool: Pool, conversationId: string): Promise<ConversationTurn[]> {
+  const trimmed = (conversationId ?? "").trim();
+  if (!STRICT_CONV_UUID_RE.test(trimmed)) return [];
   try {
     const res = await pool.query(
-      `select turn_index, question, answer_md, response_mode, source_fact_keys
-         from public.ai_response_snapshots
-        where conversation_id = $1 and turn_index is not null
-        order by turn_index`, [conversationId]);
+      `select s.turn_index, s.question, s.answer_md, s.response_mode, s.source_fact_keys
+         from public.ai_response_snapshots s
+         join public.assistant_conversations c on c.id = s.conversation_id
+        where s.conversation_id = $1
+          and s.turn_index is not null
+          and ${CONVERSATION_ENTITY_ISOLATION_SQL}
+        order by s.turn_index`,
+      [trimmed],
+    );
     return res.rows.map((r) => ({
       turnIndex: Number(r.turn_index),
       question: r.question as string,
@@ -92,6 +144,22 @@ export async function loadHistory(pool: Pool, conversationId: string): Promise<C
       factKeys: (r.source_fact_keys as string[] | null) ?? [],
     }));
   } catch (err) {
+    if (isMissingEntityFunctionError(err)) {
+      const fallback = await pool.query(
+        `select turn_index, question, answer_md, response_mode, source_fact_keys
+           from public.ai_response_snapshots
+          where conversation_id = $1 and turn_index is not null
+          order by turn_index`,
+        [trimmed],
+      );
+      return fallback.rows.map((r) => ({
+        turnIndex: Number(r.turn_index),
+        question: r.question as string,
+        answerMd: r.answer_md as string,
+        responseMode: r.response_mode as string,
+        factKeys: (r.source_fact_keys as string[] | null) ?? [],
+      }));
+    }
     if (isMissingSchemaError(err)) return [];
     throw err;
   }
@@ -114,15 +182,31 @@ export async function loadConversationDetail(
   pool: Pool,
   conversationId: string,
 ): Promise<ConversationThreadDetail | null> {
+  const trimmed = (conversationId ?? "").trim();
+  if (!STRICT_CONV_UUID_RE.test(trimmed)) return null;
   try {
-    const convRes = await pool.query(
-      `select id, title, status,
-              to_char(updated_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as updated_at
-         from public.assistant_conversations
-        where id = $1
-        limit 1`,
-      [conversationId],
-    );
+    let convRes;
+    try {
+      convRes = await pool.query(
+        `select c.id, c.title, c.status,
+                to_char(c.updated_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as updated_at
+           from public.assistant_conversations c
+          where c.id = $1
+            and ${CONVERSATION_ENTITY_ISOLATION_SQL}
+          limit 1`,
+        [trimmed],
+      );
+    } catch (err) {
+      if (!isMissingEntityFunctionError(err)) throw err;
+      convRes = await pool.query(
+        `select id, title, status,
+                to_char(updated_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as updated_at
+           from public.assistant_conversations
+          where id = $1
+          limit 1`,
+        [trimmed],
+      );
+    }
     if ((convRes.rowCount ?? 0) === 0) return null;
     const turnRes = await pool.query(
       `select id, turn_index, question, answer_md, response_mode, source_fact_keys,
@@ -130,7 +214,7 @@ export async function loadConversationDetail(
          from public.ai_response_snapshots
         where conversation_id = $1 and turn_index is not null
         order by turn_index asc`,
-      [conversationId],
+      [trimmed],
     );
     const row = convRes.rows[0];
     return {
@@ -155,16 +239,32 @@ export async function loadConversationDetail(
 }
 
 export async function listConversations(pool: Pool, limit = 50) {
-  // No ownership predicate: RLS (0087) decides what this connection may see. A second filter in
-  // application code would be a second, drifting opinion about visibility.
+  // RLS (0087) scopes personal ownership; CONVERSATION_ENTITY_ISOLATION_SQL prevents cross-entity thread bleed.
   try {
-    const res = await pool.query(
-      `select c.id, c.title, c.status,
-              to_char(c.updated_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as updated_at,
-              (select count(*)::int from public.ai_response_snapshots s
-                where s.conversation_id = c.id) as turn_count
-         from public.assistant_conversations c
-        order by c.updated_at desc limit $1`, [limit]);
+    let res;
+    try {
+      res = await pool.query(
+        `select c.id, c.title, c.status,
+                to_char(c.updated_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as updated_at,
+                (select count(*)::int from public.ai_response_snapshots s
+                  where s.conversation_id = c.id) as turn_count
+           from public.assistant_conversations c
+          where ${CONVERSATION_ENTITY_ISOLATION_SQL}
+          order by c.updated_at desc limit $1`,
+        [limit],
+      );
+    } catch (err) {
+      if (!isMissingEntityFunctionError(err)) throw err;
+      res = await pool.query(
+        `select c.id, c.title, c.status,
+                to_char(c.updated_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as updated_at,
+                (select count(*)::int from public.ai_response_snapshots s
+                  where s.conversation_id = c.id) as turn_count
+           from public.assistant_conversations c
+          order by c.updated_at desc limit $1`,
+        [limit],
+      );
+    }
     return res.rows.map((r) => ({
       id: r.id as string, title: r.title as string, status: r.status as string,
       updatedAt: r.updated_at as string, turnCount: Number(r.turn_count),
@@ -181,6 +281,8 @@ export interface FinancialContextSummary {
   visibleFactCount: number;
   withheldFactCount: number;
   withheldNoticeText: string | null;
+  needsReviewFactCount: number;
+  cashOpeningStatus: "VERIFIED" | "MISSING_OPENING" | "NO_ACTIVE_ACCOUNT";
   sourceRoutes: string[];
   sampleTitles: string[];
 }
@@ -188,7 +290,7 @@ export interface FinancialContextSummary {
 /**
  * Salt-okunur, sıfır-LLM finansal bağlam özeti.
  * Kullanıcının rolüne göre hangi karar gerçeklerinin (DecisionFact) ve hangi kanonik ekranların
- * asistan bağlamına dahil edildiğini deterministik olarak raporlar.
+ * asistan bağlamına dahil edildiğini deterministik olarak raporlar (`FIN-03` açılış durumu dahil).
  */
 export async function buildFinancialContext(
   pool: Pool,
@@ -204,12 +306,21 @@ export async function buildFinancialContext(
   }
   const scoped = scopeFactsForRole(role, allFacts);
   const sourceRoutes = [...new Set(scoped.visible.map(factRoute))].sort();
+  const openingFact = scoped.visible.find((f) => f.key === "cash_opening_integrity");
+  const cashOpeningStatus: FinancialContextSummary["cashOpeningStatus"] = !openingFact
+    ? "NO_ACTIVE_ACCOUNT"
+    : openingFact.value === "AÇILIŞ EKSİK"
+      ? "MISSING_OPENING"
+      : "VERIFIED";
+
   return {
     asOf: todayISO,
     role,
     visibleFactCount: scoped.visible.length,
     withheldFactCount: scoped.withheld.length,
     withheldNoticeText: withheldNotice(scoped),
+    needsReviewFactCount: scoped.visible.filter((f) => f.confidence === "needs_review").length,
+    cashOpeningStatus,
     sourceRoutes,
     sampleTitles: scoped.visible.slice(0, 6).map((f) => f.title),
   };
@@ -236,11 +347,33 @@ function drillDownsFor(facts: readonly DecisionFact[]): DrillDown[] {
  *   5. record the turn and its provenance
  */
 export async function ask(
-  pool: Pool, raw: unknown, actorId: string, role: AppRole,
+  pool: Pool,
+  raw: unknown,
+  actorId: string,
+  role: AppRole,
   todayISO = istanbulDateISO(),
+  opts?: { providerOverrides?: AnswerQuestionInput["providerOverrides"] },
 ): Promise<AssistantAnswer> {
-  const input = askSchema.parse(raw);
+  const parsed = askSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new DomainError(
+      "VALIDATION",
+      issue?.message || "Geçersiz asistan sorusu veya oturum kimliği.",
+    );
+  }
+  const input = parsed.data;
   const question = sanitizeQuestion(input.question);
+
+  if (input.conversationId) {
+    const existingConv = await loadConversationDetail(pool, input.conversationId);
+    if (!existingConv) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Konuşma oturumu bulunamadı veya aktif şirket/kullanıcı kapsamı dışında.",
+      );
+    }
+  }
 
   const history = input.conversationId ? await loadHistory(pool, input.conversationId) : [];
   const expansion = expandFollowUp(question, recentHistory(history));
@@ -262,6 +395,7 @@ export async function ask(
       forceDeterministic: forceDet,
       preScopedFacts: scoped.visible,
       role,
+      providerOverrides: opts?.providerOverrides,
     },
     actorId,
   );
@@ -282,6 +416,32 @@ export async function ask(
   if (notice) safetyNotes.push(notice);
   if (!safety.safe && safety.reason) safetyNotes.push(safety.reason);
 
+  // Viewer tier cannot INSERT into `assistant_conversations` under 0087 (`personal` class = READ for viewer),
+  // so viewer turns stay one-off snapshots unless `canInsertThread` is true.
+  const canPersistThread = role !== "viewer";
+  if (!canPersistThread) {
+    return {
+      conversationId: input.conversationId ?? result.id,
+      turnIndex: 1,
+      responseId: result.id,
+      question,
+      answeredQuestion: expansion.expanded,
+      answerMd: result.answerMd,
+      responseMode: result.responseMode,
+      mutationRefused: result.mutationRefused,
+      drillDowns: drillDownsFor(visibleUsed),
+      trace: {
+        factKeys: visibleUsed.map((f) => f.key),
+        sources: [...new Set(visibleUsed.map(factRoute))].sort(),
+        asOf: todayISO,
+        withheldCount: scoped.withheld.length,
+        usedContextFromTurn: expansion.contextTurnIndex,
+        forcedDeterministicReason: safety.reason,
+      },
+      safetyNotes,
+    };
+  }
+
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -293,9 +453,15 @@ export async function ask(
         [titleFor(question), actorId]);
       conversationId = created.rows[0].id as string;
     } else {
-      await client.query(
+      const upd = await client.query(
         `update public.assistant_conversations set updated_at = now() where id = $1`,
         [conversationId]);
+      if (upd.rowCount !== 1) {
+        throw new DomainError(
+          "NOT_FOUND",
+          "Konuşma oturumu güncellenemedi veya yetkiniz dışında.",
+        );
+      }
     }
 
     const nextTurn = history.length === 0
@@ -330,6 +496,7 @@ export async function ask(
       answeredQuestion: expansion.expanded,
       answerMd: result.answerMd,
       responseMode: result.responseMode,
+      mutationRefused: result.mutationRefused,
       drillDowns: drillDownsFor(visibleUsed),
       trace: {
         factKeys: visibleUsed.map((f) => f.key),

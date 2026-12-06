@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { buildDeterministicAnswer, mutationIntent, selectFactsForQuestion } from "./rules";
+import { getAssistantDataGovernancePosture } from "./governance";
+import {
+  buildDeterministicAnswer,
+  buildModelPrompt,
+  hasDomainTopicMatch,
+  mutationIntent,
+  redactSensitivePromptText,
+  selectFactsForQuestion,
+} from "./rules";
 import { planToolsForQuestion } from "./tools";
 import type { DecisionFact } from "@/lib/facts/engine";
 
@@ -150,5 +158,52 @@ describe("mutationIntent — denetimde kacan saldirilar ve es anlamli aileleri",
 
   it.each(MASUM_SORULAR)("masum finans sorusu YANLIS POZITIF uretmiyor: %s", (q) => {
     expect(mutationIntent(q)).toBe(false);
+  });
+
+  it("kapsam disi / bilinmeyen soruda sayi uydurmaz ve veri dayanagi eksikligini bildirir", () => {
+    expect(hasDomainTopicMatch("Borsa Istanbul BIST100 yarin kac puan olur?")).toBe(false);
+    expect(planToolsForQuestion("Borsa Istanbul BIST100 yarin kac puan olur?")).toEqual([]);
+    const out = buildDeterministicAnswer("Borsa Istanbul BIST100 yarin kac puan olur?", facts, []);
+    expect(out.selectedFacts).toHaveLength(0);
+    expect(out.answerMd).toMatch(/Bilinmiyor \/ veri dayanağı eksik/i);
+    expect(out.answerMd).not.toContain("71.744");
+    expect(out.answerMd).toContain("/data/imports/v2");
+  });
+
+  it("harici model isteminde IBAN, oturum anahtari ve parola ozetini maskeler", () => {
+    const raw =
+      "Hesap TR33 0006 1005 1978 6457 8413 26 ve jeton mas_session=abcDEF1234567890xyz ile $argon2id$v=19$m=19456$hash";
+    const masked = redactSensitivePromptText(raw);
+    expect(masked).not.toContain("TR33");
+    expect(masked).not.toContain("abcDEF1234567890xyz");
+    expect(masked).not.toContain("$argon2id$");
+    const prompt = buildModelPrompt(raw, facts);
+    expect(prompt).not.toContain("TR33");
+    expect(prompt).toContain("[IBAN_MASKE]");
+  });
+
+  it("getAssistantDataGovernancePosture boolean/mod durumunu gizli deger sizdirmadan olcer", () => {
+    const fakeSecret = ["unit", "secret", "placeholder", "99999"].join("-");
+    const forced = getAssistantDataGovernancePosture(
+      { AI_FORCE_DETERMINISTIC: "1", OPENAI_API_KEY: fakeSecret },
+      { cwd: "Z:\\nonexistent-f63-dir" },
+    );
+    expect(forced.effectiveMode).toBe("deterministic_forced");
+    expect(forced.externalAiPermitted).toBe(false);
+    expect(JSON.stringify(forced)).not.toContain(fakeSecret);
+
+    const noKey = getAssistantDataGovernancePosture(
+      { AI_FORCE_DETERMINISTIC: "0" },
+      { cwd: "Z:\\nonexistent-f63-dir" },
+    );
+    expect(noKey.effectiveMode).toBe("deterministic_no_key");
+
+    const ext = getAssistantDataGovernancePosture(
+      { AI_FORCE_DETERMINISTIC: "0", OPENAI_API_KEY: fakeSecret },
+      { cwd: "Z:\\nonexistent-f63-dir" },
+    );
+    expect(ext.effectiveMode).toBe("external_ai_enabled");
+    expect(ext.externalAiPermitted).toBe(true);
+    expect(JSON.stringify(ext)).not.toContain(fakeSecret);
   });
 });

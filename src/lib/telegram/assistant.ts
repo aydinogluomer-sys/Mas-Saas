@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { mutationIntent } from "@/lib/ai/rules";
+import { moneyOrNull } from "@/lib/money";
 import {
   loadCurrentAccounts,
   loadLatestLedgerMovements,
@@ -12,6 +13,7 @@ export type TelegramAnswerKind =
   | "current_account_ledger"
   | "receivable_total"
   | "payable_total"
+  | "cash_balance"
   | "help"
   | "refused";
 
@@ -251,6 +253,73 @@ export async function answerTelegramQuestion(
         `Toplam açık borç (${TRY_ONLY}): ${money(totals.totalOpenAmount, "TRY")}`,
         ...excludedForeign(totals.foreignCount, "açık kalem", "bu toplama"),
         `Vadesi geçmiş kayıt: ${totals.overdueCount}`,
+      ].join("\n"),
+    };
+  }
+
+  if (
+    typeof (pool as { query?: unknown })?.query === "function" &&
+    (/\bkasa\b/.test(normalized) ||
+      (normalized.includes("banka") && normalized.includes("bakiye")) ||
+      (normalized.includes("acilis") && normalized.includes("bakiye")) ||
+      normalized.includes("hazir deger"))
+  ) {
+    const cashRes = await pool.query<{
+      currency: string;
+      account_count: number;
+      unknown_opening_count: number;
+      total_balance: string | null;
+    }>(
+      `select ca.currency,
+              count(*)::int as account_count,
+              count(*) filter (where ca.opening_balance is null)::int as unknown_opening_count,
+              case
+                when count(*) filter (where ca.opening_balance is null) > 0 then null::text
+                else sum(ca.opening_balance + coalesce(tx.net_tx, 0))::text
+              end as total_balance
+         from public.cash_accounts ca
+         left join lateral (
+           select sum(bt.amount) as net_tx
+             from public.bank_transactions bt
+            where bt.bank_account_id = ca.id
+              and bt.status <> 'ignored'
+              and bt.txn_date <= $1::date
+              and coalesce(bt.currency, ca.currency) = ca.currency
+         ) tx on true
+        where ca.is_active = true
+          and ca.archived_at is null
+        group by ca.currency
+        order by ca.currency`,
+      [todayISO],
+    );
+
+    if (cashRes.rows.length === 0) {
+      return {
+        kind: "cash_balance",
+        answer:
+          "Aktif kasa/banka hesabı bulunamadı (FIN-03: tanımlı hesap yokken bakiye 0 TL sayılmaz).",
+      };
+    }
+
+    const lines = cashRes.rows.map((r) => {
+      const unk = Number(r.unknown_opening_count ?? 0);
+      const cnt = Number(r.account_count ?? 0);
+      if (unk > 0 || r.total_balance == null) {
+        return `• ${r.currency} (${cnt} hesap): BİLİNMİYOR (FIN-03: ${unk} hesapta açılış bakiyesi tanımsız; 0 sayılmaz)`;
+      }
+      const bal = moneyOrNull(r.total_balance);
+      if (bal == null) {
+        return `• ${r.currency} (${cnt} hesap): BİLİNMİYOR`;
+      }
+      return `• ${r.currency} (${cnt} hesap): ${money(bal, r.currency)}`;
+    });
+
+    return {
+      kind: "cash_balance",
+      answer: [
+        `Kasa & banka hazır değer özeti (${todayISO}):`,
+        ...lines,
+        "Para birimleri 1:1 toplanmaz; kur çevrimi yapılmaz.",
       ].join("\n"),
     };
   }

@@ -1,0 +1,171 @@
+{
+  "schema_version": "mas-f6.3-assistant-and-decision-facts-evidence-v1",
+  "metadata": {
+    "phase": "F6",
+    "feature": "F6.3",
+    "title": "Asistan ve DecisionFacts — Depodaki 7. ve Son Çoklu-Döviz 1:1 Karışma Kalkanı (DEC-F04-02 #2), G02 BLANK != ZERO & FIN-03 Kasa Açılış Bütünlüğü, Salt-Okunur SQL Araç Kanıt İzi (BEGIN TRANSACTION READ ONLY), Veri Azaltılmış Harici AI + 429/500/Timeout/Boş Gövde Fallback, Hedef Host AI Yönetişim Ölçümü, FND-08 Dinamik Rota/API Korumaları ve CSG-04 Şirket/Sohbet Yalıtımı",
+    "executed_at": "2026-12-06T22:28:00+03:00",
+    "base_sha": "8cbdc1f14e96709183eabe1faaa714966656d856",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "disposable_db_name": "mas_radar_f63_verify",
+    "disposable_db_port": 55463,
+    "post_drop_pg_database_count": 0,
+    "scratch_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#6-release-karar-tablosu",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F6.1-home-and-analytics.md",
+      "docs/release-evidence/pr-2026-11-28/F6.2-reports-briefing-and-tasks.md",
+      "scripts/phase38-verify.ts",
+      "scripts/boundary-verify.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/facts/engine.ts",
+      "src/lib/facts/rules.test.ts",
+      "src/lib/ai/governance.ts",
+      "src/lib/ai/rules.ts",
+      "src/lib/ai/rules.test.ts",
+      "src/lib/ai/tools.ts",
+      "src/lib/ai/engine.ts",
+      "src/lib/assistant/context.ts",
+      "src/lib/assistant/engine.ts",
+      "src/lib/telegram/assistant.ts",
+      "src/app/api/facts/route.ts",
+      "src/app/(dashboard)/insights/ask/actions.ts",
+      "src/app/(dashboard)/insights/ask/page.tsx",
+      "src/app/(dashboard)/insights/ask/[responseId]/page.tsx",
+      "tests/assistant/f63-assistant-and-decision-facts.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F6.3-assistant-and-decision-facts.json",
+      "docs/release-evidence/pr-2026-11-28/F6.3-assistant-and-decision-facts.md"
+    ],
+    "untouched_protected_paths": [
+      "supabase/migrations/0001..0125",
+      "src/lib/authz/matrix.ts",
+      "scripts/phase38-verify.ts",
+      "scripts/boundary-verify.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts"
+    ]
+  },
+  "status": "PASS",
+  "host_ai_governance_measurement": {
+    "helper": "src/lib/ai/governance.ts#getAssistantDataGovernancePosture",
+    "secret_values_logged_or_recorded": false,
+    "default_closed_circuit_runtime": {
+      "ai_force_deterministic_defined": false,
+      "ai_force_deterministic": true,
+      "effective_mode": "deterministic_forced",
+      "external_ai_permitted": false
+    },
+    "target_host_dotenv_local_posture": {
+      "scanned_files": [".env.example", ".env.local"],
+      "openai_api_key_defined_in_dotenv": true,
+      "ai_force_deterministic_defined_in_dotenv": true,
+      "ai_force_deterministic_in_dotenv": false,
+      "dotenv_effective_mode": "external_ai_enabled",
+      "data_minimization_scope": "role_scoped_facts_only",
+      "financial_mutation_capability": "none_read_only_sql",
+      "governance_note": "Hedef iş istasyonu .env.local dosyasında OPENAI_API_KEY tanımlı (boolean=true) ve AI_FORCE_DETERMINISTIC=0 olarak ölçüldü (etkin mod: external_ai_enabled). /insights/ask ekranında canlı yönetişim rozetiyle görünür kılındı; DEC-F04-09 uyarınca canlı geçiş öncesi ürün sahibi AI açık/kapalı imzası F10.2/F10.3 kapısında teyit edilecektir."
+    }
+  },
+  "upstream_residuals_closed": [
+    {
+      "id": "DEC-F04-02-SURFACE-2",
+      "origin_feature": "F0.4",
+      "location": "src/lib/facts/engine.ts#summarizeMaturityLoad30d & loadDecisionFacts",
+      "summary": "Depodaki 7. ve son ham çoklu-döviz `1:1` toplama yüzeyi (`check_maturity_30d` ve `loan_service_30d`) kapatıldı: `TL` toplamına yalnız `isReportingCurrency(m.currency)` (`TRY`) kalemler dahil edilir; `USD`, `EUR` ve `GBP` çek/kredi taksitleri para birimi bazında gruplanarak `value` (`+ 6.000 USD, 4.000 EUR, 2.000 GBP`) ve `explanation` (`foreignNote` + döviz kırılımı) içinde ayrı raporlanır (`0` adet `1:1` döviz karışması).",
+      "verification": "tests/assistant/f63-assistant-and-decision-facts.test.ts#Test-1 & Test-4; src/lib/facts/rules.test.ts"
+    }
+  ],
+  "defects_closed": [
+    {
+      "id": "F63-DEF-01",
+      "location": "src/lib/facts/engine.ts, src/lib/ai/tools.ts, src/lib/assistant/engine.ts & src/lib/telegram/assistant.ts",
+      "summary": "`DEC-F04-02` #2 çoklu-döviz ayrımı yanında `G02 BLANK != ZERO` ve `FIN-03` kasa açılış bütünlüğü korumaları eklendi: açık çek/kredi taksitlerinde tüm `TRY` tutarları `null` ise `\"0 TL\"` yerine `\"TUTAR EKSİK\"` (`confidence: \"needs_review\"`) döndürülür; `cash_accounts.opening_balance IS NULL` olduğunda `cash_opening_integrity` (`\"AÇILIŞ EKSİK\"`), `buildFinancialContext` (`MISSING_OPENING`), `query13WeekLiquidity` (`\"Bilinmiyor (FIN-03)\"`) ve `answerTelegramQuestion` (`\"BİLİNMİYOR\"`) hiçbir yüzeyde `0 TL` üretmez.",
+      "invariant_proved": "45.000 TRY + 6.000 USD + 4.000 EUR + 2.000 GBP çek setinde `check_maturity_30d.value === '45.000 TL (+ 6.000 USD, 4.000 EUR, 2.000 GBP)'` (`57.000 TL` değil); 80.000 TRY + 3.500 USD + 2.500 EUR + 1.200 GBP taksit setinde `loan_service_30d.value === '80.000 TL (+ 3.500 USD, 2.500 EUR, 1.200 GBP)'` (`87.200 TL` değil); `amount IS NULL` açık kayıtlarda `'TUTAR EKSİK'`; `opening_balance IS NULL` kasada `'AÇILIŞ EKSİK'` / `'Bilinmiyor (FIN-03)'`."
+    },
+    {
+      "id": "F63-DEF-02",
+      "location": "src/lib/ai/tools.ts & src/lib/ai/rules.ts",
+      "summary": "`queryProductionMargins` içinde şemada bulunmayan `production_parts.is_active` kolonu nedeniyle sessizce `42703` fırlatıp tüm üretim kanıtlarını sıfırlayan hata düzeltildi; `queryOpenInvoices` ve `queryCounterpartySummary` içine eksik kur (`missingFxCurrencies`) ve eksik tutar (`missing_amount_count`) şerhleri eklendi; tüm analitik SQL araçları PostgreSQL `BEGIN TRANSACTION READ ONLY` (`withReadOnlyTransaction` + araç bazlı `SAVEPOINT`) içine alındı; kapsam dışı/bilinmeyen sorularda (`hasDomainTopicMatch === false`) alakasız SQL dökümü engellenerek sayı uydurmadan açık `'Bilinmiyor / veri dayanağı eksik'` yanıtı üretildi.",
+      "invariant_proved": "7 kanonik CFO sorusunun tamamı `BigInt` oracle ile kuruşu kuruşuna eşleşen deterministik kanıt üretir; kapsam dışı soruda (`BIST100 endeksi yarın kaç puan olur?`) `factKeys.length === 0` ve sayı uydurma `0`; `withReadOnlyTransaction` içinde `UPDATE public.invoices` denemesi PostgreSQL çekirdeği tarafından SQLSTATE `25006` (`read_only_sql_transaction`) ile reddedilir."
+    },
+    {
+      "id": "F63-DEF-03",
+      "location": "src/lib/ai/engine.ts, src/lib/ai/rules.ts, src/lib/ai/governance.ts & src/lib/assistant/context.ts",
+      "summary": "Harici AI isteminde (`buildModelPrompt`) rol-yetkili `scopeFactsForRole` süzgecine ek olarak ham IBAN, oturum çerezi ve parola özeti maskelemesi (`redactSensitivePromptText`) uygulandı; `callOpenAI` boş gövde (`{ output: [] }` / `\"\"`) döndürdüğünde sessizce `'deterministic'` sayılması düzeltilerek `429`, `500`, `TimeoutError` ve boş gövde durumlarının tamamında `'fallback'` moduna kesintisiz geçiş ve `/insights/ask/[responseId]` ekranında `'fallback · deterministik koruma'` rozeti sağlandı; takip sorusu zamirleri (`bunu`, `onu`, `şunu`) `FOLLOW_UP_MARKERS` listesine eklenerek iki turlu mutasyon birleştirme saldırıları kapatıldı.",
+      "invariant_proved": "`finance_operator` rolünde `/system/backup` kaynaklı fact ve ham IBAN/jeton model istemine kesinlikle sızmaz (`0` sızıntı); 4 sağlayıcı arızasının tamamında `responseMode === 'fallback'`; `AI_FORCE_DETERMINISTIC=true` ve tüm tek/çok turlu mutasyon saldırılarında dış HTTP çağrısı `= 0` ve finansal tablo parmak izi değişimi `= 0`."
+    },
+    {
+      "id": "F63-DEF-04",
+      "location": "src/app/api/facts/route.ts, src/app/(dashboard)/insights/ask/[responseId]/page.tsx, src/app/(dashboard)/insights/ask/actions.ts, src/lib/ai/engine.ts & src/lib/assistant/engine.ts",
+      "summary": "`FND-08` kapsamında `/api/facts` (`401` oturumsuz, `403` `kiosk_operator` / `mustChangePassword`, `200` `scopeFactsForRole`), `/insights/ask/[responseId]` (DB öncesi katı UUID -> `notFound()`, `0` SQL + görüntüleyen rolüne göre `scopeFactsForRole` / `canSeeRoute` kanıt süzgeci) ve `askQuestionAction` (bozuk `conversationId` -> DB öncesi `DomainError('VALIDATION')`, `0` SQL) sertleştirildi; `CSG-04` kapsamında düşük ayrıcalıklı PG rolleriyle uyumlu `current_legal_entity_id()` + `legal_entities.is_default` yalıtımı ile `MAS-SUB` şirketinin `MAS-HQ` sohbetlerini, `responseId` kayıtlarını ve `/api/facts` rakamlarını görmesi kapatıldı.",
+      "invariant_proved": "Geçersiz UUID ve yetkisiz rol (`kiosk_operator`) denemelerinde `0` SQL ve `0` adet `22P02` hatası; `MAS-SUB` tüzel kişiliğinde `MAS-HQ` oturum/yanıt listesi `= 0`, takip sorusu denemesi `DomainError('NOT_FOUND')` ve `/api/facts` içinde `MAS-HQ` çek/müşteri sızıntısı `= 0`."
+    }
+  ],
+  "gates": [
+    {
+      "name": "isolated_pg16_migrations",
+      "command": "tsx scripts/db/migrate.ts (on 127.0.0.1:55463 / mas_radar_f63_verify)",
+      "exit_code": 0,
+      "summary": "125/125 migrasyon EMPTY veritabanına başarıyla uygulandı; post-drop pg_database count = 0, scratch dizini tamamen silindi."
+    },
+    {
+      "name": "f63_comprehensive_suite",
+      "command": "vitest run tests/assistant/f63-assistant-and-decision-facts.test.ts",
+      "exit_code": 0,
+      "tests_passed": 8,
+      "tests_total": 8
+    },
+    {
+      "name": "phase38_assistant_security_verify",
+      "command": "tsx scripts/phase38-verify.ts (on 127.0.0.1:55463 / mas_radar_f63_verify)",
+      "exit_code": 0,
+      "assertions_passed": 50,
+      "assertions_total": 50
+    },
+    {
+      "name": "phase11b_decision_facts_verify",
+      "command": "tsx scripts/phase11b-verify.ts (on 127.0.0.1:55463 / mas_radar_f63_verify)",
+      "exit_code": 0,
+      "summary": "12 çekirdek DecisionFact anahtarı, cash_runway ve günlük rapor entegrasyonu 0 kaynak tablo mutasyonuyla doğrulandı."
+    },
+    {
+      "name": "unit_and_readonly_get_regressions",
+      "command": "vitest run src/lib/facts/rules.test.ts src/lib/ai/rules.test.ts src/lib/telegram/assistant.test.ts src/lib/telegram/assistant-ledger.test.ts tests/perf/phase03-readonly-get-pages.test.ts",
+      "exit_code": 0,
+      "tests_passed": 77,
+      "tests_total": 77
+    },
+    {
+      "name": "eslint_zero_warnings",
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <15 F6.3 files>",
+      "exit_code": 0,
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "name": "typescript_typecheck",
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 0,
+      "errors": 0
+    },
+    {
+      "name": "boundary_and_secret_exposure_verify",
+      "command": "tsx scripts/boundary-verify.ts && tsx scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "summary": "8/8 boundary kontrolü PASS ve 0 secret/PII sızıntısı."
+    },
+    {
+      "name": "testsprite",
+      "status": "NOT_RUN",
+      "reason": "docs/production-readiness-plan.md §2.6 ve AGENTS.md uyarınca finans verili yerel RFC1918 çalışma alanı kamuya açık dış test hizmetine açılmaz."
+    }
+  ],
+  "residuals": []
+}

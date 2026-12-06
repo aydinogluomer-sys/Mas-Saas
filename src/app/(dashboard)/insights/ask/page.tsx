@@ -4,6 +4,7 @@ import { getRequestUser } from "@/lib/auth";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { listAiResponses, loadAiResponse } from "@/lib/ai/engine";
+import { getAssistantDataGovernancePosture } from "@/lib/ai/governance";
 import type { ToolEvidenceRecord } from "@/lib/ai/tools";
 import { summarizeConversationWindow } from "@/lib/assistant/context";
 import {
@@ -85,6 +86,7 @@ export default async function AskPage({
     : [];
 
   const threadSummary = summarizeConversationWindow(conversations);
+  const aiGovernance = getAssistantDataGovernancePosture();
 
   return (
     <>
@@ -95,6 +97,7 @@ export default async function AskPage({
           <>
             <Badge tone="green">kaynak kanıtlı</Badge>
             <Badge tone="amber">mali mutasyon yok</Badge>
+            <Badge tone={aiGovernance.badgeTone}>{aiGovernance.badgeLabel}</Badge>
           </>
         }
       />
@@ -299,6 +302,22 @@ export default async function AskPage({
             tone="neutral"
             sub={`Takip penceresi: son ${threadSummary.followUpWindowTurns} tur`}
           />
+        </div>
+        <div
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+          style={{
+            borderColor: "var(--line-faint)",
+            background: "var(--surface-2)",
+            color: "var(--text-2)",
+          }}
+        >
+          <span>{aiGovernance.summaryTr}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone={aiGovernance.badgeTone}>{`mod: ${aiGovernance.effectiveMode}`}</Badge>
+            {finContext.cashOpeningStatus === "MISSING_OPENING" ? (
+              <Badge tone="amber">FIN-03: Kasa açılışı eksik (0 sayılmaz)</Badge>
+            ) : null}
+          </div>
         </div>
 
         {conversations.length === 0 ? (

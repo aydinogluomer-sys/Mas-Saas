@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { summarizeMaturityLoad30d } from "./engine";
 import { countSeverity, ratioSeverity, sortBySeverity } from "./rules";
 
 describe("facts severity helpers", () => {
@@ -24,3 +25,43 @@ describe("facts severity helpers", () => {
     expect(sorted.map((x) => x.key)).toEqual(["overdue", "cash", "routine"]);
   });
 });
+
+describe("summarizeMaturityLoad30d — DEC-F04-02 #2 & G02 BLANK != ZERO", () => {
+  it("never mixes USD/EUR/GBP into TRY 1:1 and reports per-currency buckets", () => {
+    const res = summarizeMaturityLoad30d(
+      [
+        { amount: 40_000, currency: "TRY" },
+        { amount: 5_000, currency: "USD" },
+        { amount: 3_000, currency: "EUR" },
+        { amount: 1_500, currency: "GBP" },
+      ],
+      { baseExplanation: "Önümüzdeki 30 gün içindeki açık çek çıkışları.", itemLabel: "çek" },
+    );
+
+    expect(res.tryTotal).toBe(40_000);
+    expect(res.foreignCount).toBe(3);
+    expect(res.value).toBe("40.000 TL (+ 5.000 USD, 3.000 EUR, 1.500 GBP)");
+    expect(res.value).not.toContain("49.500");
+    expect(res.explanation).toContain("3 çek TRY-dışı — toplamda yok");
+    expect(res.explanation).toContain("5.000 USD (1 kalem)");
+    expect(res.explanation).toContain("3.000 EUR (1 kalem)");
+    expect(res.explanation).toContain("1.500 GBP (1 kalem)");
+    expect(res.confidence).toBe("source");
+  });
+
+  it("returns TUTAR EKSİK with needs_review when open TRY items all have null amounts (G02 BLANK != ZERO)", () => {
+    const res = summarizeMaturityLoad30d(
+      [
+        { amount: null, currency: "TRY" },
+        { amount: null, currency: "TRY" },
+      ],
+      { baseExplanation: "Önümüzdeki 30 gün içindeki kredi taksit yükü.", itemLabel: "kredi taksiti" },
+    );
+
+    expect(res.value).toBe("TUTAR EKSİK");
+    expect(res.confidence).toBe("needs_review");
+    expect(res.severity).toBe("medium");
+    expect(res.explanation).toContain("G02 BLANK ≠ ZERO");
+  });
+});
+

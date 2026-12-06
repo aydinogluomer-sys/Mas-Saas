@@ -1,8 +1,11 @@
 import Link from "@/components/ui/app-link";
 import { notFound } from "next/navigation";
+import { getRequestUser } from "@/lib/auth";
+import { canSeeRoute } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
 import { loadAiResponse } from "@/lib/ai/engine";
 import type { ToolEvidenceRecord } from "@/lib/ai/tools";
+import { scopeFactsForRole, withheldNotice } from "@/lib/assistant/visibility";
 import { loadDecisionFacts } from "@/lib/facts/engine";
 import { createActionFromAiResponseAction } from "@/app/(dashboard)/data/quality/actions";
 import {
@@ -19,6 +22,9 @@ import { requireRouteAccess } from "@/lib/authz/route-guard";
 
 export const dynamic = "force-dynamic";
 
+const STRICT_RESPONSE_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default async function AnswerPage({
   params,
 }: {
@@ -27,42 +33,77 @@ export default async function AnswerPage({
   const denied = await requireRouteAccess("/insights/ask/[responseId]");
   if (denied) return denied;
   const { responseId } = await params;
+  const trimmedResponseId = (responseId ?? "").trim();
+  if (!STRICT_RESPONSE_UUID_RE.test(trimmedResponseId)) {
+    notFound();
+  }
+
+  const session = await getRequestUser();
+  const role = session?.role ?? "viewer";
   const p = getPool();
-  const [a, facts] = await Promise.all([loadAiResponse(p, responseId), loadDecisionFacts(p)]);
+  const [a, rawFacts] = await Promise.all([
+    loadAiResponse(p, trimmedResponseId),
+    loadDecisionFacts(p),
+  ]);
   if (!a) notFound();
 
-  const toolEvidence: ToolEvidenceRecord[] = Array.isArray(a.meta?.toolEvidence)
+  const scopedFacts = scopeFactsForRole(role, rawFacts);
+  const facts = scopedFacts.visible;
+  const withheldKeys = new Set(scopedFacts.withheld.map((f) => f.key));
+
+  const rawToolEvidence: ToolEvidenceRecord[] = Array.isArray(a.meta?.toolEvidence)
     ? (a.meta?.toolEvidence as ToolEvidenceRecord[])
     : [];
+  const toolEvidence = rawToolEvidence.filter((ev) =>
+    canSeeRoute(role, (ev.sourceHref ?? "/").split("?")[0] || "/"),
+  );
+  const visibleSourceHrefs = a.source_hrefs.filter((href) =>
+    canSeeRoute(role, (href ?? "/").split("?")[0] || "/"),
+  );
 
-  const proofs: ProofItem[] = a.source_fact_keys.map((key) => {
-    const f = facts.find((x) => x.key === key);
-    if (f) {
-      return {
-        key: f.key,
-        title: f.title,
-        value: f.value,
-        confidence: f.confidence,
-        freshness: f.freshness,
-        explanation: f.explanation,
-        sourceHref: f.sourceHref,
-      };
-    }
-    const matchingTool = toolEvidence.find((ev) => key.includes(ev.tool.replace(/^query/, "").toLowerCase()) || key.startsWith("sql_"));
-    if (matchingTool) {
-      return {
-        key,
-        title: `SQL Kanıtı (${matchingTool.tool})`,
-        value: `${matchingTool.count} kayıt`,
-        confidence: "source",
-        freshness: matchingTool.asOf,
-        explanation: matchingTool.headline,
-        sourceHref: matchingTool.sourceHref,
-      };
-    }
-    return { key, title: key, confidence: "unknown", sourceHref: a.source_hrefs[0] };
-  });
+  const proofs: ProofItem[] = a.source_fact_keys
+    .filter((key) => !withheldKeys.has(key))
+    .flatMap((key): ProofItem[] => {
+      const f = facts.find((x) => x.key === key);
+      if (f) {
+        return [
+          {
+            key: f.key,
+            title: f.title,
+            value: f.value,
+            confidence: f.confidence,
+            freshness: f.freshness,
+            explanation: f.explanation,
+            sourceHref: f.sourceHref,
+          },
+        ];
+      }
+      const matchingTool = toolEvidence.find(
+        (ev) => key.includes(ev.tool.replace(/^query/, "").toLowerCase()) || key.startsWith("sql_"),
+      );
+      if (matchingTool) {
+        return [
+          {
+            key,
+            title: `SQL Kanıtı (${matchingTool.tool})`,
+            value: `${matchingTool.count} kayıt`,
+            confidence: "source",
+            freshness: matchingTool.asOf,
+            explanation: matchingTool.headline,
+            sourceHref: matchingTool.sourceHref,
+          },
+        ];
+      }
+      if (rawToolEvidence.some((ev) => key.includes(ev.tool.replace(/^query/, "").toLowerCase()) || key.startsWith("sql_"))) {
+        return [];
+      }
+      return [{ key, title: key, confidence: "unknown", sourceHref: visibleSourceHrefs[0] }];
+    });
   const conf = aggregateConfidence(proofs);
+  const roleNotice = withheldNotice(scopedFacts);
+  const combinedSafetyNotes = roleNotice
+    ? [...new Set([...a.safety_notes, roleNotice])]
+    : a.safety_notes;
 
   return (
     <>
@@ -72,7 +113,7 @@ export default async function AnswerPage({
         meta={
           <>
             <Badge tone={a.response_mode === "openai" ? "green" : a.response_mode === "fallback" ? "amber" : "neutral"}>
-              {a.response_mode}
+              {a.response_mode === "fallback" ? "fallback · deterministik koruma" : a.response_mode}
             </Badge>
             <Badge tone={confidenceTone(conf)}>{confidenceLabel(conf)}</Badge>
             {toolEvidence.length > 0 && <Badge tone="blue">{toolEvidence.length} SQL aracı</Badge>}
@@ -94,9 +135,9 @@ export default async function AnswerPage({
         <pre className="whitespace-pre-wrap font-sans text-sm leading-6" style={{ color: "var(--text-1)" }}>
           {a.answer_md}
         </pre>
-        {a.safety_notes.length > 0 && (
+        {combinedSafetyNotes.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
-            {a.safety_notes.map((n) => (
+            {combinedSafetyNotes.map((n) => (
               <Badge key={n} tone="amber">
                 {n}
               </Badge>
@@ -155,3 +196,4 @@ export default async function AnswerPage({
     </>
   );
 }
+

@@ -24,6 +24,7 @@ export interface ConversationTurn {
 /** Turkish openers that mark a fragment as a continuation rather than a fresh question. */
 const FOLLOW_UP_MARKERS = [
   /^peki\b/i, /^ya\b/i, /^peki ya\b/i, /^ondan\b/i, /^bunun\b/i, /^onun\b/i,
+  /^bunu\b/i, /^onu\b/i, /^sunu\b/i,
   /^neden\b/i, /^niye\b/i, /^ne kadar\b/i, /^kaç\b/i, /^detay/i, /^ayrıntı/i,
   /^aynısı/i, /^bir de\b/i, /^peki ne\b/i,
 ];

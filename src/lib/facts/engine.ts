@@ -1,8 +1,9 @@
 import type { Pool } from "pg";
 import { loadCashMonths } from "@/lib/cashflow/engine";
+import { foreignNote, isReportingCurrency } from "@/lib/currency-policy";
 import { loadApprovedExternalAssumptions, type ExternalAssumption } from "@/lib/external-assumptions/engine";
 import { loadMaturityItems } from "@/lib/financing/engine";
-import { decimal, moneyOrNull, sumMoney } from "@/lib/money";
+import { decimal, money, moneyOrNull, zero } from "@/lib/money";
 import { loadCapacityModels, loadCostModels } from "@/lib/production/engine";
 import { priceMargin } from "@/lib/production/rules";
 import { monthSummary, overdueOpen } from "@/lib/radar/queries";
@@ -198,6 +199,223 @@ const EXTERNAL_TYPE_LABEL: Record<string, string> = {
   other: "Diğer varsayım",
 };
 
+const CANONICAL_FOREIGN_ORDER = ["USD", "EUR", "GBP"];
+
+export interface ForeignMaturityBucket {
+  currency: string;
+  count: number;
+  knownCount: number;
+  missingCount: number;
+  knownTotal: number;
+}
+
+export interface MaturityLoad30dSummary {
+  tryTotal: number;
+  tryCount: number;
+  tryKnownCount: number;
+  tryMissingCount: number;
+  foreignCount: number;
+  foreignBuckets: ForeignMaturityBucket[];
+  value: string;
+  severity: FactSeverity;
+  confidence: DecisionFact["confidence"];
+  explanation: string;
+}
+
+/**
+ * DEC-F04-02 (#2) & G02 BLANK != ZERO:
+ * 30 günlük çek ve kredi taksit yükünü saf TRY (`isReportingCurrency`) ve yabancı para
+ * kovalarına ayırır; hiçbir döviz kalemi `1:1` TL toplamına katılmaz ve tüm tutarların `null`
+ * olduğu açık kayıtlarda asla `"0 TL"` üretilmez (`"TUTAR EKSİK"`, `confidence: "needs_review"`).
+ */
+export function summarizeMaturityLoad30d(
+  items: ReadonlyArray<{ amount: number | null; currency?: string | null }>,
+  opts: { baseExplanation: string; itemLabel: string },
+): MaturityLoad30dSummary {
+  let tryAcc = zero();
+  let tryCount = 0;
+  let tryKnownCount = 0;
+  let tryMissingCount = 0;
+
+  const foreignMap = new Map<
+    string,
+    { count: number; knownCount: number; missingCount: number; acc: ReturnType<typeof zero> }
+  >();
+
+  for (const item of items) {
+    const comparableTry = item.currency === undefined || isReportingCurrency(item.currency);
+    const hasAmount = item.amount != null && Number.isFinite(item.amount);
+    if (comparableTry) {
+      tryCount += 1;
+      if (hasAmount) {
+        tryKnownCount += 1;
+        tryAcc = tryAcc.plus(decimal(item.amount as number));
+      } else {
+        tryMissingCount += 1;
+      }
+    } else {
+      const code = (item.currency ?? "").trim().toUpperCase() || "BİLİNMİYOR";
+      const cur = foreignMap.get(code) ?? { count: 0, knownCount: 0, missingCount: 0, acc: zero() };
+      cur.count += 1;
+      if (hasAmount) {
+        cur.knownCount += 1;
+        cur.acc = cur.acc.plus(decimal(item.amount as number));
+      } else {
+        cur.missingCount += 1;
+      }
+      foreignMap.set(code, cur);
+    }
+  }
+
+  const tryTotal = money(tryAcc);
+  const sortedCodes = [...foreignMap.keys()].sort((a, b) => {
+    const ia = CANONICAL_FOREIGN_ORDER.indexOf(a);
+    const ib = CANONICAL_FOREIGN_ORDER.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+
+  const foreignBuckets: ForeignMaturityBucket[] = sortedCodes.map((currency) => {
+    const b = foreignMap.get(currency)!;
+    return {
+      currency,
+      count: b.count,
+      knownCount: b.knownCount,
+      missingCount: b.missingCount,
+      knownTotal: money(b.acc),
+    };
+  });
+
+  const foreignCount = foreignBuckets.reduce((acc, b) => acc + b.count, 0);
+  const foreignMissingCount = foreignBuckets.reduce((acc, b) => acc + b.missingCount, 0);
+  const foreignKnownCount = foreignBuckets.reduce((acc, b) => acc + b.knownCount, 0);
+
+  const foreignCompactParts = foreignBuckets.map((b) => {
+    if (b.knownCount > 0 && b.missingCount === 0) {
+      return `${fmt0(b.knownTotal)} ${b.currency}`;
+    }
+    if (b.knownCount > 0 && b.missingCount > 0) {
+      return `${fmt0(b.knownTotal)} ${b.currency} (+${b.missingCount} eksik)`;
+    }
+    return `${b.currency}: TUTAR EKSİK`;
+  });
+
+  const foreignDetailParts = foreignBuckets.map((b) => {
+    if (b.knownCount > 0 && b.missingCount === 0) {
+      return `${fmt0(b.knownTotal)} ${b.currency} (${b.count} kalem)`;
+    }
+    if (b.knownCount > 0 && b.missingCount > 0) {
+      return `${fmt0(b.knownTotal)} ${b.currency} (${b.knownCount} bilinen, ${b.missingCount} tutarı eksik)`;
+    }
+    return `${b.currency} (${b.missingCount} kalemde tutar eksik)`;
+  });
+
+  let value: string;
+  let confidence: DecisionFact["confidence"] = "source";
+  let severity: FactSeverity = "low";
+
+  if (items.length === 0) {
+    value = "0 TL";
+    confidence = "source";
+    severity = "low";
+  } else if (tryCount > 0 && tryKnownCount === 0 && tryMissingCount > 0) {
+    value =
+      foreignCompactParts.length > 0
+        ? `TUTAR EKSİK (+ ${foreignCompactParts.join(", ")})`
+        : "TUTAR EKSİK";
+    confidence = "needs_review";
+    severity = hasRiskSeverity(true, "medium");
+  } else if (tryCount === 0 && foreignCount > 0 && foreignKnownCount === 0) {
+    value = "TUTAR EKSİK";
+    confidence = "needs_review";
+    severity = hasRiskSeverity(true, "medium");
+  } else {
+    const tryLabel = `${fmt0(tryTotal)} TL`;
+    value =
+      foreignCompactParts.length > 0
+        ? `${tryLabel} (+ ${foreignCompactParts.join(", ")})`
+        : tryLabel;
+    confidence = tryMissingCount > 0 || foreignMissingCount > 0 ? "needs_review" : "source";
+    severity = hasRiskSeverity(
+      tryTotal > 0 || foreignCount > 0 || tryMissingCount > 0,
+      "medium",
+    );
+  }
+
+  const explanationParts = [opts.baseExplanation];
+  if (tryMissingCount > 0) {
+    explanationParts.push(
+      `G02 BLANK ≠ ZERO: ${tryMissingCount} TRY ${opts.itemLabel} kaydında tutar tanımsız (NULL); 0 TL sayılmaz.`,
+    );
+  }
+  const fNote = foreignNote(foreignCount, opts.itemLabel);
+  if (fNote) {
+    explanationParts.push(
+      `${fNote}. Döviz kırılımı (1:1 TL toplamına katılmaz): ${foreignDetailParts.join(", ")}.`,
+    );
+  }
+
+  return {
+    tryTotal,
+    tryCount,
+    tryKnownCount,
+    tryMissingCount,
+    foreignCount,
+    foreignBuckets,
+    value,
+    severity,
+    confidence,
+    explanation: explanationParts.join(" "),
+  };
+}
+
+async function isDefaultOrConsolidatedEntityScope(pool: Pool): Promise<boolean> {
+  try {
+    const res = await pool.query<{ ok: boolean }>(
+      `select (
+         public.current_legal_entity_id() is null
+         or exists (
+           select 1
+             from public.legal_entities le
+            where le.id = public.current_legal_entity_id()
+              and le.is_default = true
+         )
+       ) as ok`,
+    );
+    return res.rows[0]?.ok !== false;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42883" || code === "42P01" || code === "42703") return true;
+    throw err;
+  }
+}
+
+async function loadCashOpeningIntegrity(
+  pool: Pool,
+): Promise<{ activeCount: number; missingOpeningCount: number }> {
+  try {
+    const res = await pool.query<{ active_count: number; missing_opening_count: number }>(
+      `select count(*)::int as active_count,
+              count(*) filter (where opening_balance is null)::int as missing_opening_count
+         from public.cash_accounts
+        where is_active = true
+          and archived_at is null`,
+    );
+    return {
+      activeCount: Number(res.rows[0]?.active_count ?? 0),
+      missingOpeningCount: Number(res.rows[0]?.missing_opening_count ?? 0),
+    };
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42P01" || code === "42703") {
+      return { activeCount: 0, missingOpeningCount: 0 };
+    }
+    throw err;
+  }
+}
+
 function externalValue(a: ExternalAssumption): string {
   const formatted = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 4 }).format(a.value_numeric);
   const currency = a.currency && a.currency !== "TRY" ? ` ${a.currency}` : "";
@@ -222,6 +440,7 @@ function externalAssumptionFact(a: ExternalAssumption): DecisionFact {
 export async function loadDecisionFacts(pool: Pool, todayISO = istanbulDateISO()): Promise<DecisionFact[]> {
   const monthStart = `${todayISO.slice(0, 7)}-01`;
   const next30 = addDays(todayISO, 30);
+  const includeHqWorkbookTables = await isDefaultOrConsolidatedEntityScope(pool);
 
   const [
     months,
@@ -234,44 +453,61 @@ export async function loadDecisionFacts(pool: Pool, todayISO = istanbulDateISO()
     incomeLines,
     reviews,
     approvedExternal,
+    cashOpening,
   ] = await Promise.all([
-    loadCashMonths(pool),
+    includeHqWorkbookTables ? loadCashMonths(pool) : Promise.resolve([]),
     overdueOpen(pool, todayISO),
     monthSummary(pool, monthStart),
-    loadDebtOverlay(pool),
+    includeHqWorkbookTables ? loadDebtOverlay(pool) : Promise.resolve([]),
     loadMaturityItems(pool),
-    loadCapacityModels(pool),
-    loadCostModels(pool),
-    pool.query(`select coalesce(p.name, cl.label) as key, cl.amount
-                from public.cashflow_lines cl left join public.parties p on p.id=cl.party_id
-                where cl.line_type='customer_income'`),
-    pool.query(`select count(*)::int n from public.mapping_reviews where status in ('open','rejected')`),
-    loadApprovedExternalAssumptions(pool),
+    includeHqWorkbookTables ? loadCapacityModels(pool) : Promise.resolve([]),
+    includeHqWorkbookTables ? loadCostModels(pool) : Promise.resolve([]),
+    includeHqWorkbookTables
+      ? pool.query(`select coalesce(p.name, cl.label) as key, cl.amount
+                    from public.cashflow_lines cl left join public.parties p on p.id=cl.party_id
+                    where cl.line_type='customer_income'`)
+      : Promise.resolve({ rows: [] as Array<{ key: string | null; amount: unknown }> }),
+    includeHqWorkbookTables
+      ? pool.query(`select count(*)::int n from public.mapping_reviews where status in ('open','rejected')`)
+      : Promise.resolve({ rows: [{ n: 0 }] }),
+    includeHqWorkbookTables ? loadApprovedExternalAssumptions(pool) : Promise.resolve([]),
+    loadCashOpeningIntegrity(pool),
   ]);
 
   const projection = buildProjection(months);
   const anchorMonth = monthStart;
   const runway = computeForwardCashRunway(months, anchorMonth);
   const debtPressureMonths = debtOverlay.filter((m) => m.pressure === "high").length;
-  const next30Maturities = maturities.filter((m) => m.dueDate >= todayISO && m.dueDate <= next30 && m.direction === "outflow");
-  // These two feed DecisionFacts the AI layer quotes verbatim, so an accumulated float tail
-  // would be published as a fact. `sumMoney` skips unknown amounts rather than adding 0 —
-  // the same "null is unknown, not zero" rule the old `?? 0` reduce quietly broke.
-  const checkLoad30 = sumMoney(
-    next30Maturities.filter((m) => m.kind === "check").map((m) => m.amount),
+  const next30Maturities = maturities.filter(
+    (m) => m.dueDate >= todayISO && m.dueDate <= next30 && m.direction === "outflow",
   );
-  const loanLoad30 = sumMoney(
-    next30Maturities.filter((m) => m.kind === "loan_installment").map((m) => m.amount),
+  const checkSummary30 = summarizeMaturityLoad30d(
+    next30Maturities.filter((m) => m.kind === "check"),
+    {
+      baseExplanation: "Önümüzdeki 30 gün içindeki açık çek çıkışları.",
+      itemLabel: "çek",
+    },
+  );
+  const loanSummary30 = summarizeMaturityLoad30d(
+    next30Maturities.filter((m) => m.kind === "loan_installment"),
+    {
+      baseExplanation: "Önümüzdeki 30 gün içindeki kredi taksit yükü.",
+      itemLabel: "kredi taksiti",
+    },
   );
   const conc = concentration(
     incomeLines.rows.map((r) => ({ key: r.key as string | null, amount: moneyOrNull(r.amount) })),
   );
   const topConc = conc.entries[0] ?? null;
+  const allIncomeLinesNull = incomeLines.rows.length > 0 && topConc == null;
   const marginLossCount = costs.filter(
     (c) => priceMargin(c.breakEven, c.akonFreze).loss || priceMargin(c.breakEven, c.akonTorna).loss,
   ).length;
   const staleCount = caps.filter((c) => (c as unknown as { isStaleRate?: boolean }).isStaleRate).length;
   const unresolvedReviews = Number(reviews.rows[0]?.n ?? 0);
+
+  const hasCashMonths = months.length > 0;
+  const worstCashMissing = hasCashMonths && projection.worstBalance == null;
 
   const facts: DecisionFact[] = [
     {
@@ -279,35 +515,65 @@ export async function loadDecisionFacts(pool: Pool, todayISO = istanbulDateISO()
       title: "İlk negatif ay",
       value: ym(projection.firstNegativeMonth),
       severity: hasRiskSeverity(projection.firstNegativeMonth != null, "high"),
-      explanation: projection.firstNegativeMonth
-        ? `Nakit projeksiyonu ${ym(projection.firstNegativeMonth)} ayında eksiye düşüyor.`
-        : "Nakit projeksiyonunda negatif ay görünmüyor.",
-      confidence: "calculated",
+      explanation: !hasCashMonths
+        ? "Aylık nakit projeksiyonu verisi bulunmuyor."
+        : projection.firstNegativeMonth
+          ? `Nakit projeksiyonu ${ym(projection.firstNegativeMonth)} ayında eksiye düşüyor.`
+          : "Nakit projeksiyonunda negatif ay görünmüyor.",
+      confidence: hasCashMonths ? "calculated" : "needs_review",
       freshness: todayISO,
       sourceHref: "/cashflow",
     },
     {
       key: "worst_cash_month",
       title: "En kötü kasa ayı",
-      value: `${ym(projection.worstMonth)} · ${fmt0(projection.worstBalance)} TL`,
-      severity: hasRiskSeverity((projection.worstBalance ?? 0) < 0, "high"),
-      explanation: "35 aylık cashflow satırlarından en düşük kapanış bakiyesi.",
-      confidence: "calculated",
+      value: worstCashMissing
+        ? "TUTAR EKSİK"
+        : projection.worstBalance == null
+          ? "—"
+          : `${ym(projection.worstMonth)} · ${fmt0(projection.worstBalance)} TL`,
+      severity: hasRiskSeverity((projection.worstBalance ?? 0) < 0 || worstCashMissing, "high"),
+      explanation: worstCashMissing
+        ? "Aylık nakit satırlarında kapanış bakiyesi tanımsız (NULL); 0 TL sayılmaz."
+        : "35 aylık cashflow satırlarından en düşük kapanış bakiyesi.",
+      confidence: !hasCashMonths || worstCashMissing ? "needs_review" : "calculated",
       freshness: todayISO,
       sourceHref: "/cashflow",
     },
     {
       key: "cash_runway",
       title: "Nakit runway",
-      value: runway.value,
-      severity: runway.severity,
-      explanation: runway.firstForwardNegativeMonth
-        ? `Mevcut projeksiyonda kasa yaklaşık ${runway.runwayMonths} ay sonra negatif bölgeye geçiyor (${ym(runway.firstForwardNegativeMonth)}).`
-        : `Mevcut ileri projeksiyon ufkunda (${runway.runwayMonths} ay) negatif kasa görünmüyor.`,
-      confidence: "calculated",
+      value: hasCashMonths ? runway.value : "VERİ EKSİK",
+      severity: hasCashMonths ? runway.severity : "medium",
+      explanation: !hasCashMonths
+        ? "Aylık nakit akışı projeksiyonu (cashflow_months) bulunmuyor; nakit pisti 0 ay varsayılmaz."
+        : runway.firstForwardNegativeMonth
+          ? `Mevcut projeksiyonda kasa yaklaşık ${runway.runwayMonths} ay sonra negatif bölgeye geçiyor (${ym(runway.firstForwardNegativeMonth)}).`
+          : `Mevcut ileri projeksiyon ufkunda (${runway.runwayMonths} ay) negatif kasa görünmüyor.`,
+      confidence: hasCashMonths ? "calculated" : "needs_review",
       freshness: todayISO,
       sourceHref: "/cashflow",
     },
+    ...(cashOpening.activeCount > 0 || cashOpening.missingOpeningCount > 0
+      ? [
+          {
+            key: "cash_opening_integrity",
+            title: "Kasa açılış bütünlüğü (FIN-03)",
+            value:
+              cashOpening.missingOpeningCount > 0
+                ? "AÇILIŞ EKSİK"
+                : `${cashOpening.activeCount} hesap doğrulandı`,
+            severity: countSeverity(cashOpening.missingOpeningCount, 1, 3),
+            explanation:
+              cashOpening.missingOpeningCount > 0
+                ? `FIN-03: ${cashOpening.missingOpeningCount}/${cashOpening.activeCount} aktif kasa/banka hesabında açılış bakiyesi tanımsız (NULL); hiçbir hesapta 0 TL sayılmaz.`
+                : "Aktif kasa ve banka hesaplarında açılış bakiyeleri tanımlı.",
+            confidence: (cashOpening.missingOpeningCount > 0 ? "needs_review" : "source") as DecisionFact["confidence"],
+            freshness: todayISO,
+            sourceHref: "/finance/bank",
+          },
+        ]
+      : []),
     {
       key: "overdue_payment_load",
       title: "Geciken ödeme",
@@ -341,30 +607,36 @@ export async function loadDecisionFacts(pool: Pool, todayISO = istanbulDateISO()
     {
       key: "check_maturity_30d",
       title: "30 gün çek yükü",
-      value: `${fmt0(checkLoad30)} TL`,
-      severity: hasRiskSeverity(checkLoad30 > 0, "medium"),
-      explanation: "Önümüzdeki 30 gün içindeki açık çek çıkışları.",
-      confidence: "source",
+      value: checkSummary30.value,
+      severity: checkSummary30.severity,
+      explanation: checkSummary30.explanation,
+      confidence: checkSummary30.confidence,
       freshness: todayISO,
       sourceHref: "/finance/checks",
     },
     {
       key: "loan_service_30d",
       title: "30 gün kredi taksiti",
-      value: `${fmt0(loanLoad30)} TL`,
-      severity: hasRiskSeverity(loanLoad30 > 0, "medium"),
-      explanation: "Önümüzdeki 30 gün içindeki kredi taksit yükü.",
-      confidence: "source",
+      value: loanSummary30.value,
+      severity: loanSummary30.severity,
+      explanation: loanSummary30.explanation,
+      confidence: loanSummary30.confidence,
       freshness: todayISO,
       sourceHref: "/finance/loans",
     },
     {
       key: "top_customer_concentration",
       title: "Müşteri yoğunlaşması",
-      value: topConc ? `${topConc.key} · %${Math.round(topConc.ratio * 100)}` : "—",
+      value: allIncomeLinesNull
+        ? "TUTAR EKSİK"
+        : topConc
+          ? `${topConc.key} · %${Math.round(topConc.ratio * 100)}`
+          : "—",
       severity: ratioSeverity(topConc?.ratio ?? null, 0.4, 0.6),
-      explanation: "Nakit girişlerinin tek müşteriye bağlılık oranı.",
-      confidence: "calculated",
+      explanation: allIncomeLinesNull
+        ? "Müşteri nakit giriş satırlarında tutar tanımsız (NULL); yoğunlaşma 0 sayılmaz."
+        : "Nakit girişlerinin tek müşteriye bağlılık oranı.",
+      confidence: allIncomeLinesNull ? "needs_review" : "calculated",
       freshness: todayISO,
       sourceHref: "/cashflow/concentration",
     },
