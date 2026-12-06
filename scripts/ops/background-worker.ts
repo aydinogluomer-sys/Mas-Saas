@@ -26,7 +26,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import { processPendingImportJobs, type ImportJobsCycleSummary } from "./process-import-jobs";
-import { acquireSingleInstanceLock, DEFAULT_RUNTIME_DIR } from "./telegram-assistant-worker";
+import {
+  acquireSingleInstanceLock,
+  DEFAULT_RUNTIME_DIR,
+  isAlreadyRunningLockError,
+} from "./telegram-assistant-worker";
 
 export const DEFAULT_BACKGROUND_LOCK_PATH = path.join(DEFAULT_RUNTIME_DIR, "background-worker.lock");
 export const DEFAULT_BACKGROUND_STATE_PATH = path.join(DEFAULT_RUNTIME_DIR, "background-worker-state.json");
@@ -1627,20 +1631,54 @@ export async function runScheduledMaintenance(deps: {
   }
 }
 
-async function main(): Promise<void> {
-  process.env.PGAPPNAME = process.env.PGAPPNAME || "mas_background_worker";
-  const { loadEnvConfig } = await import("@next/env");
-  loadEnvConfig(process.cwd());
+export interface BackgroundWorkerCliOptions {
+  once?: boolean;
+  forceMaintenance?: boolean;
+  skipMaintenance?: boolean;
+  pollIntervalMs?: number;
+  lockPath?: string;
+  statePath?: string;
+  signal?: AbortSignal;
+}
 
-  const once = process.argv.includes("--once");
-  const forceMaintenance = process.argv.includes("--force-maintenance");
-  const skipMaintenance = process.argv.includes("--skip-maintenance");
-  const intervalArg = process.argv.find((a) => a.startsWith("--interval-ms="));
-  const pollIntervalMs = intervalArg
-    ? Math.max(500, Number(intervalArg.split("=")[1]) || DEFAULT_POLL_INTERVAL_MS)
-    : DEFAULT_POLL_INTERVAL_MS;
+export interface BackgroundWorkerCliOutcome {
+  started: boolean;
+  skippedAlreadyRunning: boolean;
+  iterations: number;
+}
 
-  const lock = acquireSingleInstanceLock(DEFAULT_BACKGROUND_LOCK_PATH);
+function readCliOption(argv: readonly string[], prefix: string): string | undefined {
+  const found = argv.find((a) => a.startsWith(prefix));
+  if (!found) return undefined;
+  const val = found.slice(prefix.length).trim();
+  return val.length > 0 ? val : undefined;
+}
+
+export async function runBackgroundWorkerCli(
+  opts: BackgroundWorkerCliOptions = {},
+): Promise<BackgroundWorkerCliOutcome> {
+  const once = Boolean(opts.once);
+  const forceMaintenance = Boolean(opts.forceMaintenance);
+  const skipMaintenance = Boolean(opts.skipMaintenance);
+  const pollIntervalMs = Math.max(500, opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+  const lockPath = opts.lockPath ?? DEFAULT_BACKGROUND_LOCK_PATH;
+  const statePath = opts.statePath ?? DEFAULT_BACKGROUND_STATE_PATH;
+
+  const { log } = await import("../../src/lib/logger");
+
+  let lock: ReturnType<typeof acquireSingleInstanceLock>;
+  try {
+    lock = acquireSingleInstanceLock(lockPath);
+  } catch (err) {
+    if (isAlreadyRunningLockError(err)) {
+      log.info("background_worker_already_running_skipped", {
+        lockPath: path.resolve(lockPath),
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return { started: false, skippedAlreadyRunning: true, iterations: 0 };
+    }
+    throw err;
+  }
 
   const abortController = new AbortController();
   const requestStop = () => {
@@ -1648,27 +1686,35 @@ async function main(): Promise<void> {
       abortController.abort();
     }
   };
+  if (opts.signal) {
+    if (opts.signal.aborted) {
+      abortController.abort();
+    } else {
+      opts.signal.addEventListener("abort", requestStop, { once: true });
+    }
+  }
   process.once("SIGINT", requestStop);
   process.once("SIGTERM", requestStop);
 
-  const [db, { log }, { getSystemActorId }] = await Promise.all([
+  const [db, { getSystemActorId }] = await Promise.all([
     import("../../src/lib/db"),
-    import("../../src/lib/logger"),
     import("../db/seed-system-actor"),
   ]);
 
   const pool = db.getPool();
   const rawPool = db.getRawPool();
+  let iterations = 0;
 
   try {
     const systemActorId = await getSystemActorId(rawPool);
+    await touchWorkerHeartbeat(statePath);
+    let lastHeartbeatEpochMs = Date.now();
+
     log.info("background_worker_started", {
       mode: once ? "once" : "daemon",
       pollIntervalMs,
       pgAppName: process.env.PGAPPNAME,
     });
-
-    let lastHeartbeatEpochMs = 0;
 
     const runOneIteration = async () => {
       await db.runAsSystem(async () => {
@@ -1692,6 +1738,7 @@ async function main(): Promise<void> {
           const maint = await runScheduledMaintenance({
             pool,
             systemActorId,
+            statePath,
             force: forceMaintenance,
           });
           if (maint.details?.batchStatus !== undefined) {
@@ -1709,16 +1756,17 @@ async function main(): Promise<void> {
         }
 
         if (!heartbeatWritten && Date.now() - lastHeartbeatEpochMs >= 60_000) {
-          await touchWorkerHeartbeat(DEFAULT_BACKGROUND_STATE_PATH);
+          await touchWorkerHeartbeat(statePath);
           lastHeartbeatEpochMs = Date.now();
         }
       });
+      iterations += 1;
     };
 
     if (once) {
       await runOneIteration();
       log.info("background_worker_once_completed", { clean: true });
-      return;
+      return { started: true, skippedAlreadyRunning: false, iterations };
     }
 
     while (!abortController.signal.aborted) {
@@ -1746,12 +1794,41 @@ async function main(): Promise<void> {
     }
 
     log.info("background_worker_stopped", { clean: true });
+    return { started: true, skippedAlreadyRunning: false, iterations };
   } finally {
     process.removeListener("SIGINT", requestStop);
     process.removeListener("SIGTERM", requestStop);
+    if (opts.signal) {
+      opts.signal.removeEventListener("abort", requestStop);
+    }
     lock.release();
     await pool.end().catch(() => undefined);
   }
+}
+
+async function main(): Promise<void> {
+  process.env.PGAPPNAME = process.env.PGAPPNAME || "mas_background_worker";
+  const { loadEnvConfig } = await import("@next/env");
+  loadEnvConfig(process.cwd());
+
+  const once = process.argv.includes("--once");
+  const forceMaintenance = process.argv.includes("--force-maintenance");
+  const skipMaintenance = process.argv.includes("--skip-maintenance");
+  const intervalRaw = readCliOption(process.argv, "--interval-ms=");
+  const pollIntervalMs = intervalRaw
+    ? Math.max(500, Number(intervalRaw) || DEFAULT_POLL_INTERVAL_MS)
+    : DEFAULT_POLL_INTERVAL_MS;
+  const lockPath = readCliOption(process.argv, "--lock-path=") ?? DEFAULT_BACKGROUND_LOCK_PATH;
+  const statePath = readCliOption(process.argv, "--state-path=") ?? DEFAULT_BACKGROUND_STATE_PATH;
+
+  await runBackgroundWorkerCli({
+    once,
+    forceMaintenance,
+    skipMaintenance,
+    pollIntervalMs,
+    lockPath,
+    statePath,
+  });
 }
 
 const isDirectCli =

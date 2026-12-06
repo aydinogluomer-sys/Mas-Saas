@@ -32,6 +32,7 @@ export interface JobContext {
   actorId: string;
   reportProgress: (done: number, total: number | null) => Promise<void>;
   job: JobRow;
+  signal?: AbortSignal;
 }
 
 export type JobHandlerResult = {
@@ -45,9 +46,25 @@ export interface DispatchResult {
   processed: boolean;
   jobId?: string;
   jobType?: JobType;
-  status?: "succeeded" | "failed" | "no_handler";
+  status?: "succeeded" | "failed" | "cancelled" | "no_handler";
+  timedOut?: boolean;
   error?: string;
   resultPayload?: Record<string, unknown>;
+}
+
+export interface JobDispatcherOptions {
+  jobTimeoutMs?: number;
+}
+
+export const DEFAULT_JOB_TIMEOUT_MS = 5 * 60 * 1000;
+
+export class JobTimeoutError extends Error {
+  readonly timeoutMs: number;
+  constructor(jobType: string, timeoutMs: number) {
+    super(`Zaman aşımı (timeout): '${jobType}' işi ${timeoutMs} ms yürütme süresini aştı.`);
+    this.name = "JobTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,8 +79,33 @@ function assertActor(actorId: string): void {
   }
 }
 
+async function readCurrentJobStatus(pool: Pool, jobId: string): Promise<string | null> {
+  const maybePool = pool as unknown as {
+    query?: (sql: string, params?: unknown[]) => Promise<{ rows?: Array<{ status?: unknown }> }>;
+  };
+  if (typeof maybePool?.query !== "function") return null;
+  try {
+    const res = await maybePool.query(
+      `select status from public.background_jobs where id = $1`,
+      [jobId],
+    );
+    const st = res?.rows?.[0]?.status;
+    return typeof st === "string" ? st : null;
+  } catch {
+    return null;
+  }
+}
+
 export class JobDispatcher {
   private handlers = new Map<JobType, JobHandler>();
+  private readonly defaultJobTimeoutMs: number;
+
+  constructor(options?: JobDispatcherOptions) {
+    this.defaultJobTimeoutMs =
+      options?.jobTimeoutMs != null && Number.isFinite(options.jobTimeoutMs) && options.jobTimeoutMs > 0
+        ? Math.floor(options.jobTimeoutMs)
+        : DEFAULT_JOB_TIMEOUT_MS;
+  }
 
   /**
    * Kayıtlı tüm handler'ları temizler (test izolasyonu için).
@@ -90,7 +132,11 @@ export class JobDispatcher {
    * `actorId` claim/complete/fail denetim satırlarının aktörüdür (rezerve 'system' hesabının uuid'si).
    * Yalnız handler'ı KAYITLI türler sahiplenilir.
    */
-  async processNext(pool: Pool, actorId: string): Promise<DispatchResult> {
+  async processNext(
+    pool: Pool,
+    actorId: string,
+    opts?: { jobTimeoutMs?: number },
+  ): Promise<DispatchResult> {
     assertActor(actorId);
     const registeredTypes = Array.from(this.handlers.keys());
     if (registeredTypes.length === 0) {
@@ -114,28 +160,62 @@ export class JobDispatcher {
       };
     }
 
+    const controller = new AbortController();
+    const effectiveTimeoutMs =
+      opts?.jobTimeoutMs != null && Number.isFinite(opts.jobTimeoutMs) && opts.jobTimeoutMs > 0
+        ? Math.floor(opts.jobTimeoutMs)
+        : this.defaultJobTimeoutMs;
+
     const context: JobContext = {
       pool,
       actorId,
       job,
+      signal: controller.signal,
       reportProgress: async (done: number, total: number | null) => {
         await reportProgress(pool, job.id, done, total);
       },
     };
 
     let outcome: JobHandlerResult;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      outcome = await handler(context);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new JobTimeoutError(job.jobType, effectiveTimeoutMs));
+        }, effectiveTimeoutMs);
+        if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
+          timer.unref();
+        }
+      });
+      outcome = await Promise.race([handler(context), timeoutPromise]);
     } catch (err) {
+      const timedOut = err instanceof JobTimeoutError;
       const message = err instanceof Error ? err.message : String(err);
-      await failJob(pool, job.id, message, actorId);
+      const failDecision = await failJob(pool, job.id, message, actorId);
+      if (failDecision === null) {
+        const currentStatus = await readCurrentJobStatus(pool, job.id);
+        if (currentStatus === "cancelled") {
+          return {
+            processed: true,
+            jobId: job.id,
+            jobType: job.jobType,
+            status: "cancelled",
+            ...(timedOut ? { timedOut: true } : {}),
+            error: message,
+          };
+        }
+      }
       return {
         processed: true,
         jobId: job.id,
         jobType: job.jobType,
         status: "failed",
+        ...(timedOut ? { timedOut: true } : {}),
         error: message,
       };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
 
     if (!outcome.success) {
@@ -143,7 +223,19 @@ export class JobDispatcher {
         typeof outcome.resultPayload?.error === "string" && outcome.resultPayload.error.trim()
           ? outcome.resultPayload.error
           : "İş başarısız olarak raporlandı.";
-      await failJob(pool, job.id, errMsg, actorId);
+      const failDecision = await failJob(pool, job.id, errMsg, actorId);
+      if (failDecision === null) {
+        const currentStatus = await readCurrentJobStatus(pool, job.id);
+        if (currentStatus === "cancelled") {
+          return {
+            processed: true,
+            jobId: job.id,
+            jobType: job.jobType,
+            status: "cancelled",
+            error: errMsg,
+          };
+        }
+      }
       return {
         processed: true,
         jobId: job.id,
@@ -154,10 +246,20 @@ export class JobDispatcher {
     }
 
     // Faz 42 (B2 — backlog #8): Persist `outcome.resultPayload` in the same atomic UPDATE as `status = 'succeeded'`.
-    if (outcome.resultPayload !== undefined) {
-      await completeJob(pool, job.id, actorId, outcome.resultPayload);
-    } else {
-      await completeJob(pool, job.id, actorId);
+    const completed =
+      outcome.resultPayload !== undefined
+        ? await completeJob(pool, job.id, actorId, outcome.resultPayload)
+        : await completeJob(pool, job.id, actorId);
+    if (completed === false) {
+      const currentStatus = await readCurrentJobStatus(pool, job.id);
+      if (currentStatus === "cancelled") {
+        return {
+          processed: true,
+          jobId: job.id,
+          jobType: job.jobType,
+          status: "cancelled",
+        };
+      }
     }
     return {
       processed: true,
@@ -171,11 +273,16 @@ export class JobDispatcher {
   /**
    * Kuyrukta bekleyen işleri parti halinde (batch) tüketir.
    */
-  async processBatch(pool: Pool, actorId: string, maxJobs = 10): Promise<DispatchResult[]> {
+  async processBatch(
+    pool: Pool,
+    actorId: string,
+    maxJobs = 10,
+    opts?: { jobTimeoutMs?: number },
+  ): Promise<DispatchResult[]> {
     assertActor(actorId);
     const results: DispatchResult[] = [];
     for (let i = 0; i < maxJobs; i++) {
-      const res = await this.processNext(pool, actorId);
+      const res = await this.processNext(pool, actorId, opts);
       if (!res.processed) break;
       results.push(res);
     }
@@ -466,6 +573,14 @@ export function registerBuiltInJobHandlers(
         : Buffer.from(rowsToCsv(sheetRows), "utf8");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
 
+    let jobLegalEntityId: string | null = null;
+    try {
+      const { resolveJobLegalEntityId } = await import("./queue");
+      jobLegalEntityId = await resolveJobLegalEntityId(pool, job.id, job.payload);
+    } catch {
+      jobLegalEntityId = null;
+    }
+
     let artifactDocumentId: string | null = null;
     if (bytes.byteLength > 0) {
       try {
@@ -475,7 +590,11 @@ export function registerBuiltInJobHandlers(
           {
             title: `Büyük Dışa Aktarma — ${sheetName} (${rowCount} satır)`,
             docType: "report",
-            tags: ["large-export", dataset],
+            tags: [
+              "large-export",
+              dataset,
+              ...(jobLegalEntityId ? [`entity:${jobLegalEntityId}`] : []),
+            ],
             bytes,
             mimeType:
               format === "xlsx"
@@ -486,9 +605,21 @@ export function registerBuiltInJobHandlers(
           actorId,
         );
         artifactDocumentId = uploaded.documentId;
+        if (jobLegalEntityId) {
+          await pool
+            .query(
+              `update public.documents
+                  set extracted_metadata = coalesce(extracted_metadata, '{}'::jsonb) || $2::jsonb
+                where id = $1`,
+              [artifactDocumentId, JSON.stringify({ legalEntityId: jobLegalEntityId })],
+            )
+            .catch(() => undefined);
+        }
         await pool
           .query(
-            `update public.background_jobs set artifact_document_id = $2::uuid where id = $1`,
+            `update public.background_jobs
+                set artifact_document_id = $2::uuid
+              where id = $1 and status = 'running'`,
             [job.id, artifactDocumentId],
           )
           .catch(() => undefined);

@@ -1,7 +1,8 @@
 import { getPool } from "@/lib/db";
 import { createConfiguredDispatcher } from "@/lib/jobs/dispatcher";
 import { listJobs, loadQueueHealth } from "@/lib/jobs/queue";
-import { JOB_TYPES, queueVerdict, type JobStatus } from "@/lib/jobs/rules";
+import { JOB_TYPES, isTimeoutErrorText, queueVerdict, type JobStatus } from "@/lib/jobs/rules";
+import { readWorkerRuntimeStatus } from "@/lib/jobs/worker-status";
 import { getSlowThreshold, slowQueryReport } from "@/lib/perf/slow-query";
 import {
   cancelJobAction,
@@ -19,12 +20,20 @@ import { requireRouteAccess } from "@/lib/authz/route-guard";
 export const dynamic = "force-dynamic";
 
 const STATUS_LABEL: Record<JobStatus, string> = {
-  queued: "kuyrukta", running: "çalışıyor", succeeded: "tamamlandı",
-  failed: "başarısız", dead_letter: "ölü mektup", cancelled: "iptal",
+  queued: "kuyrukta",
+  running: "çalışıyor",
+  succeeded: "tamamlandı",
+  failed: "yeniden denenecek",
+  dead_letter: "ölü mektup",
+  cancelled: "iptal edildi",
 };
 const STATUS_TONE: Record<JobStatus, Tone> = {
-  queued: "blue", running: "amber", succeeded: "green",
-  failed: "amber", dead_letter: "red", cancelled: "neutral",
+  queued: "blue",
+  running: "amber",
+  succeeded: "green",
+  failed: "amber",
+  dead_letter: "red",
+  cancelled: "neutral",
 };
 const TYPE_LABEL: Record<string, string> = {
   excel_import: "Excel içe aktarma",
@@ -38,18 +47,40 @@ const TYPE_LABEL: Record<string, string> = {
   einvoice_sync: "e-Fatura / GİB senkronizasyonu",
 };
 
+function formatIstanbulTimestamp(raw: string | null | undefined): string {
+  if (!raw) return "—";
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return raw;
+  return new Intl.DateTimeFormat("tr-TR", {
+    timeZone: "Europe/Istanbul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(parsed));
+}
+
 export default async function JobsPage() {
   const denied = await requireRouteAccess("/system/jobs");
   if (denied) return denied;
   const pool = getPool();
-  const [jobs, health] = await Promise.all([listJobs(pool, 100), loadQueueHealth(pool)]);
+  const [jobs, health, workerStatus] = await Promise.all([
+    listJobs(pool, 100),
+    loadQueueHealth(pool),
+    readWorkerRuntimeStatus(),
+  ]);
   const slow = slowQueryReport(15);
+  const nowMs = Date.now();
 
   const deadLetters = jobs.filter((j) => j.status === "dead_letter");
+  const failedRetryable = jobs.filter((j) => j.status === "failed");
   const queued = jobs.filter((j) => j.status === "queued");
   const running = jobs.filter((j) => j.status === "running");
   const oldestQueued = queued.length
-    ? Math.max(...queued.map((j) => (Date.now() - Date.parse(j.createdAt)) / 1000))
+    ? Math.max(...queued.map((j) => (nowMs - Date.parse(j.createdAt)) / 1000))
     : null;
   const verdict = queueVerdict(oldestQueued, deadLetters.length);
   const inspectorDispatcher = createConfiguredDispatcher();
@@ -58,10 +89,15 @@ export default async function JobsPage() {
     <>
       <PageHeader
         title="Arka Plan İşleri"
-        subtitle="İçe aktarma, rapor ve dışa aktarma kuyruğu — yeniden deneme, ölü mektup ve ilerleme"
-        meta={<Badge tone={verdict.tone === "neg" ? "red" : verdict.tone === "warn" ? "amber" : "green"} dot>
-          {verdict.label}
-        </Badge>}
+        subtitle="İçe aktarma, rapor ve dışa aktarma kuyruğu — işçi nabzı, Windows Görev Zamanlayıcısı, iptal, zaman aşımı ve ölü mektup kurtarma"
+        meta={
+          <Badge
+            tone={verdict.tone === "neg" ? "red" : verdict.tone === "warn" ? "amber" : "green"}
+            dot
+          >
+            {verdict.label}
+          </Badge>
+        }
         action={
           <div className="flex flex-wrap gap-2">
             <form action={processNextQueuedJobAction}>
@@ -84,8 +120,96 @@ export default async function JobsPage() {
         }
       />
 
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <Panel
+          title="ARKA PLAN İŞÇİSİ (MAS-WORKER) CANLI NABIZ"
+          subtitle="Tekil süreç kilidi (.runtime/background-worker.lock) ve PG danışma kilidi ile çift yürütmesiz motor"
+          right={
+            <Badge tone={workerStatus.verdict.tone} dot>
+              {workerStatus.verdict.label}
+            </Badge>
+          }
+        >
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="border border-line-faint p-2">
+              <div className="font-mono text-[10px] uppercase text-tone-4">Son Canlı Nabız</div>
+              <div className="mt-0.5 font-mono text-tone-1">
+                {formatIstanbulTimestamp(workerStatus.heartbeat.lastHeartbeatAt)}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-tone-4">
+                {workerStatus.heartbeat.ageSeconds == null
+                  ? "Henüz nabız dosyası oluşmadı"
+                  : `${workerStatus.heartbeat.ageSeconds} sn önce güncellendi`}
+              </div>
+            </div>
+            <div className="border border-line-faint p-2">
+              <div className="font-mono text-[10px] uppercase text-tone-4">Tekil Süreç Kilidi</div>
+              <div className="mt-0.5 font-mono text-tone-1">
+                {workerStatus.lock.status === "active"
+                  ? `Aktif (PID ${workerStatus.lock.pid})`
+                  : workerStatus.lock.status === "stale_dead_pid"
+                    ? `Bayat Kilit (Ölü PID ${workerStatus.lock.pid ?? "?"})`
+                    : "Serbest (kilit yok)"}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-tone-4">
+                {workerStatus.lock.status === "stale_dead_pid"
+                  ? "Yeni işçi başladığında otomatik temizlenip devralınır"
+                  : "İkinci başlatmada çift yürütme engellenir"}
+              </div>
+            </div>
+            <div className="border border-line-faint p-2">
+              <div className="font-mono text-[10px] uppercase text-tone-4">Son Saatlik Bakım</div>
+              <div className="mt-0.5 font-mono text-tone-2">
+                {workerStatus.heartbeat.lastHourlySlot ?? "—"}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-tone-4">
+                {formatIstanbulTimestamp(workerStatus.heartbeat.lastHourlySuccessAt)}
+              </div>
+            </div>
+            <div className="border border-line-faint p-2">
+              <div className="font-mono text-[10px] uppercase text-tone-4">Son Günlük Bakım</div>
+              <div className="mt-0.5 font-mono text-tone-2">
+                {workerStatus.heartbeat.lastDailyDate ?? "—"}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-tone-4">
+                {formatIstanbulTimestamp(workerStatus.heartbeat.lastDailySuccessAt)}
+              </div>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel
+          title="WINDOWS GÖREV ZAMANLAYICISI BAĞLANTISI"
+          subtitle={`${workerStatus.scheduler.taskName} · ${workerStatus.scheduler.cadenceLabel}`}
+          right={
+            <Badge tone={workerStatus.scheduler.wrapperPresent ? "green" : "red"} dot>
+              {workerStatus.scheduler.wrapperPresent ? "Sarmalayıcı Hazır" : "Sarmalayıcı Eksik"}
+            </Badge>
+          }
+        >
+          <div className="space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border border-line-faint px-2.5 py-1.5">
+              <span className="font-mono text-[10px] uppercase text-tone-4">Sarmalayıcı Betik</span>
+              <code className="font-mono text-[11px] text-tone-1">
+                {workerStatus.scheduler.wrapperRelativePath}
+              </code>
+            </div>
+            <div className="border border-line-faint px-2.5 py-1.5">
+              <div className="font-mono text-[10px] uppercase text-tone-4">
+                Salt-Okunur Durum &amp; Dry-Run Doğrulama Komutları
+              </div>
+              <div className="mt-1 space-y-1 font-mono text-[11px] text-tone-2">
+                <div>{workerStatus.scheduler.statusCommand}</div>
+                <div>{workerStatus.scheduler.dryRunCommand}</div>
+                <div className="text-tone-4">{workerStatus.scheduler.installCommand}</div>
+              </div>
+            </div>
+          </div>
+        </Panel>
+      </div>
+
       <Panel
-        title="MERKEZİ İŞ DAĞITICISI (DISPATCHER) & KAYITLI İŞÇİLER"
+        title="MERKEZİ İŞ DAĞITICISI (DISPATCHER) &amp; KAYITLI İŞÇİLER"
         subtitle="FOR UPDATE SKIP LOCKED ile atomik iş sahiplenme ve idempotent görev çalıştırıcıları"
       >
         <div className="mb-3 flex flex-wrap gap-1.5">
@@ -103,7 +227,7 @@ export default async function JobsPage() {
             <input type="hidden" name="jobType" value="read_model_refresh" />
             <input type="hidden" name="task" value="overview.refresh" />
             <button type="submit" className="button-ghost px-2.5 py-1 text-xs">
-              + Ana Ekran & Süreklilik Tazele
+              + Ana Ekran &amp; Süreklilik Tazele
             </button>
           </form>
           <form action={enqueueAndDispatchJobAction}>
@@ -140,9 +264,28 @@ export default async function JobsPage() {
       </Panel>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <KeyStat label="Kuyrukta" value={String(queued.length)} tone={queued.length > 0 ? "info" : "neutral"} sub="Sırasını bekliyor" />
-        <KeyStat label="Çalışıyor" value={String(running.length)} tone={running.length > 0 ? "warn" : "neutral"} sub="Bir işçi devraldı" />
-        <KeyStat label="Ölü mektup" value={String(deadLetters.length)} tone={deadLetters.length > 0 ? "neg" : "pos"} sub="Elle inceleme gerekir" />
+        <KeyStat
+          label="Kuyrukta"
+          value={String(queued.length)}
+          tone={queued.length > 0 ? "info" : "neutral"}
+          sub="Sırasını bekliyor"
+        />
+        <KeyStat
+          label="Çalışıyor"
+          value={String(running.length)}
+          tone={running.length > 0 ? "warn" : "neutral"}
+          sub={
+            failedRetryable.length > 0
+              ? `${failedRetryable.length} iş yeniden deneme bekliyor`
+              : "Bir işçi devraldı"
+          }
+        />
+        <KeyStat
+          label="Ölü mektup"
+          value={String(deadLetters.length)}
+          tone={deadLetters.length > 0 ? "neg" : "pos"}
+          sub="Elle inceleme gerekir"
+        />
         <KeyStat
           label="En eski bekleyen"
           value={oldestQueued == null ? "—" : `${Math.round(oldestQueued / 60)} dk`}
@@ -154,40 +297,57 @@ export default async function JobsPage() {
       {deadLetters.length > 0 && (
         <Panel title="ÖLÜ MEKTUP KUYRUĞU">
           <p className="mb-2 font-mono text-[10px] text-tone-4">
-            Bu işler deneme haklarını tüketti veya kalıcı olarak reddedildi. Tekrar oynatmadan önce
-            sebebin düzeltilmiş olması gerekir — tekrar oynatma denemeleri sıfırlar ve kim yaptıysa
-            denetim kaydına yazılır.
+            Bu işler deneme haklarını tüketti, zaman aşımına uğradı veya kalıcı olarak reddedildi.
+            Yeniden kuyruğa almadan önce sebebin düzeltilmiş olması gerekir — işlem deneme sayacını
+            sıfırlar ve denetim kaydına yazılır.
           </p>
           <TableShell>
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
-                  <th className="py-1">Tür</th><th>Sebep</th><th className="text-right">Deneme</th><th />
+                  <th className="py-1">Tür</th>
+                  <th>Ölü Mektup Gerekçesi</th>
+                  <th className="text-right">Deneme</th>
+                  <th className="text-right">Kurtarma</th>
                 </tr>
               </thead>
               <tbody>
-                {deadLetters.map((j) => (
-                  <tr key={j.id} className="border-t border-line-faint">
-                    <td className="py-1">{TYPE_LABEL[j.jobType] ?? j.jobType}</td>
-                    <td className="max-w-[28rem] truncate text-tone-2">{j.deadLetterReason ?? j.lastError ?? "—"}</td>
-                    <td className="text-right font-mono">{j.attempts}/{j.maxAttempts}</td>
-                    <td className="text-right">
-                      <form action={replayJobAction}>
-                        <input type="hidden" name="jobId" value={j.id} />
-                        <button className="border border-line-strong px-2 py-1 font-mono text-[10px] uppercase">
-                          tekrar oynat
-                        </button>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
+                {deadLetters.map((j) => {
+                  const reasonText = j.deadLetterReason ?? j.lastError ?? "—";
+                  const timedOut = isTimeoutErrorText(reasonText);
+                  return (
+                    <tr key={j.id} className="border-t border-line-faint">
+                      <td className="py-1">{TYPE_LABEL[j.jobType] ?? j.jobType}</td>
+                      <td className="max-w-[28rem] py-1 text-tone-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {timedOut ? <Badge tone="amber">zaman aşımı</Badge> : null}
+                          <span className="truncate">{reasonText}</span>
+                        </div>
+                      </td>
+                      <td className="text-right font-mono">
+                        {j.attempts}/{j.maxAttempts}
+                      </td>
+                      <td className="text-right">
+                        <form action={replayJobAction}>
+                          <input type="hidden" name="jobId" value={j.id} />
+                          <button className="border border-line-strong px-2 py-1 font-mono text-[10px] uppercase">
+                            Yeniden Kuyruğa Al
+                          </button>
+                        </form>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </TableShell>
         </Panel>
       )}
 
-      <Panel title="KUYRUK" right={<span className="font-mono text-[10px] uppercase text-tone-4">{jobs.length} kayıt</span>}>
+      <Panel
+        title="KUYRUK"
+        right={<span className="font-mono text-[10px] uppercase text-tone-4">{jobs.length} kayıt</span>}
+      >
         {jobs.length === 0 ? (
           <EmptyState>Kuyrukta iş yok.</EmptyState>
         ) : (
@@ -195,52 +355,138 @@ export default async function JobsPage() {
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
-                  <th className="py-1">Tür</th><th>Durum</th><th>İlerleme</th>
-                  <th className="text-right">Deneme</th><th>Son hata</th><th className="text-right">İşlem</th>
+                  <th className="py-1">Tür</th>
+                  <th>Durum</th>
+                  <th>İlerleme &amp; Nabız</th>
+                  <th className="text-right">Deneme</th>
+                  <th>Kullanıcı Geri Bildirimi / Son Hata</th>
+                  <th className="text-right">İşlem</th>
                 </tr>
               </thead>
               <tbody>
-                {jobs.map((j) => (
-                  <tr key={j.id} className="border-t border-line-faint">
-                    <td className="py-1">{TYPE_LABEL[j.jobType] ?? j.jobType}</td>
-                    <td><Badge tone={STATUS_TONE[j.status]}>{STATUS_LABEL[j.status]}</Badge></td>
-                    <td className="font-mono text-tone-2">
-                      {j.progressPercent == null
-                        ? <span title="toplam henüz bilinmiyor">— {j.progressDone > 0 ? `(${j.progressDone})` : ""}</span>
-                        : `%${j.progressPercent} (${j.progressDone}/${j.progressTotal})`}
-                    </td>
-                    <td className="text-right font-mono">{j.attempts}/{j.maxAttempts}</td>
-                    <td className="max-w-[20rem] truncate text-tone-3">{j.lastError ?? "—"}</td>
-                    <td className="text-right">
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        {j.status === "succeeded" &&
-                        (j.jobType === "large_export" || Boolean(j.artifactDocumentId)) ? (
-                          <a
-                            href={`/api/jobs/${j.id}/artifact`}
-                            download
-                            data-no-nav-skeleton="true"
-                            className="button-accent px-2 py-0.5 font-mono text-[10px] uppercase"
-                          >
-                            Çıktıyı İndir
-                          </a>
+                {jobs.map((j) => {
+                  const feedbackText = j.deadLetterReason ?? j.lastError;
+                  const timedOut = isTimeoutErrorText(feedbackText);
+                  const canDownloadArtifact =
+                    j.status === "succeeded" &&
+                    (Boolean(j.artifactDocumentId) ||
+                      Boolean(j.hasInlineArtifact) ||
+                      j.jobType === "large_export");
+                  const canCancel =
+                    j.status === "queued" || j.status === "running" || j.status === "failed";
+                  const canReplay = j.status === "dead_letter" || j.status === "failed";
+                  const hbOrStart = j.heartbeatAt ?? j.startedAt ?? null;
+                  const runningStale =
+                    j.status === "running" &&
+                    hbOrStart != null &&
+                    Number.isFinite(Date.parse(hbOrStart)) &&
+                    nowMs - Date.parse(hbOrStart) > 30 * 60 * 1000;
+
+                  return (
+                    <tr key={j.id} className="border-t border-line-faint">
+                      <td className="py-1.5">{TYPE_LABEL[j.jobType] ?? j.jobType}</td>
+                      <td className="py-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Badge tone={STATUS_TONE[j.status]}>{STATUS_LABEL[j.status]}</Badge>
+                          {timedOut && j.status !== "succeeded" ? (
+                            <Badge tone="amber">zaman aşımı</Badge>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="py-1.5 font-mono text-tone-2">
+                        {j.progressPercent == null ? (
+                          <span title="toplam henüz bilinmiyor">
+                            — {j.progressDone > 0 ? `(${j.progressDone})` : ""}
+                          </span>
+                        ) : (
+                          <div className="min-w-[7rem]">
+                            <div>
+                              %{j.progressPercent} ({j.progressDone}/{j.progressTotal})
+                            </div>
+                            <div className="mt-0.5 h-1.5 w-28 overflow-hidden bg-line-faint">
+                              <div
+                                className="h-full bg-tone-1"
+                                style={{ width: `${j.progressPercent}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {j.status === "running" && j.heartbeatAt ? (
+                          <div className="mt-0.5 text-[10px] text-tone-4">
+                            Nabız: {formatIstanbulTimestamp(j.heartbeatAt)}
+                          </div>
                         ) : null}
-                        {j.status === "queued" ? (
-                          <form action={cancelJobAction} className="inline">
-                            <input type="hidden" name="jobId" value={j.id} />
-                            <button
-                              type="submit"
-                              className="button-ghost px-2 py-0.5 font-mono text-[10px] uppercase"
+                        {runningStale ? (
+                          <div className="mt-0.5 text-[10px] text-amber-400">
+                            Kalp atışı gecikti — kurtarma bekliyor
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-1.5 text-right font-mono">
+                        {j.attempts}/{j.maxAttempts}
+                      </td>
+                      <td className="max-w-[22rem] py-1.5 text-tone-3">
+                        {j.status === "cancelled" ? (
+                          <span className="text-tone-3">
+                            {j.lastError ?? "Operatör tarafından iptal edildi."}
+                          </span>
+                        ) : j.status === "failed" ? (
+                          <div>
+                            <div className="truncate text-tone-2">{feedbackText ?? "Geçici hata"}</div>
+                            <div className="font-mono text-[10px] text-tone-4">
+                              Sonraki deneme: {formatIstanbulTimestamp(j.nextRunAt)}
+                            </div>
+                          </div>
+                        ) : feedbackText ? (
+                          <div className="truncate" title={feedbackText}>
+                            {feedbackText}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="py-1.5 text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {canDownloadArtifact ? (
+                            <a
+                              href={`/api/jobs/${j.id}/artifact`}
+                              download
+                              data-no-nav-skeleton="true"
+                              className="button-accent px-2 py-0.5 font-mono text-[10px] uppercase"
                             >
-                              İptal Et
-                            </button>
-                          </form>
-                        ) : !j.artifactDocumentId && j.jobType !== "large_export" ? (
-                          <span className="font-mono text-[10px] text-tone-4">—</span>
-                        ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                              Çıktıyı İndir
+                            </a>
+                          ) : null}
+                          {canReplay ? (
+                            <form action={replayJobAction} className="inline">
+                              <input type="hidden" name="jobId" value={j.id} />
+                              <button
+                                type="submit"
+                                className="border border-line-strong px-2 py-0.5 font-mono text-[10px] uppercase"
+                              >
+                                {j.status === "dead_letter" ? "Yeniden Kuyruğa Al" : "Şimdi Çalıştır"}
+                              </button>
+                            </form>
+                          ) : null}
+                          {canCancel ? (
+                            <form action={cancelJobAction} className="inline">
+                              <input type="hidden" name="jobId" value={j.id} />
+                              <button
+                                type="submit"
+                                className="button-ghost px-2 py-0.5 font-mono text-[10px] uppercase"
+                              >
+                                İptal Et
+                              </button>
+                            </form>
+                          ) : null}
+                          {!canDownloadArtifact && !canReplay && !canCancel ? (
+                            <span className="font-mono text-[10px] text-tone-4">—</span>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </TableShell>
@@ -248,13 +494,18 @@ export default async function JobsPage() {
       </Panel>
 
       <Panel title="KUYRUK SAĞLIĞI (TÜR × DURUM)">
-        {health.length === 0 ? <EmptyState>Ölçülecek iş yok.</EmptyState> : (
+        {health.length === 0 ? (
+          <EmptyState>Ölçülecek iş yok.</EmptyState>
+        ) : (
           <TableShell>
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
-                  <th className="py-1">Tür</th><th>Durum</th><th className="text-right">Adet</th>
-                  <th className="text-right">Ort. süre</th><th className="text-right">En çok deneme</th>
+                  <th className="py-1">Tür</th>
+                  <th>Durum</th>
+                  <th className="text-right">Adet</th>
+                  <th className="text-right">Ort. süre</th>
+                  <th className="text-right">En çok deneme</th>
                 </tr>
               </thead>
               <tbody>
@@ -293,8 +544,10 @@ export default async function JobsPage() {
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
-                  <th className="py-1">Sorgu şekli</th><th className="text-right">Adet</th>
-                  <th className="text-right">Toplam</th><th className="text-right">En kötü</th>
+                  <th className="py-1">Sorgu şekli</th>
+                  <th className="text-right">Adet</th>
+                  <th className="text-right">Toplam</th>
+                  <th className="text-right">En kötü</th>
                 </tr>
               </thead>
               <tbody>

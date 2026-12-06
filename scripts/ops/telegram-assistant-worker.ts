@@ -46,8 +46,15 @@ export interface ProcessLockHandle {
   release: () => void;
 }
 
+const activeInProcessLockPaths = new Set<string>();
+
+export function isAlreadyRunningLockError(err: unknown): boolean {
+  return err instanceof Error && err.message.startsWith("İşçi zaten çalışıyor (kilit:");
+}
+
 /**
- * Acquires an exclusive single-instance file lock, automatically reclaiming stale dead-PID locks.
+ * Acquires an exclusive single-instance file lock, automatically reclaiming stale dead-PID locks
+ * while preventing both cross-process and same-process duplicate worker launches.
  */
 export function acquireSingleInstanceLock(
   lockPath = DEFAULT_TELEGRAM_LOCK_PATH,
@@ -56,6 +63,10 @@ export function acquireSingleInstanceLock(
 ): ProcessLockHandle {
   const resolved = path.resolve(lockPath);
   mkdirSync(path.dirname(resolved), { recursive: true });
+
+  if (activeInProcessLockPaths.has(resolved)) {
+    throw new Error(`İşçi zaten çalışıyor (kilit: ${resolved}, PID: ${pid}).`);
+  }
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -69,6 +80,7 @@ export function acquireSingleInstanceLock(
       } finally {
         closeSync(fd);
       }
+      activeInProcessLockPaths.add(resolved);
       let released = false;
       return {
         lockPath: resolved,
@@ -76,10 +88,17 @@ export function acquireSingleInstanceLock(
         release: () => {
           if (released) return;
           released = true;
+          activeInProcessLockPaths.delete(resolved);
           try {
             if (!existsSync(resolved)) return;
-            const current = JSON.parse(readFileSync(resolved, "utf8")) as { pid?: number };
-            if (current?.pid === pid) {
+            let currentPid: number | undefined;
+            try {
+              const current = JSON.parse(readFileSync(resolved, "utf8")) as { pid?: number };
+              currentPid = current?.pid;
+            } catch {
+              currentPid = pid;
+            }
+            if (currentPid === pid) {
               unlinkSync(resolved);
             }
           } catch {
@@ -92,15 +111,20 @@ export function acquireSingleInstanceLock(
       if (code !== "EEXIST") throw err;
       try {
         const raw = readFileSync(resolved, "utf8");
-        const parsed = JSON.parse(raw) as { pid?: number };
+        let parsed: { pid?: number } | null = null;
+        try {
+          parsed = JSON.parse(raw) as { pid?: number };
+        } catch {
+          parsed = null;
+        }
         const holderPid = typeof parsed?.pid === "number" ? parsed.pid : -1;
         if (holderPid > 0 && holderPid !== pid && aliveCheck(holderPid)) {
           throw new Error(`İşçi zaten çalışıyor (kilit: ${resolved}, PID: ${holderPid}).`);
         }
-        // Stale lock from a dead process — reclaim and retry once.
+        // Stale lock from a dead process or corrupt crash file — reclaim and retry once.
         unlinkSync(resolved);
       } catch (innerErr) {
-        if (innerErr instanceof Error && innerErr.message.startsWith("İşçi zaten çalışıyor")) {
+        if (isAlreadyRunningLockError(innerErr)) {
           throw innerErr;
         }
         if (attempt === 1) throw err;

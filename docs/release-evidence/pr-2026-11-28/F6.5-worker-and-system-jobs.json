@@ -1,0 +1,172 @@
+{
+  "schema_version": "mas-f6.5-worker-and-system-jobs-evidence-v1",
+  "metadata": {
+    "phase": "F6",
+    "feature": "F6.5",
+    "title": "Worker ve Sistem İşleri — Tekil Süreç Kilidi & Çift Başlatmada Sıfır Çift Yürütme, Çökme Kurtarma & 0108 Uyumlu Replay, İptal/Zaman Aşımı Yarış Muhafızları, Artifact FND-08/Sahiplik/CSG-04 Yalıtımı, Windows Görev Zamanlayıcısı Bağlantısı ve /system/jobs Kullanıcı Geri Bildirimi",
+    "executed_at": "2026-12-07T00:03:24+03:00",
+    "base_sha": "f535aa04aefa2531833c9b1cbff3163764bca5ac",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_worker_lock_touched": false,
+    "live_scheduled_task_mutated": false,
+    "disposable_db_name": "mas_radar_f65_verify",
+    "disposable_db_port": 55465,
+    "post_drop_pg_database_count": 0,
+    "scratch_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "supabase/migrations/0081_background_jobs.sql",
+      "supabase/migrations/0108_background_jobs_result_and_immutability.sql",
+      "supabase/migrations/0119_scenarios_approvals_jobs_security_and_v2_columns.sql",
+      "supabase/migrations/0122_audit_hardening_schema_outbox_controls_entity_rls.sql",
+      "scripts/phase33-verify.ts",
+      "scripts/boundary-verify.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/jobs/rules.ts",
+      "src/lib/jobs/queue.ts",
+      "src/lib/jobs/dispatcher.ts",
+      "src/lib/jobs/worker-status.ts",
+      "src/app/api/jobs/[jobId]/artifact/route.ts",
+      "src/app/(dashboard)/system/jobs/actions.ts",
+      "src/app/(dashboard)/system/jobs/page.tsx",
+      "scripts/ops/background-worker.ts",
+      "scripts/ops/telegram-assistant-worker.ts",
+      "scripts/ops/schedule-windows.ts",
+      "tests/jobs/f65-worker-and-system-jobs.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F6.5-worker-and-system-jobs.json",
+      "docs/release-evidence/pr-2026-11-28/F6.5-worker-and-system-jobs.md"
+    ],
+    "untouched_protected_paths": [
+      "supabase/migrations/0001..0125",
+      "src/lib/authz/matrix.ts",
+      "scripts/boundary-verify.ts",
+      "scripts/phase33-verify.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts"
+    ]
+  },
+  "status": "PASS",
+  "windows_scheduler_dry_run_posture": {
+    "task_name": "MAS-Background-Worker",
+    "wrapper_script": "scripts/ops/mas-background-worker.cmd",
+    "wrapper_exists": true,
+    "worker_script": "scripts/ops/background-worker.ts",
+    "worker_script_exists": true,
+    "schedule_args": ["/SC", "MINUTE", "/MO", "5", "/ST", "00:00", "/RL", "LIMITED", "/F"],
+    "hardened_settings": [
+      "LogonType S4U",
+      "RunLevel Limited",
+      "StartWhenAvailable",
+      "ExecutionTimeLimit ([TimeSpan]::Zero)",
+      "MultipleInstances IgnoreNew",
+      "AllowStartIfOnBatteries",
+      "DontStopIfGoingOnBatteries"
+    ],
+    "host_task_already_present_readonly_check": true,
+    "host_task_mutated_during_verify": false
+  },
+  "defects_closed": [
+    {
+      "id": "F65-DEF-01",
+      "location": "scripts/ops/telegram-assistant-worker.ts, scripts/ops/background-worker.ts & src/lib/jobs/queue.ts",
+      "summary": "`acquireSingleInstanceLock` içinde aynı süreç içi çift başlatma kilit ezme açığı ve 0-bayt/bozuk çökme kilidi `SyntaxError` kilitlenmesi kapatıldı; `runBackgroundWorkerCli` ikinci başlatmada `exit 1` / `stderr` hatası yerine gürültüsüz `skippedAlreadyRunning: true` (`exit 0`) dönecek şekilde sertleştirildi; `claimNextJob` içinde önceki çökmeden kalan bayat `heartbeat_at` sıfırlanarak yeni sahiplenilen işin erken `reapStuckJobs` ile çift yürütülmesi engellendi.",
+      "invariant_proved": "Aynı lock/state yolu ve aynı DB kuyruğu üzerinde iki gerçek OS çocuk süreci (`background-worker.ts --once`), iki eşzamanlı `JobDispatcher` (`FOR UPDATE SKIP LOCKED`) ve iki eşzamanlı `runScheduledMaintenance` (`pg_try_advisory_lock(724901, 1)`) koşturulduğunda her iş ve bakım turu en fazla `1` kez yürütülür (`0` çift yürütme); ölü PID ve 0-bayt kilit dosyaları otomatik kurtarılır."
+    },
+    {
+      "id": "F65-DEF-02",
+      "location": "src/lib/jobs/queue.ts, src/app/(dashboard)/system/jobs/actions.ts & src/app/(dashboard)/system/jobs/page.tsx",
+      "summary": "`reapStuckJobs` ve `reapStaleRunningJobs` tek atomik `UPDATE` ile `attempts < max_attempts` işleri `'queued'` durumuna döndürürken `attempts >= max_attempts` işleri sonsuz çökme döngüsü yerine açık Türkçe zaman aşımı gerekçesiyle `'dead_letter'` durumuna taşır hale getirildi; hem `'dead_letter'` hem `'failed'` işleri `0108` zarf değişmezliğini (`enforce_background_jobs_immutable_envelope`) bozmadan yeniden başlatan `replayJob` eklendi.",
+      "invariant_proved": "Canlı PG16 üzerinde `0108` tetikleyicisi `payload` mutasyonunu `23514` ile reddederken, bayat `heartbeat_at` ile çöken iş `reapStuckJobs` ile kurtarılıp tek seferde `succeeded` olur; `maxAttempts` aşımında `dead_letter` olur ve operatör `replayJobAction` ile sıfır `23514` hatasıyla işi yeniden başlatıp tamamlatır."
+    },
+    {
+      "id": "F65-DEF-03",
+      "location": "src/lib/jobs/queue.ts & src/lib/jobs/dispatcher.ts",
+      "summary": "`cancelJob` satır kilitli tek transaction içinde `'queued'`, `'running'` ve `'failed'` işleri (`0081` geçiş bekçisiyle tam uyumlu olarak) `'cancelled'` durumuna taşır; `completeJob`, `failJob`, `reportProgress` ve `large_export` `artifact_document_id` yazımı `status = 'running'` muhafızıyla korunarak uçuş halindeki işçinin `'cancelled'` durumunu ezmesi imkânsızlaştırıldı; `JobDispatcher` içine yapılandırılabilir `jobTimeoutMs` + `AbortSignal` ve `COLS`/`LIST_COLS` içine `heartbeat_at`, `artifact_document_id` ve `has_inline_artifact` eklendi.",
+      "invariant_proved": "İş `'running'` iken operatör iptal ettiğinde, biraz sonra biten veya hata fırlatan handler `reportProgress`/`completeJob`/`failJob` çağırsa dahi satır `status = 'cancelled'`, `result = NULL` ve `0` `complete_job`/`fail_job` denetim kaydıyla kalır; `jobTimeoutMs` aşıldığında `AbortSignal` ateşlenir ve `last_error` / `dead_letter_reason` alanına açık Türkçe `'Zaman aşımı (timeout): ...'` yazılır."
+    },
+    {
+      "id": "F65-DEF-04",
+      "location": "src/app/api/jobs/[jobId]/artifact/route.ts & src/lib/jobs/dispatcher.ts",
+      "summary": "`/api/jobs/[jobId]/artifact` üzerinde `APP_ROLES` dışı roller (`kiosk_operator`) için `TypeError` (`500`) yerine `403 FORBIDDEN`, DB öncesi katı UUID kontrolü (`400 VALIDATION`, `0` SQL), `queued`/`running`/`cancelled`/`failed`/`dead_letter` durumları için anlamlı `404` mesajları, inline ve CAS indirmelerde `X-Content-SHA256` başlığı ve hem `background_jobs` hem `documents` üzerinde `public.matches_active_legal_entity` (`CSG-04`) tüzel kişilik yalıtımı eklendi.",
+      "invariant_proved": "`401` (oturumsuz), `403` (`kiosk_operator` ve aynı şirketteki başka operatör/viewer), `400` (`0` SQL / `0` `22P02`), `404` (iptal/çalışıyor/yok) ve `CSG-04` (`MAS-SUB` aktifken `admin` ve `finance_manager` dahil `MAS-HQ` CAS ve inline XLSX çıktılarına `404 NOT_FOUND`, `0` byte sızıntı; ters yönde `MAS-HQ` -> `MAS-SUB` da `404`) kanıtlandı."
+    },
+    {
+      "id": "F65-DEF-05",
+      "location": "src/lib/jobs/worker-status.ts, scripts/ops/schedule-windows.ts & src/app/(dashboard)/system/jobs/page.tsx",
+      "summary": "`schedule-windows.ts --job worker --dry-run` bayrağı doğrudan what-if doğrulama üretecek şekilde bağlandı; sıfır `process.env` / sıfır DB / sıfır alt-süreç çağrılı salt-okunur `readWorkerRuntimeStatus` yardımcısı ve `/system/jobs` üzerinde Canlı İşçi Nabzı, Windows Görev Zamanlayıcısı (`MAS-Background-Worker`) Bağlantı Kartı, ilerleme çubuğu, zaman aşımı rozeti, `Sonraki deneme` zamanı, **Çıktıyı İndir**, **Yeniden Kuyruğa Al** ve **İptal Et** geri bildirimleri tamamlandı.",
+      "invariant_proved": "`/system/jobs` SSR `GET` render'ı tüm 6 iş durumunu ve işçi/zamanlayıcı kartlarını eksiksiz üretirken veritabanına **sıfır yazma (`0` `audit_logs` / `0` tablo mutasyonu)** yapar; `actions.ts` yetkisiz rolleri (`FORBIDDEN`) ve bozuk UUID'leri (`ValidationError`) reddeder."
+    }
+  ],
+  "gates": [
+    {
+      "name": "isolated_pg16_migrations",
+      "command": "node --import tsx scripts/db/migrate.ts (on 127.0.0.1:55465 / mas_radar_f65_verify)",
+      "exit_code": 0,
+      "summary": "125/125 migrasyon izole EMPTY veritabanına başarıyla uygulandı; test sonunda DROP DATABASE ... WITH (FORCE) -> pg_database count = 0 ve scratch kümesi tamamen silindi."
+    },
+    {
+      "name": "f65_comprehensive_suite_live_pg16",
+      "command": "node ./node_modules/vitest/vitest.mjs run tests/jobs/f65-worker-and-system-jobs.test.ts (as low-privilege mas_radar_app on 127.0.0.1:55465)",
+      "exit_code": 0,
+      "tests_passed": 8,
+      "tests_total": 8
+    },
+    {
+      "name": "phase33_queue_and_perf_verify",
+      "command": "node --import tsx scripts/phase33-verify.ts (on 127.0.0.1:55465 / mas_radar_f65_verify with DATABASE_URL unset)",
+      "exit_code": 0,
+      "checks_passed": 58,
+      "checks_total": 58
+    },
+    {
+      "name": "windows_task_scheduler_worker_dry_run",
+      "command": "node --import tsx scripts/ops/schedule-windows.ts --job worker --dry-run",
+      "exit_code": 0,
+      "summary": "MAS-Background-Worker -> scripts/ops/mas-background-worker.cmd (/SC MINUTE /MO 5 /RL LIMITED + S4U + IgnoreNew) doğrulandı; canlı host üzerinde 0 görev kaydı/UAC mutasyonu yapıldı."
+    },
+    {
+      "name": "unit_worker_and_readonly_get_regressions",
+      "command": "node ./node_modules/vitest/vitest.mjs run src/lib/jobs/rules.test.ts src/lib/jobs/queue.test.ts tests/job-dispatcher.test.ts tests/jobs-immutability-0108.test.ts tests/schedule-windows.test.ts tests/ops/telegram-and-background-worker.test.ts tests/remediation/agent02-scheduler-health.test.ts tests/perf/phase03-readonly-get-pages.test.ts",
+      "exit_code": 0,
+      "tests_passed": 82,
+      "tests_total": 82
+    },
+    {
+      "name": "boundary_verify",
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit_code": 0,
+      "checks_passed": 8,
+      "checks_total": 8
+    },
+    {
+      "name": "eslint_zero_warnings",
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <11 F6.5 files>",
+      "exit_code": 0,
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "name": "typescript_typecheck",
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 0,
+      "errors": 0
+    },
+    {
+      "name": "secret_exposure_scan",
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "summary": "Self-test 8/8 + 5/5 PASS; 1803 tracked files scanned, 0 forbidden paths, 0 secret/PII leaks."
+    },
+    {
+      "name": "testsprite",
+      "status": "NOT_RUN",
+      "reason": "docs/production-readiness-plan.md §2.6 ve AGENTS.md uyarınca finans verili yerel RFC1918 çalışma alanı kamuya açık dış test hizmetine açılmaz."
+    }
+  ],
+  "residuals": []
+}

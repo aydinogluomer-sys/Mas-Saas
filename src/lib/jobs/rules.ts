@@ -105,6 +105,12 @@ export function progressPercent(done: number, total: number | null): number | nu
   return Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
 }
 
+/** Whether an error or dead-letter reason describes a worker/execution timeout. */
+export function isTimeoutErrorText(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return /(?:zaman aşımı|timeout|kalp atışı|heartbeat)/i.test(message);
+}
+
 /** A queue is unhealthy if work is waiting far longer than it takes to run. */
 export function queueVerdict(
   oldestQueuedAgeSeconds: number | null, deadLetterCount: number,

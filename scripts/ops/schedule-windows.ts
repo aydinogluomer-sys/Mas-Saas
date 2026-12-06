@@ -359,7 +359,7 @@ function pgToolPrechecks(fileEnv: Record<string, string>): Precheck[] {
   return list;
 }
 
-function prechecks(spec: ScheduleSpec): Precheck[] {
+function prechecks(spec: ScheduleSpec, opts: { dryRun?: boolean } = {}): Precheck[] {
   const list: Precheck[] = [];
   const fileEnv = envLocalOrEmpty();
   list.push({
@@ -380,10 +380,19 @@ function prechecks(spec: ScheduleSpec): Precheck[] {
   const pnpm = pnpmFound();
   list.push({ name: "pnpm PATH'te bulunuyor", ok: pnpm !== null, detail: pnpm ?? "bulunamadı" });
   const envLocal = path.join(process.cwd(), ".env.local");
+  const hasEnvLocal = existsSync(envLocal);
+  const hasRuntimeDbEnv = Boolean(
+    process.env.DATABASE_URL || process.env.MIGRATION_DATABASE_URL,
+  );
   list.push({
+    advisory: Boolean(opts.dryRun) && !hasEnvLocal,
     name: ".env.local var (bağlantı görevden okunacak)",
-    ok: existsSync(envLocal),
-    detail: existsSync(envLocal) ? ".env.local" : "yok — görev MIGRATION_DATABASE_URL bulamaz",
+    ok: hasEnvLocal || hasRuntimeDbEnv,
+    detail: hasEnvLocal
+      ? ".env.local"
+      : hasRuntimeDbEnv
+        ? "süreç ortamında bağlantı tanımlı (iş istasyonunda .env.local okunur)"
+        : "yok — görev bağlantı değişkenini bulamaz",
   });
   if (spec.job.requiresPgTools) list.push(...pgToolPrechecks(fileEnv));
   for (const advisory of spec.job.advisoryEnv) {
@@ -420,8 +429,9 @@ export function positionalArgs(argv: readonly string[] = process.argv): string[]
 }
 
 export function main(): number {
-  const action = (positionalArgs()[0] ?? "status").toLowerCase();
-  const apply = process.argv.includes("--apply");
+  const dryRun = process.argv.includes("--dry-run") || process.argv.includes("--what-if");
+  const action = (positionalArgs()[0] ?? (dryRun ? "install" : "status")).toLowerCase();
+  const apply = process.argv.includes("--apply") && !dryRun;
   const spec = buildScheduleSpec(process.cwd(), arg("--name"), arg("--at"), arg("--job"));
 
   console.log(`İş          : ${spec.job.key}`);
@@ -458,7 +468,7 @@ export function main(): number {
   }
 
   if (action === "install") {
-    const checks = prechecks(spec);
+    const checks = prechecks(spec, { dryRun });
     console.log("Ön koşullar:");
     for (const c of checks) console.log(`  ${c.ok ? "OK  " : "EKSİK"}  ${c.name} — ${c.detail}`);
     const blocking = checks.filter((c) => !c.ok && c.advisory !== true);

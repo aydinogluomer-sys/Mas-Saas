@@ -9,7 +9,7 @@ import {
   cancelJob,
   enqueueJob,
   reapStaleRunningJobs,
-  replayDeadLetter,
+  replayJob,
   requeueDueFailures,
 } from "@/lib/jobs/queue";
 import { JOB_TYPES, type JobType } from "@/lib/jobs/rules";
@@ -31,7 +31,7 @@ function scalarField(v: string | string[] | undefined): string | undefined {
 }
 
 /**
- * Replay one dead-lettered job.
+ * Replay one `'dead_letter'` or `'failed'` job (`-> queued`, `attempts = 0`).
  *
  * Deliberately a per-job button rather than a "replay all": dead-lettering means the cause was
  * not transient, and replaying a batch without looking at why each one died is how the same
@@ -40,23 +40,19 @@ function scalarField(v: string | string[] | undefined): string | undefined {
 export async function replayJobAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("background_jobs", "update", "/system/jobs");
   const raw = formObject(formData);
-  const jobId = scalarField(raw.jobId) ?? "";
-  if (!/^[0-9a-f-]{36}$/i.test(jobId)) return;
-  const parsed = parseOrThrow(jobIdSchema, { jobId });
-  await replayDeadLetter(getPool(), parsed.jobId, session.id);
+  const parsed = parseOrThrow(jobIdSchema, { jobId: scalarField(raw.jobId) ?? "" });
+  await replayJob(getPool(), parsed.jobId, session.id);
   revalidatePath("/system/jobs");
 }
 
 /**
- * Cancel a queued/pending job (`queued -> cancelled`) and write an audit trail receipt.
+ * Cancel a `'queued'`, `'running'`, or `'failed'` job (`-> cancelled`) and write an audit trail receipt.
  */
 export async function cancelJobAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("background_jobs", "update", "/system/jobs");
   const raw = formObject(formData);
-  const jobId = scalarField(raw.jobId) ?? "";
-  if (!/^[0-9a-f-]{36}$/i.test(jobId)) return;
   const parsed = parseOrThrow(jobIdSchema, {
-    jobId,
+    jobId: scalarField(raw.jobId) ?? "",
     reason: scalarField(raw.reason) ?? "Operatör tarafından iptal edildi",
   });
   await cancelJob(getPool(), parsed.jobId, session.id, parsed.reason);
