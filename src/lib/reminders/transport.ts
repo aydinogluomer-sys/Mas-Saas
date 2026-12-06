@@ -38,6 +38,46 @@ export function scrubSensitiveTelegramText(text: string): string {
   );
 }
 
+/** Shared outbound/log/receipt scrubber for all reminder & operator channels (Telegram + Email). */
+export const scrubSensitiveReminderText = scrubSensitiveTelegramText;
+
+/**
+ * Masks recipient targets (chat IDs, email addresses, phone numbers) for safe UI & receipt display
+ * without leaking full PII, IBANs, or tokens.
+ */
+export function maskNotificationTarget(
+  channel: NotificationChannel | string,
+  rawTarget: string | null | undefined,
+): string {
+  const cleaned = scrubSensitiveTelegramText(String(rawTarget ?? "").trim());
+  if (!cleaned) return "—";
+  if (cleaned.startsWith("default:") || cleaned.startsWith("test-canary:")) {
+    return cleaned;
+  }
+  if (channel === "email" || cleaned.includes("@")) {
+    return cleaned
+      .split(/[,;]+/)
+      .map((part) => {
+        const item = part.trim();
+        const atIdx = item.indexOf("@");
+        if (atIdx <= 0) return item.length <= 3 ? "***" : `${item.slice(0, 2)}***`;
+        const local = item.slice(0, atIdx);
+        const domain = item.slice(atIdx + 1);
+        const dotIdx = domain.lastIndexOf(".");
+        const maskedLocal = local.length <= 2 ? `${local[0] ?? "*"}***` : `${local.slice(0, 2)}***`;
+        if (dotIdx <= 0) return `${maskedLocal}@***`;
+        const host = domain.slice(0, dotIdx);
+        const tld = domain.slice(dotIdx);
+        const maskedHost = host.length <= 2 ? `${host[0] ?? "*"}***` : `${host.slice(0, 2)}***`;
+        return `${maskedLocal}@${maskedHost}${tld}`;
+      })
+      .join(", ");
+  }
+  if (cleaned.length <= 4) return "***";
+  const prefixLen = cleaned.startsWith("-100") ? 4 : cleaned.startsWith("+") ? 3 : 2;
+  return `${cleaned.slice(0, prefixLen)}***${cleaned.slice(-2)}`;
+}
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
@@ -50,7 +90,7 @@ function escapeHtml(raw: string): string {
 function stripInlineMarkdownPlain(raw: string): string {
   return raw
     .replace(/^#{1,6}\s+/, "")
-    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/\*\*([^*\s](?:[^*]*[^*\s])?)\*\*/g, "$1")
     .trim();
 }
 
@@ -58,16 +98,19 @@ function renderEmailMarkdownLineHtml(rawLine: string): { isHeading: boolean; htm
   const trimmed = rawLine.trim();
   const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
   if (headingMatch) {
-    const cleanHeading = headingMatch[2].replace(/\*\*(.+?)\*\*/g, "$1").trim();
+    const cleanHeading = headingMatch[2]
+      .replace(/\*\*([^*\s](?:[^*]*[^*\s])?)\*\*/g, "$1")
+      .trim();
     return {
       isHeading: true,
       html: `<div style="margin:14px 0 6px 0;font-size:15px;font-weight:700;color:#0F172A;">${escapeHtml(cleanHeading)}</div>`,
     };
   }
   const escaped = escapeHtml(rawLine);
-  const withBold = escaped
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\*\*/g, "");
+  const withBold = escaped.replace(
+    /\*\*([^*\s](?:[^*]*[^*\s])?)\*\*/g,
+    "<strong>$1</strong>",
+  );
   return { isHeading: false, html: withBold };
 }
 
@@ -460,17 +503,229 @@ export interface Transport {
 }
 
 export function mockTransport(
-  opts: { failOn?: (msg: string) => boolean; channel?: Transport["channel"] } = {},
+  opts: {
+    failOn?: (msg: string) => boolean;
+    channel?: Transport["channel"];
+    receiptPrefix?: string;
+  } = {},
 ): Transport & { sent: string[] } {
   const sent: string[] = [];
+  let seq = 0;
   return {
     channel: opts.channel ?? "telegram",
     sent,
     async send(message: string): Promise<DeliveryResult> {
       if (opts.failOn?.(message)) return { ok: false, error: "mock forced failure" };
       sent.push(message);
+      if (opts.receiptPrefix) {
+        seq += 1;
+        const receiptId = `${opts.receiptPrefix}-${seq}`;
+        return {
+          ok: true,
+          providerMessageId: receiptId,
+          providerMessageIds: [receiptId],
+          messageIds: [receiptId],
+        };
+      }
       return { ok: true };
     },
+  };
+}
+
+export interface TestChannelReceiptRecord {
+  channel: "telegram" | "email";
+  providerMessageId: string;
+  maskedTarget: string;
+  scrubbedMessage: string;
+  renderedHtml: string | null;
+  subject: string | null;
+  sentAtISO: string;
+}
+
+/**
+ * Deterministic, zero-egress dry-run / canary test transport (`0` external HTTP requests).
+ * Scrubs sensitive tokens/IBANs, validates channel template rendering (Telegram HTML chunks or
+ * Folio HTML Email), and issues an auditable test receipt (`providerMessageId`).
+ */
+export function createTestReceiptTransport(
+  channel: "telegram" | "email",
+  opts: { receiptPrefix?: string; targetLabel?: string } = {},
+): Transport & { sent: string[]; receipts: TestChannelReceiptRecord[] } {
+  const sent: string[] = [];
+  const receipts: TestChannelReceiptRecord[] = [];
+  const prefix = (opts.receiptPrefix ?? "test-canary-rcpt").trim() || "test-canary-rcpt";
+  const maskedTarget = maskNotificationTarget(
+    channel,
+    opts.targetLabel ?? `test-canary:${channel}`,
+  );
+  let seq = 0;
+
+  return {
+    channel,
+    sent,
+    receipts,
+    async send(message: string, sendOpts?: TransportSendOptions): Promise<DeliveryResult> {
+      seq += 1;
+      const scrubbedMessage = scrubSensitiveTelegramText(message);
+      const subject = sendOpts?.subject
+        ? scrubSensitiveTelegramText(sendOpts.subject)
+        : channel === "email"
+          ? "MAS Nakit Radar — Test Kanalı Gönderim Makbuzu"
+          : null;
+      const renderedHtml =
+        channel === "email"
+          ? buildFolioEmailHtml({
+              title: subject ?? "MAS Nakit Radar — Test Kanalı Gönderim Makbuzu",
+              bodyText: scrubbedMessage,
+            })
+          : sendOpts?.parseMode === "HTML"
+            ? splitTelegramHtmlMessage(scrubbedMessage).join("\n")
+            : null;
+      const stamp = Date.now().toString(36);
+      const providerMessageId = `${prefix}-${channel}-${stamp}-${seq}`;
+      sent.push(scrubbedMessage);
+      receipts.push({
+        channel,
+        providerMessageId,
+        maskedTarget,
+        scrubbedMessage,
+        renderedHtml,
+        subject,
+        sentAtISO: new Date().toISOString(),
+      });
+      return {
+        ok: true,
+        uncertainOutcome: false,
+        failureKind: "success",
+        providerMessageId,
+        providerMessageIds: [providerMessageId],
+        messageIds: [providerMessageId],
+      };
+    },
+  };
+}
+
+export interface ChannelCanaryStatus {
+  configured: boolean;
+  maskedTarget: string | null;
+  mode: "configured_canary_gated" | "unconfigured_dry_run" | "unconfigured_skip";
+}
+
+export interface ReminderChannelGovernancePosture {
+  realChannelPolicy: "authorized_canary_only";
+  telegram: ChannelCanaryStatus & {
+    botTokenPresent: boolean;
+    chatIdPresent: boolean;
+  };
+  email: ChannelCanaryStatus & {
+    apiUrlPresent: boolean;
+    apiKeyPresent: boolean;
+    recipientCount: number;
+  };
+  sms: ChannelCanaryStatus;
+  whatsapp: ChannelCanaryStatus;
+  badgeLabel: string;
+  badgeTone: "green" | "amber" | "blue";
+  summaryTr: string;
+}
+
+export interface ChannelGovernanceInspectInput {
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  emailApiUrl?: string;
+  emailApiKey?: string;
+  emailTo?: string;
+  smsApiUrl?: string;
+  smsRecipient?: string;
+  whatsappApiUrl?: string;
+  whatsappRecipient?: string;
+}
+
+/**
+ * Reports secret-free channel readiness and canary governance posture for `/insights/reminders`.
+ * Never returns or logs raw credentials, URLs with embedded tokens, or unmasked recipient IDs.
+ */
+export async function getReminderChannelGovernancePosture(
+  overrideEnv?: ChannelGovernanceInspectInput,
+): Promise<ReminderChannelGovernancePosture> {
+  const source: ChannelGovernanceInspectInput = overrideEnv ?? (await readEnv());
+  const tgTokenPresent = Boolean(source.telegramBotToken && source.telegramBotToken.trim().length > 0);
+  const tgChatPresent = Boolean(source.telegramChatId && source.telegramChatId.trim().length > 0);
+  const tgConfigured = tgTokenPresent && tgChatPresent;
+
+  const emailUrlPresent = Boolean(source.emailApiUrl && source.emailApiUrl.trim().length > 0);
+  const emailKeyPresent = Boolean(source.emailApiKey && source.emailApiKey.trim().length > 0);
+  const emailRecipients = normalizeEmailRecipients(source.emailTo);
+  const emailConfigured = emailUrlPresent && emailRecipients.length > 0;
+
+  const smsConfigured = Boolean(
+    source.smsApiUrl &&
+      source.smsApiUrl.trim().length > 0 &&
+      source.smsRecipient &&
+      source.smsRecipient.trim().length > 0,
+  );
+  const whatsappConfigured = Boolean(
+    source.whatsappApiUrl &&
+      source.whatsappApiUrl.trim().length > 0 &&
+      source.whatsappRecipient &&
+      source.whatsappRecipient.trim().length > 0,
+  );
+
+  let badgeLabel: string;
+  let badgeTone: "green" | "amber" | "blue";
+  let summaryTr: string;
+
+  if (tgConfigured && emailConfigured) {
+    badgeLabel = "Kanal Yönetişimi: Telegram + E-posta Canary Kapılı";
+    badgeTone = "amber";
+    summaryTr =
+      "Telegram ve HTML E-posta kanalları yapılandırılmış; gerçek dış gönderimler yalnız izinli hedef (allowlist) ve yetkili operatör canary onayıyla çalışır, yerel doğrulama makbuzları sıfır dış ağ çıkışıyla üretilir.";
+  } else if (tgConfigured || emailConfigured) {
+    const activeLabel = tgConfigured ? "Telegram" : "HTML E-posta";
+    const passiveLabel = tgConfigured ? "HTML E-posta" : "Telegram";
+    badgeLabel = `Kanal Yönetişimi: ${activeLabel} Canary Kapılı · ${passiveLabel} Pasif`;
+    badgeTone = "blue";
+    summaryTr = `${activeLabel} kanalı izinli hedefle yapılandırılmış (gerçek dış gönderim yalnız yetkili canary ile kabul edilir); ${passiveLabel} yapılandırılmadığı için güvenli 'skipped' modunda kalır.`;
+  } else {
+    badgeLabel = "Kanal Yönetişimi: Kapalı Devre Test / Dry-Run Modu";
+    badgeTone = "green";
+    summaryTr =
+      "Gerçek dış kanal anahtarları tanımlı değil; dış ağa hiçbir ileti çıkmaz, tüm doğrulama ve gönderim makbuzları yerel test kanalı (dry-run canary) üzerinden üretilir.";
+  }
+
+  return {
+    realChannelPolicy: "authorized_canary_only",
+    telegram: {
+      configured: tgConfigured,
+      botTokenPresent: tgTokenPresent,
+      chatIdPresent: tgChatPresent,
+      maskedTarget: tgChatPresent ? maskNotificationTarget("telegram", source.telegramChatId) : null,
+      mode: tgConfigured ? "configured_canary_gated" : "unconfigured_dry_run",
+    },
+    email: {
+      configured: emailConfigured,
+      apiUrlPresent: emailUrlPresent,
+      apiKeyPresent: emailKeyPresent,
+      recipientCount: emailRecipients.length,
+      maskedTarget:
+        emailRecipients.length > 0 ? maskNotificationTarget("email", emailRecipients.join(", ")) : null,
+      mode: emailConfigured ? "configured_canary_gated" : "unconfigured_skip",
+    },
+    sms: {
+      configured: smsConfigured,
+      maskedTarget: source.smsRecipient ? maskNotificationTarget("sms", source.smsRecipient) : null,
+      mode: smsConfigured ? "configured_canary_gated" : "unconfigured_skip",
+    },
+    whatsapp: {
+      configured: whatsappConfigured,
+      maskedTarget: source.whatsappRecipient
+        ? maskNotificationTarget("whatsapp", source.whatsappRecipient)
+        : null,
+      mode: whatsappConfigured ? "configured_canary_gated" : "unconfigured_skip",
+    },
+    badgeLabel,
+    badgeTone,
+    summaryTr,
   };
 }
 
@@ -895,38 +1150,130 @@ export async function sendTransactionalEmail(
     }
     const urlErr = await validateOutboundHttpsUrl(url, "EMAIL_API_URL");
     if (urlErr) {
-      return { ok: false, error: urlErr };
+      return {
+        ok: false,
+        uncertainOutcome: false,
+        failureKind: "permanent_config_failure",
+        error: urlErr,
+      };
     }
     const apiKey = opts.apiKey ?? env.emailApiKey;
     const senderFrom = payload.from ?? opts.from ?? env.emailFrom;
-    const html =
-      payload.html ??
-      buildFolioEmailHtml({
-        title: payload.subject,
-        bodyText: payload.text,
-        rows: payload.rows,
-        footerNote: payload.footerNote,
-      });
+    const scrubbedSubject = scrubSensitiveTelegramText(payload.subject);
+    const scrubbedText = scrubSensitiveTelegramText(payload.text);
+    const scrubbedRows = payload.rows?.map((r) => ({
+      label: scrubSensitiveTelegramText(r.label),
+      value: scrubSensitiveTelegramText(r.value),
+    }));
+    const html = payload.html
+      ? scrubSensitiveTelegramText(payload.html)
+      : buildFolioEmailHtml({
+          title: scrubbedSubject,
+          bodyText: scrubbedText,
+          rows: scrubbedRows,
+          footerNote: payload.footerNote,
+        });
     const fetchFn = opts.fetchImpl ?? fetch;
-    const res = await fetchFn(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        ...(senderFrom ? { from: senderFrom } : {}),
-        to: recipients,
-        subject: payload.subject,
-        text: payload.text,
-        html,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return { ok: false, error: `e-posta HTTP ${res.status}` };
+    let res: Response;
+    try {
+      res = await fetchFn(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          ...(senderFrom ? { from: senderFrom } : {}),
+          to: recipients,
+          subject: scrubbedSubject,
+          text: scrubbedText,
+          html,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (fetchErr) {
+      const classified = classifyFetchTransportException(fetchErr, 0);
+      return {
+        ok: false,
+        uncertainOutcome: classified.uncertainOutcome,
+        failureKind: classified.failureKind,
+        error: `e-posta erişilemedi: ${classified.safeMessage}`,
+      };
+    }
+
+    if (!res.ok) {
+      if (res.status === 429) {
+        const headerVal = res.headers?.get?.("retry-after");
+        const parsedRetry = headerVal ? Number(headerVal.trim()) : Number.NaN;
+        const retryAfterSeconds =
+          Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : null;
+        return {
+          ok: false,
+          uncertainOutcome: false,
+          retryAfterSeconds,
+          failureKind: "rate_limited",
+          error: "e-posta HTTP 429",
+        };
+      }
+      const isGatewayTimeout = res.status === 504;
+      const failureKind: ExternalOperationOutcomeKind =
+        res.status === 401 || res.status === 403
+          ? "permission_failure"
+          : isGatewayTimeout
+            ? "timeout"
+            : res.status >= 500
+              ? "temporary_infra_failure"
+              : "permanent_config_failure";
+      return {
+        ok: false,
+        uncertainOutcome: isGatewayTimeout,
+        failureKind,
+        error: `e-posta HTTP ${res.status}`,
+      };
+    }
+
+    let extractedId: string | null = null;
+    try {
+      const rawText = typeof res.text === "function" ? await res.text() : "";
+      if (rawText) {
+        const parsed = JSON.parse(rawText) as {
+          id?: unknown;
+          messageId?: unknown;
+          message_id?: unknown;
+          data?: { id?: unknown };
+        };
+        const candidate =
+          parsed?.id ?? parsed?.messageId ?? parsed?.message_id ?? parsed?.data?.id ?? null;
+        if (
+          (typeof candidate === "string" && candidate.trim().length > 0) ||
+          (typeof candidate === "number" && Number.isFinite(candidate))
+        ) {
+          extractedId = scrubSensitiveTelegramText(String(candidate).trim());
+        }
+      }
+    } catch {
+      // Ignore empty or non-JSON 200 OK responses in unit mocks.
+    }
+
+    if (extractedId) {
+      return {
+        ok: true,
+        uncertainOutcome: false,
+        failureKind: "success",
+        providerMessageId: extractedId,
+        providerMessageIds: [extractedId],
+        messageIds: [extractedId],
+      };
+    }
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: `e-posta erişilemedi: ${redactBotToken((e as Error).message)}` };
+    const classified = classifyFetchTransportException(e, 0);
+    return {
+      ok: false,
+      uncertainOutcome: classified.uncertainOutcome,
+      failureKind: classified.failureKind,
+      error: `e-posta erişilemedi: ${classified.safeMessage}`,
+    };
   }
 }
 
@@ -942,7 +1289,7 @@ export function emailTransport(
 ): Transport {
   return {
     channel: "email",
-    async send(message: string): Promise<DeliveryResult> {
+    async send(message: string, sendOpts?: TransportSendOptions): Promise<DeliveryResult> {
       try {
         const env = await readEnv();
         const url = opts.apiUrl ?? env.emailApiUrl;
@@ -957,7 +1304,7 @@ export function emailTransport(
         return await sendTransactionalEmail(
           {
             to: recipients,
-            subject: opts.subject ?? "MAS Nakit Radar hatırlatma",
+            subject: sendOpts?.subject ?? opts.subject ?? "MAS Nakit Radar hatırlatma",
             text: message,
           },
           {
@@ -968,7 +1315,13 @@ export function emailTransport(
           },
         );
       } catch (e) {
-        return { ok: false, error: `e-posta erişilemedi: ${redactBotToken((e as Error).message)}` };
+        const classified = classifyFetchTransportException(e, 0);
+        return {
+          ok: false,
+          uncertainOutcome: classified.uncertainOutcome,
+          failureKind: classified.failureKind,
+          error: `e-posta erişilemedi: ${classified.safeMessage}`,
+        };
       }
     },
   };

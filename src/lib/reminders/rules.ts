@@ -32,6 +32,7 @@ export interface ReminderTarget {
   entityId: string;
   name: string;
   dueDate: string; // ISO YYYY-MM-DD
+  currency?: string | null;
   amount: number | null;
   originalAmount?: number | null;
   paidAmount?: number | null;
@@ -523,11 +524,32 @@ export function scheduledForDate(dueDateISO: string, offsetDays: number): string
 }
 
 /**
- * min_amount threshold. null / non-finite amount is UNKNOWN, never treated as 0 or excluded.
+ * Normalizes optional obligation currency:
+ * - `undefined` (legacy structural TRY callers) -> `"TRY"`
+ * - `null` or empty -> `"UNKNOWN"` (never silently coerced to TRY)
+ * - explicit code -> uppercase ISO currency (`"TRY"`, `"USD"`, `"EUR"`, `"GBP"`, ...)
  */
-export function thresholdPasses(minAmount: number | null, amount: number | null): boolean {
+export function normalizeReminderCurrency(currency?: string | null): string {
+  if (currency === undefined) return "TRY";
+  if (currency === null) return "UNKNOWN";
+  const trimmed = currency.trim().toUpperCase();
+  return trimmed.length > 0 ? trimmed : "UNKNOWN";
+}
+
+/**
+ * min_amount threshold (defined in TRY).
+ * - `null` / non-finite amount is UNKNOWN (`G02 BLANK != ZERO`), never treated as 0 or excluded.
+ * - Non-TRY currency (`USD`, `EUR`, `GBP`, `UNKNOWN`) cannot be compared 1:1 against a TRY
+ *   `minAmount` without FX conversion (`DEC-F04-01`), so it is never silently filtered out.
+ */
+export function thresholdPasses(
+  minAmount: number | null,
+  amount: number | null,
+  currency?: string | null,
+): boolean {
   if (minAmount == null || !Number.isFinite(minAmount)) return true;
   if (amount == null || !Number.isFinite(amount)) return true;
+  if (normalizeReminderCurrency(currency) !== "TRY") return true;
   return amount >= minAmount;
 }
 
@@ -579,7 +601,7 @@ export function isEligible(rule: ReminderRule, target: ReminderTarget, todayISO:
   }
   if (!matchesReminderOffset(rule.offsetDays, target.dueDate, todayISO)) return false;
   const resolved = resolveReminderAmounts(target);
-  return thresholdPasses(rule.minAmount, resolved.outstandingAmount);
+  return thresholdPasses(rule.minAmount, resolved.outstandingAmount, target.currency);
 }
 
 const KIND_BY_TABLE: Record<string, ReminderTargetKind> = {
@@ -634,15 +656,30 @@ export function eligibleDeliveries(
 const fmtTL = (n: number | null): string =>
   n == null ? "tutar eksik" : new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 }).format(n) + " TL";
 
-function formatReminderAmountDisplay(resolved: ResolvedReminderAmounts): string {
+export function formatReminderCurrencyAmount(
+  n: number | null,
+  currency?: string | null,
+): string {
+  if (n == null || !Number.isFinite(n)) return "tutar eksik";
+  const ccy = normalizeReminderCurrency(currency);
+  const formatted = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 }).format(n);
+  if (ccy === "TRY") return `${formatted} TL`;
+  if (ccy === "UNKNOWN") return `${formatted} (döviz tanımsız)`;
+  return `${formatted} ${ccy}`;
+}
+
+function formatReminderAmountDisplay(
+  resolved: ResolvedReminderAmounts,
+  currency?: string | null,
+): string {
   if (
     resolved.hasPartialBreakdown &&
     resolved.outstandingAmount != null &&
     resolved.originalAmount != null
   ) {
-    return `kalan ${fmtTL(resolved.outstandingAmount)} (asıl: ${fmtTL(resolved.originalAmount)} · ödenen: ${fmtTL(resolved.paidAmount ?? 0)})`;
+    return `kalan ${formatReminderCurrencyAmount(resolved.outstandingAmount, currency)} (asıl: ${formatReminderCurrencyAmount(resolved.originalAmount, currency)} · ödenen: ${formatReminderCurrencyAmount(resolved.paidAmount ?? 0, currency)})`;
   }
-  return fmtTL(resolved.outstandingAmount);
+  return formatReminderCurrencyAmount(resolved.outstandingAmount, currency);
 }
 
 const OFFSET_HEAD: Record<number, string> = {
@@ -728,7 +765,7 @@ export function buildReminderMessage(
   const parts = [
     `${head}`,
     `${displayName} · ${target.dueDate}`,
-    `tutar: ${formatReminderAmountDisplay(resolvedAmounts)}`,
+    `tutar: ${formatReminderAmountDisplay(resolvedAmounts, target.currency)}`,
     `durum: ${formatStatusLabelTr(target.status)}`,
   ];
 
@@ -764,6 +801,7 @@ export interface ReminderDigestItem {
   entityId?: string;
   name: string;
   dueDate: string;
+  currency?: string | null;
   amount: number | null;
   originalAmount?: number | null;
   paidAmount?: number | null;
@@ -825,22 +863,52 @@ export function buildReminderDigestHtml(
   );
 
   let totalKnownTry = 0;
+  let totalKnownTryCount = 0;
   let totalMissingCount = 0;
+  let totalForeignCount = 0;
+  const totalForeignByCcy = new Map<string, number>();
 
   for (const item of activeItems) {
     const b = classifyEscalationBucket(item.dueDate, todayISO);
     byTier.get(b)!.push(item);
     const resolved = resolveReminderAmounts(item);
+    const ccy = normalizeReminderCurrency(item.currency);
     if (resolved.outstandingAmount == null) {
       totalMissingCount += 1;
+      if (ccy !== "TRY") totalForeignCount += 1;
     } else if (Number.isFinite(resolved.outstandingAmount)) {
-      totalKnownTry = Math.round((totalKnownTry + resolved.outstandingAmount) * 100) / 100;
+      if (ccy === "TRY") {
+        totalKnownTry = Math.round((totalKnownTry + resolved.outstandingAmount) * 100) / 100;
+        totalKnownTryCount += 1;
+      } else {
+        totalForeignCount += 1;
+        totalForeignByCcy.set(
+          ccy,
+          Math.round(((totalForeignByCcy.get(ccy) ?? 0) + resolved.outstandingAmount) * 100) / 100,
+        );
+      }
     }
   }
 
+  const formatForeignMap = (m: ReadonlyMap<string, number>): string =>
+    [...m.entries()]
+      .map(([ccy, amt]) => formatReminderCurrencyAmount(amt, ccy))
+      .join(", ");
+
+  const totalKnownLabel =
+    totalKnownTryCount > 0 || totalForeignByCcy.size === 0
+      ? totalKnownTryCount === 0 && totalMissingCount > 0
+        ? "tutar eksik"
+        : fmtTL(totalKnownTry)
+      : `${formatForeignMap(totalForeignByCcy)} (TRY kalem yok)`;
+  const totalForeignSuffix =
+    totalKnownTryCount > 0 && totalForeignByCcy.size > 0
+      ? ` (+ ${escapeDigestHtml(formatForeignMap(totalForeignByCcy))} · ${totalForeignCount} TRY-dışı kalem TL toplamında yok)`
+      : "";
+
   const lines: string[] = [
     `<b>MAS Nakit Radar — Toplu Hatırlatma Özeti (${safeTodayLabel})</b>`,
-    `Toplam: <b>${activeItems.length}</b> kalem · bilinen tutar: <b>${escapeDigestHtml(fmtTL(totalKnownTry))}</b>${
+    `Toplam: <b>${activeItems.length}</b> kalem · bilinen tutar: <b>${escapeDigestHtml(totalKnownLabel)}</b>${totalForeignSuffix}${
       totalMissingCount > 0 ? ` · tutar eksik: <b>${totalMissingCount}</b> kalem` : ""
     }`,
   ];
@@ -858,21 +926,45 @@ export function buildReminderDigestHtml(
     });
 
     let groupKnown = 0;
+    let groupKnownTryCount = 0;
     let groupMissing = 0;
+    const groupForeignByCcy = new Map<string, number>();
     for (const g of sorted) {
       const resolved = resolveReminderAmounts(g);
+      const ccy = normalizeReminderCurrency(g.currency);
       if (resolved.outstandingAmount == null) {
         groupMissing += 1;
       } else if (Number.isFinite(resolved.outstandingAmount)) {
-        groupKnown = Math.round((groupKnown + resolved.outstandingAmount) * 100) / 100;
+        if (ccy === "TRY") {
+          groupKnown = Math.round((groupKnown + resolved.outstandingAmount) * 100) / 100;
+          groupKnownTryCount += 1;
+        } else {
+          groupForeignByCcy.set(
+            ccy,
+            Math.round(((groupForeignByCcy.get(ccy) ?? 0) + resolved.outstandingAmount) * 100) / 100,
+          );
+        }
       }
+    }
+
+    const groupAmountParts: string[] = [];
+    if (groupKnownTryCount > 0 || (groupForeignByCcy.size === 0 && groupMissing === 0)) {
+      groupAmountParts.push(escapeDigestHtml(fmtTL(groupKnown)));
+    }
+    if (groupForeignByCcy.size > 0) {
+      groupAmountParts.push(
+        `${groupAmountParts.length > 0 ? "+ " : ""}${escapeDigestHtml(formatForeignMap(groupForeignByCcy))}`,
+      );
+    }
+    if (groupMissing > 0) {
+      groupAmountParts.push(
+        `${groupAmountParts.length > 0 ? "+ " : ""}${groupMissing} tutar eksik`,
+      );
     }
 
     lines.push("");
     lines.push(
-      `<b>${tierIcons[tier]} ${escapeDigestHtml(ESCALATION_BUCKET_LABELS[tier])} (${sorted.length} kalem · ${escapeDigestHtml(fmtTL(groupKnown))}${
-        groupMissing > 0 ? ` + ${groupMissing} tutar eksik` : ""
-      })</b>`,
+      `<b>${tierIcons[tier]} ${escapeDigestHtml(ESCALATION_BUCKET_LABELS[tier])} (${sorted.length} kalem · ${groupAmountParts.join(" ")})</b>`,
     );
 
     for (const row of sorted.slice(0, maxPerTier)) {
@@ -893,7 +985,7 @@ export function buildReminderDigestHtml(
             : "";
       const rowResolved = resolveReminderAmounts(row);
       lines.push(
-        `• ${safeLabel} · <code>${escapeDigestHtml(row.dueDate)}</code>${escapeDigestHtml(ageTag)} — tutar: ${escapeDigestHtml(formatReminderAmountDisplay(rowResolved))} · durum: ${escapeDigestHtml(formatStatusLabelTr(row.status))}`,
+        `• ${safeLabel} · <code>${escapeDigestHtml(row.dueDate)}</code>${escapeDigestHtml(ageTag)} — tutar: ${escapeDigestHtml(formatReminderAmountDisplay(rowResolved, row.currency))} · durum: ${escapeDigestHtml(formatStatusLabelTr(row.status))}`,
       );
     }
 

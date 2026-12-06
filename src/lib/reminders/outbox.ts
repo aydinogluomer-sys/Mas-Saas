@@ -6,15 +6,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Pool, PoolClient } from "pg";
+import { audit } from "@/lib/audit";
+import type { AppRole } from "@/lib/authz/matrix";
 import type {
   IncidentLifecycleState,
   IncidentResolutionEvidence,
   IncidentSeverityLevel,
   OutboxDurableDispatchPhase,
 } from "@/lib/contracts/remediation-contracts";
+import { DomainError } from "@/lib/domain-error";
 import { isUnreadableTelemetryValue } from "@/lib/ops/telemetry-alerts";
 import {
+  maskNotificationTarget,
   redactBotToken,
+  scrubSensitiveTelegramText,
   transportFor,
   type DeliveryResult,
   type NotificationChannel,
@@ -106,6 +111,18 @@ export async function enqueueOutboxNotification(
     ...(entry.metadata ?? {}),
   };
 
+  let resolvedLegalEntityId: string | null = entry.legalEntityId ?? null;
+  if (resolvedLegalEntityId === null) {
+    try {
+      const leRes = await client.query<{ le_id: string | null }>(
+        `select public.current_legal_entity_id()::text as le_id`,
+      );
+      resolvedLegalEntityId = leRes.rows[0]?.le_id?.trim() || null;
+    } catch {
+      resolvedLegalEntityId = null;
+    }
+  }
+
   const res = await client.query<{ id: string }>(
     `insert into public.notification_outbox
        (stream, channel, recipient_target, idempotency_key, subject, body_text, body_format, metadata, max_attempts, legal_entity_id)
@@ -122,7 +139,7 @@ export async function enqueueOutboxNotification(
       bodyFormat,
       JSON.stringify(initialMetadata),
       maxAttempts,
-      entry.legalEntityId ?? null,
+      resolvedLegalEntityId,
     ],
   );
 
@@ -603,7 +620,11 @@ export async function finalizeOutboxSendingOutcome(
 
   const nextAttempt = Number(baseAttempt) + 1;
   const maxAttempts = Math.max(1, Number(baseMaxAttempts));
-  const nextStatus: OutboxStatus = nextAttempt >= maxAttempts ? "dead_letter" : "failed_retryable";
+  const isPermanentFailure =
+    delivery.failureKind === "permanent_config_failure" ||
+    delivery.failureKind === "permission_failure";
+  const nextStatus: OutboxStatus =
+    isPermanentFailure || nextAttempt >= maxAttempts ? "dead_letter" : "failed_retryable";
   const computedBackoff = computeRetryBackoffSeconds(nextAttempt);
   const backoffSec =
     typeof delivery.retryAfterSeconds === "number" &&
@@ -855,6 +876,554 @@ export async function claimAndDispatchOutbox(
     skipped,
     uncertain,
   };
+}
+
+/* ── Outbox Read-Models & Human Resolution Desk (`F6.4 · delivery_uncertain` / `dead_letter`) ── */
+
+const STRICT_OUTBOX_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const OUTBOX_RESOLUTION_ROLES: ReadonlySet<AppRole> = new Set([
+  "finance_operator",
+  "finance_manager",
+  "admin",
+]);
+
+export type OutboxHumanResolutionDecision =
+  | "mark_sent_confirmed"
+  | "requeue_retry"
+  | "cancel_skip";
+
+export interface OutboxStatusCounts {
+  pending: number;
+  claiming: number;
+  sent: number;
+  failed_retryable: number;
+  delivery_uncertain: number;
+  dead_letter: number;
+  skipped: number;
+  total: number;
+}
+
+export interface OutboxHumanResolutionMeta {
+  decision: OutboxHumanResolutionDecision;
+  reason: string;
+  resolvedBy: string;
+  resolvedByRole?: string;
+  resolvedAtISO: string;
+  previousStatus: OutboxStatus;
+}
+
+export interface OutboxDeliveryRecord {
+  id: string;
+  stream: OutboxStream;
+  channel: NotificationChannel;
+  recipientTargetMasked: string;
+  idempotencyKey: string;
+  subject: string | null;
+  status: OutboxStatus;
+  dispatchPhase: string | null;
+  attemptCount: number;
+  maxAttempts: number;
+  providerMessageIds: string[];
+  lastError: string | null;
+  uncertainAt: string | null;
+  sentAt: string | null;
+  nextRetryAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  legalEntityId: string | null;
+  deliveryId: string | null;
+  humanResolution: OutboxHumanResolutionMeta | null;
+}
+
+/**
+ * Loads entity-scoped `notification_outbox` status counts (`CSG-04` via RLS + explicit predicate).
+ */
+export async function loadOutboxStatusCounts(pool: OutboxQueryable): Promise<OutboxStatusCounts> {
+  const empty: OutboxStatusCounts = {
+    pending: 0,
+    claiming: 0,
+    sent: 0,
+    failed_retryable: 0,
+    delivery_uncertain: 0,
+    dead_letter: 0,
+    skipped: 0,
+    total: 0,
+  };
+  try {
+    const res = await pool.query<{ status: OutboxStatus; n: number }>(
+      `select o.status, count(*)::int as n
+         from public.notification_outbox o
+        where public.matches_active_legal_entity(o.legal_entity_id)
+        group by o.status`,
+    );
+    for (const r of res.rows) {
+      if (r.status in empty && r.status !== ("total" as string)) {
+        empty[r.status] = Number(r.n ?? 0);
+      }
+    }
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42P01") return empty;
+    if (code === "42883" || /unexpected sql|unhandled sql|beklenmeyen sql/i.test(String((err as Error)?.message ?? ""))) {
+      try {
+        const fallback = await pool.query<{ status: OutboxStatus; n: number }>(
+          `select status, count(*)::int as n from public.notification_outbox group by status`,
+        );
+        for (const r of fallback.rows) {
+          if (r.status in empty) empty[r.status] = Number(r.n ?? 0);
+        }
+      } catch {
+        return empty;
+      }
+      empty.total =
+        empty.pending +
+        empty.claiming +
+        empty.sent +
+        empty.failed_retryable +
+        empty.delivery_uncertain +
+        empty.dead_letter +
+        empty.skipped;
+      return empty;
+    }
+    throw err;
+  }
+  empty.total =
+    empty.pending +
+    empty.claiming +
+    empty.sent +
+    empty.failed_retryable +
+    empty.delivery_uncertain +
+    empty.dead_letter +
+    empty.skipped;
+  return empty;
+}
+
+export interface ListOutboxDeliveriesOptions {
+  limit?: number;
+  statuses?: readonly OutboxStatus[];
+}
+
+/**
+ * Lists recent entity-scoped `notification_outbox` deliveries with masked recipient targets,
+ * scrubbed error strings, provider message receipts, and human resolution metadata.
+ */
+export async function listOutboxDeliveries(
+  pool: OutboxQueryable,
+  opts: ListOutboxDeliveriesOptions = {},
+): Promise<OutboxDeliveryRecord[]> {
+  const limit = Math.max(1, Math.min(200, Math.floor(opts.limit ?? 30)));
+  const statusFilter =
+    opts.statuses && opts.statuses.length > 0 ? [...opts.statuses] : null;
+
+  type RawOutboxListRow = {
+    id: string;
+    stream: OutboxStream;
+    channel: NotificationChannel;
+    recipient_target: string;
+    idempotency_key: string;
+    subject: string | null;
+    status: OutboxStatus;
+    attempt_count: number;
+    max_attempts: number;
+    provider_message_ids: string[] | null;
+    last_error: string | null;
+    uncertain_at: string | null;
+    sent_at: string | null;
+    next_retry_at: string | null;
+    created_at: string;
+    updated_at: string;
+    legal_entity_id: string | null;
+    metadata: Record<string, unknown> | null;
+  };
+
+  let rows: RawOutboxListRow[] = [];
+  try {
+    const res = await pool.query<RawOutboxListRow>(
+      `select o.id::text as id,
+              o.stream,
+              o.channel,
+              o.recipient_target,
+              o.idempotency_key,
+              o.subject,
+              o.status,
+              o.attempt_count,
+              o.max_attempts,
+              o.provider_message_ids,
+              o.last_error,
+              to_char(o.uncertain_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as uncertain_at,
+              to_char(o.sent_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as sent_at,
+              to_char(o.next_retry_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as next_retry_at,
+              to_char(o.created_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as created_at,
+              to_char(o.updated_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI:SS') as updated_at,
+              o.legal_entity_id::text as legal_entity_id,
+              o.metadata
+         from public.notification_outbox o
+        where public.matches_active_legal_entity(o.legal_entity_id)
+          and ($1::text[] is null or o.status = any($1::text[]))
+        order by
+          case when o.status = 'delivery_uncertain' then 0
+               when o.status = 'dead_letter' then 1
+               when o.status = 'failed_retryable' then 2
+               else 3 end asc,
+          o.updated_at desc,
+          o.created_at desc
+        limit $2`,
+      [statusFilter, limit],
+    );
+    rows = res.rows;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42P01" || code === "42883") return [];
+    if (/unexpected sql|unhandled sql|beklenmeyen sql/i.test(String((err as Error)?.message ?? ""))) {
+      return [];
+    }
+    throw err;
+  }
+
+  return rows.map((r) => {
+    const meta = r.metadata && typeof r.metadata === "object" ? r.metadata : {};
+    const rawHuman = meta.humanResolution as Record<string, unknown> | undefined;
+    const humanResolution: OutboxHumanResolutionMeta | null =
+      rawHuman &&
+      typeof rawHuman === "object" &&
+      typeof rawHuman.decision === "string" &&
+      typeof rawHuman.reason === "string" &&
+      typeof rawHuman.resolvedBy === "string" &&
+      typeof rawHuman.resolvedAtISO === "string" &&
+      typeof rawHuman.previousStatus === "string"
+        ? {
+            decision: rawHuman.decision as OutboxHumanResolutionDecision,
+            reason: scrubSensitiveTelegramText(rawHuman.reason),
+            resolvedBy: rawHuman.resolvedBy,
+            ...(typeof rawHuman.resolvedByRole === "string"
+              ? { resolvedByRole: rawHuman.resolvedByRole }
+              : {}),
+            resolvedAtISO: rawHuman.resolvedAtISO,
+            previousStatus: rawHuman.previousStatus as OutboxStatus,
+          }
+        : null;
+
+    return {
+      id: r.id,
+      stream: r.stream,
+      channel: r.channel,
+      recipientTargetMasked: maskNotificationTarget(r.channel, r.recipient_target),
+      idempotencyKey: r.idempotency_key,
+      subject: r.subject ? scrubSensitiveTelegramText(r.subject) : null,
+      status: r.status,
+      dispatchPhase: typeof meta.dispatchPhase === "string" ? meta.dispatchPhase : null,
+      attemptCount: Number(r.attempt_count ?? 0),
+      maxAttempts: Number(r.max_attempts ?? 5),
+      providerMessageIds: Array.isArray(r.provider_message_ids)
+        ? r.provider_message_ids.map((x) => scrubSensitiveTelegramText(String(x)))
+        : [],
+      lastError: r.last_error ? scrubSensitiveTelegramText(r.last_error) : null,
+      uncertainAt: r.uncertain_at ?? null,
+      sentAt: r.sent_at ?? null,
+      nextRetryAt: r.next_retry_at ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      legalEntityId: r.legal_entity_id ?? null,
+      deliveryId: typeof meta.deliveryId === "string" ? meta.deliveryId : null,
+      humanResolution,
+    };
+  });
+}
+
+export interface ResolveOutboxDeliveryByHumanParams {
+  outboxId: string;
+  resolution: OutboxHumanResolutionDecision;
+  reason: string;
+  actorId: string;
+  actorRole: AppRole;
+}
+
+export interface ResolveOutboxDeliveryByHumanResult {
+  outboxId: string;
+  previousStatus: OutboxStatus;
+  nextStatus: OutboxStatus;
+  resolution: OutboxHumanResolutionDecision;
+  syncedDeliveryIds: string[];
+  auditId: string;
+}
+
+/**
+ * Authoritative human operator resolution workflow for `delivery_uncertain`, `dead_letter`,
+ * and `failed_retryable` outbox rows (`F6.4`):
+ * - Enforces authorized operator role (`finance_operator`, `finance_manager`, `admin`).
+ * - Requires explicit `reason` (`>= 5` chars) and valid `resolution` BEFORE opening DB connection.
+ * - Executes inside a single transaction (`SELECT ... FOR UPDATE` + `matches_active_legal_entity`
+ *   + strict source status check + `rowCount === 1` update assertion + linked `reminder_deliveries`
+ *   sync + append-only `audit_logs` `resolve_outbox_delivery`).
+ */
+export async function resolveOutboxDeliveryByHuman(
+  pool: Pick<Pool, "connect">,
+  params: ResolveOutboxDeliveryByHumanParams,
+): Promise<ResolveOutboxDeliveryByHumanResult> {
+  if (!OUTBOX_RESOLUTION_ROLES.has(params.actorRole)) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Belirsiz bildirim çözümleme yetkisi yalnız finans operatörü, finans yöneticisi veya sistem yöneticisine aittir.",
+    );
+  }
+
+  const outboxId = String(params.outboxId ?? "").trim();
+  if (!STRICT_OUTBOX_UUID_RE.test(outboxId)) {
+    throw new DomainError("VALIDATION", "Geçerli bir outbox bildirim kimliği (UUID) gereklidir.");
+  }
+
+  const actorId = String(params.actorId ?? "").trim();
+  if (!STRICT_OUTBOX_UUID_RE.test(actorId)) {
+    throw new DomainError("VALIDATION", "Geçerli operatör kullanıcı kimliği gereklidir.");
+  }
+
+  const validResolutions: ReadonlySet<string> = new Set([
+    "mark_sent_confirmed",
+    "requeue_retry",
+    "cancel_skip",
+  ]);
+  if (!validResolutions.has(params.resolution)) {
+    throw new DomainError("VALIDATION", "Geçersiz manuel çözüm kararı seçildi.");
+  }
+
+  const cleanReason = scrubSensitiveTelegramText(String(params.reason ?? "").trim());
+  if (cleanReason.length < 5) {
+    throw new DomainError("VALIDATION", "Manuel çözüm gerekçesi en az 5 karakter olmalıdır.");
+  }
+  if (cleanReason.length > 1000) {
+    throw new DomainError("VALIDATION", "Manuel çözüm gerekçesi en fazla 1000 karakter olabilir.");
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+
+    const lockRes = await client.query<{
+      id: string;
+      status: OutboxStatus;
+      idempotency_key: string;
+      attempt_count: number;
+      max_attempts: number;
+      last_error: string | null;
+      provider_message_ids: string[] | null;
+      metadata: Record<string, unknown> | null;
+      legal_entity_id: string | null;
+    }>(
+      `select o.id::text as id,
+              o.status,
+              o.idempotency_key,
+              o.attempt_count,
+              o.max_attempts,
+              o.last_error,
+              o.provider_message_ids,
+              o.metadata,
+              o.legal_entity_id::text as legal_entity_id
+         from public.notification_outbox o
+        where o.id = $1::uuid
+          and public.matches_active_legal_entity(o.legal_entity_id)
+        for update`,
+      [outboxId],
+    );
+
+    if ((lockRes.rowCount ?? 0) === 0 || !lockRes.rows[0]) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Çözümlenecek bildirim kaydı bulunamadı veya aktif tüzel kişilik kapsamında değil.",
+      );
+    }
+
+    const row = lockRes.rows[0];
+    const resolvableStatuses: ReadonlySet<OutboxStatus> = new Set([
+      "delivery_uncertain",
+      "dead_letter",
+      "failed_retryable",
+    ]);
+    if (!resolvableStatuses.has(row.status)) {
+      throw new DomainError(
+        "CONFLICT",
+        `Bu bildirim kaydı ('${row.status}') manuel çözüme uygun değil; yalnız delivery_uncertain, dead_letter veya failed_retryable durumundaki kayıtlar çözümlenebilir.`,
+      );
+    }
+
+    const resolvedAtISO = new Date().toISOString();
+    const humanResolution: OutboxHumanResolutionMeta = {
+      decision: params.resolution,
+      reason: cleanReason,
+      resolvedBy: actorId,
+      resolvedByRole: params.actorRole,
+      resolvedAtISO,
+      previousStatus: row.status,
+    };
+
+    let nextStatus: OutboxStatus;
+    let upd;
+
+    if (params.resolution === "mark_sent_confirmed") {
+      nextStatus = "sent";
+      const metaPatch = JSON.stringify({
+        dispatchPhase: "sent" satisfies OutboxDurableDispatchPhase,
+        requiresOperatorReconciliation: false,
+        humanResolution,
+      });
+      upd = await client.query(
+        `update public.notification_outbox
+            set status = 'sent',
+                sent_at = coalesce(sent_at, now()),
+                last_error = null,
+                claim_token = null,
+                metadata = coalesce(metadata, '{}'::jsonb) || $2::jsonb,
+                updated_at = now()
+          where id = $1::uuid
+            and status in ('delivery_uncertain', 'dead_letter', 'failed_retryable')`,
+        [row.id, metaPatch],
+      );
+    } else if (params.resolution === "requeue_retry") {
+      nextStatus = "pending";
+      const metaPatch = JSON.stringify({
+        dispatchPhase: "prepared" satisfies OutboxDurableDispatchPhase,
+        requiresOperatorReconciliation: false,
+        humanResolution,
+      });
+      upd = await client.query(
+        `update public.notification_outbox
+            set status = 'pending',
+                next_retry_at = now(),
+                uncertain_at = null,
+                last_error = null,
+                claim_token = null,
+                max_attempts = greatest(max_attempts, attempt_count + 2),
+                metadata = coalesce(metadata, '{}'::jsonb) || $2::jsonb,
+                updated_at = now()
+          where id = $1::uuid
+            and status in ('delivery_uncertain', 'dead_letter', 'failed_retryable')`,
+        [row.id, metaPatch],
+      );
+    } else {
+      nextStatus = "skipped";
+      const cancelNote = `operator_cancelled_skip: ${cleanReason}`;
+      const metaPatch = JSON.stringify({
+        dispatchPhase: "skipped" satisfies OutboxDurableDispatchPhase,
+        requiresOperatorReconciliation: false,
+        humanResolution,
+      });
+      upd = await client.query(
+        `update public.notification_outbox
+            set status = 'skipped',
+                last_error = $2,
+                claim_token = null,
+                metadata = coalesce(metadata, '{}'::jsonb) || $3::jsonb,
+                updated_at = now()
+          where id = $1::uuid
+            and status in ('delivery_uncertain', 'dead_letter', 'failed_retryable')`,
+        [row.id, cancelNote, metaPatch],
+      );
+    }
+
+    if ((upd.rowCount ?? 0) !== 1) {
+      throw new DomainError(
+        "CONFLICT",
+        `Outbox çözüm güncellemesi doğrulanamadı (id=${row.id}, rowCount=${upd.rowCount ?? 0}).`,
+      );
+    }
+
+    // Synchronize any linked `public.reminder_deliveries` rows atomically in the same transaction.
+    const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+    const candidateDeliveryIds = new Set<string>();
+    if (typeof meta.deliveryId === "string" && STRICT_OUTBOX_UUID_RE.test(meta.deliveryId.trim())) {
+      candidateDeliveryIds.add(meta.deliveryId.trim());
+    }
+    if (Array.isArray(meta.deliveryIds)) {
+      for (const rawId of meta.deliveryIds) {
+        if (typeof rawId === "string" && STRICT_OUTBOX_UUID_RE.test(rawId.trim())) {
+          candidateDeliveryIds.add(rawId.trim());
+        }
+      }
+    }
+
+    const deliveryIdArray = [...candidateDeliveryIds];
+    const deliveryStatusMap: Record<OutboxHumanResolutionDecision, "sent" | "pending" | "skipped"> =
+      {
+        mark_sent_confirmed: "sent",
+        requeue_retry: "pending",
+        cancel_skip: "skipped",
+      };
+    const mappedDeliveryStatus = deliveryStatusMap[params.resolution];
+    const deliveryPayloadPatch = JSON.stringify({
+      dispatchPhase: mappedDeliveryStatus,
+      requiresOperatorReconciliation: false,
+      humanResolution,
+    });
+    const deliveryErrorVal =
+      params.resolution === "cancel_skip" ? `operator_cancelled_skip: ${cleanReason}` : null;
+
+    const syncedRes = await client.query<{ id: string }>(
+      `update public.reminder_deliveries d
+          set status = $4,
+              sent_at = case
+                when $4 = 'sent' then coalesce(d.sent_at, now())
+                when $4 = 'pending' then null
+                else d.sent_at
+              end,
+              error = $5,
+              claim_token = null,
+              payload = coalesce(d.payload, '{}'::jsonb) || $6::jsonb
+        where (
+                (cardinality($1::uuid[]) > 0 and d.id = any($1::uuid[]))
+                or coalesce(d.payload->>'outboxId', '') = $2
+                or coalesce(d.payload->>'outboxIdempotencyKey', '') = $3
+              )
+          and d.status in ('delivery_uncertain', 'failed', 'claiming', 'pending')
+        returning d.id::text as id`,
+      [
+        deliveryIdArray,
+        row.id,
+        row.idempotency_key,
+        mappedDeliveryStatus,
+        deliveryErrorVal,
+        deliveryPayloadPatch,
+      ],
+    );
+
+    const syncedDeliveryIds = syncedRes.rows.map((r) => r.id);
+
+    const auditId = await audit(client, {
+      actor: actorId,
+      action: "resolve_outbox_delivery",
+      entityTable: "notification_outbox",
+      entityId: row.id,
+      before: {
+        status: row.status,
+        last_error: row.last_error,
+        attempt_count: row.attempt_count,
+        provider_message_ids: row.provider_message_ids ?? [],
+      },
+      after: {
+        status: nextStatus,
+        resolution: params.resolution,
+        reason: cleanReason,
+        actor_role: params.actorRole,
+        synced_reminder_delivery_ids: syncedDeliveryIds,
+      },
+    });
+
+    await client.query("commit");
+
+    return {
+      outboxId: row.id,
+      previousStatus: row.status,
+      nextStatus,
+      resolution: params.resolution,
+      syncedDeliveryIds,
+      auditId,
+    };
+  } catch (err) {
+    await client.query("rollback").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /* ── Stateful Operational Incidents (`public.ops_incidents` + JSON fallback) ──────────────── */

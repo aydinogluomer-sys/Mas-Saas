@@ -1,0 +1,165 @@
+{
+  "schema_version": "mas-f6.4-reminders-and-operator-channels-evidence-v1",
+  "metadata": {
+    "phase": "F6",
+    "feature": "F6.4",
+    "title": "Hatırlatma ve Operatör Kanalları — Telegram/E-posta Kanal Yönetişimi & Yetkili Canary Kuralı, G07 Europe/Istanbul Gece Yarısı Zamanlaması, Outbox SENDING Çiti, delivery_uncertain İnsan Çözüm Masası, Test Kanalı Gönderim Makbuzu, DEC-F04-01 Çoklu-Döviz / G02 BLANK != ZERO Korumaları ve CSG-04 Tüzel Kişilik Yalıtımı",
+    "executed_at": "2026-12-06T23:23:00+03:00",
+    "base_sha": "62e79c64ca6c2829b5de1162e40ecf893207c2d2",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "disposable_db_name": "mas_radar_f64_verify",
+    "disposable_db_port": 55464,
+    "post_drop_pg_database_count": 0,
+    "scratch_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F6.3-assistant-and-decision-facts.md",
+      "scripts/phase6b-verify.ts",
+      "scripts/phase25-verify.ts",
+      "scripts/boundary-verify.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/reminders/transport.ts",
+      "src/lib/reminders/rules.ts",
+      "src/lib/reminders/outbox.ts",
+      "src/lib/reminders/engine.ts",
+      "src/app/(dashboard)/insights/reminders/actions.ts",
+      "src/app/(dashboard)/insights/reminders/page.tsx",
+      "tests/reminders/f64-reminders-outbox-and-channels.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F6.4-reminders-and-operator-channels.json",
+      "docs/release-evidence/pr-2026-11-28/F6.4-reminders-and-operator-channels.md"
+    ],
+    "untouched_protected_paths": [
+      "supabase/migrations/0001..0125",
+      "src/lib/authz/matrix.ts",
+      "scripts/boundary-verify.ts",
+      "scripts/phase18-verify.ts",
+      "scripts/phase25-verify.ts",
+      "scripts/phase6b-verify.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts"
+    ]
+  },
+  "status": "PASS",
+  "host_channel_governance_measurement": {
+    "helper": "src/lib/reminders/transport.ts#getReminderChannelGovernancePosture",
+    "secret_values_logged_or_recorded": false,
+    "real_external_egress_in_tests": 0,
+    "real_channel_policy": "authorized_canary_only",
+    "default_isolated_runtime": {
+      "telegram_configured": false,
+      "email_configured": false,
+      "sms_configured": false,
+      "whatsapp_configured": false,
+      "effective_badge": "Kanal Yönetişimi: Kapalı Devre Test / Dry-Run Modu"
+    },
+    "target_host_dotenv_local_boolean_posture": {
+      "scanned_files": [".env.example", ".env.local"],
+      "telegram_bot_token_defined_in_dotenv": true,
+      "telegram_chat_id_defined_in_dotenv": true,
+      "email_api_url_defined_in_dotenv": false,
+      "email_to_defined_in_dotenv": false,
+      "email_api_key_defined_in_dotenv": false,
+      "sms_api_url_defined_in_dotenv": false,
+      "whatsapp_api_url_defined_in_dotenv": false,
+      "governance_note": "Hedef iş istasyonu .env.local dosyasında yalnız boolean varlık kontrolü yapıldı (0 gizli değer okundu/loglandı): Telegram kanalı yapılandırılmış (canary/allowlist kapılı), E-posta/SMS/WhatsApp kanalları pasif (skipped_unconfigured). Tüm yerel test ve doğrulama koşularında createTestReceiptTransport / mockTransport kullanılarak gerçek dış ağa 0 istek gönderildi."
+    }
+  },
+  "defects_closed": [
+    {
+      "id": "F64-DEF-01",
+      "location": "src/lib/reminders/outbox.ts, src/app/(dashboard)/insights/reminders/actions.ts & src/app/(dashboard)/insights/reminders/page.tsx",
+      "summary": "`delivery_uncertain`, `dead_letter` ve `failed_retryable` outbox kayıtları için tam işlem bütünlüklü insan çözüm akışı (`resolveOutboxDeliveryByHuman`, `listOutboxDeliveries`, `loadOutboxStatusCounts`, `resolveOutboxDeliveryAction`) ve `/insights/reminders` İnsan Çözüm Masası eklendi; `permanent_config_failure` / `permission_failure` (`HTTP 400` / yetkisiz alıcı) hatalarının doğrudan `dead_letter` durumuna geçmesi sağlandı.",
+      "invariant_proved": "Ağ zaman aşımında (`TimeoutError` / `AbortError`) kayıt `SENDING` çitiyle `delivery_uncertain` olur ve sonraki koşularda körlemesine otomatik tekrar = `0` kalır; yetkili operatör (`finance_operator`/`finance_manager`/`admin`) en az 5 karakter gerekçeyle tek DB transaction içinde (`SELECT ... FOR UPDATE` + `matches_active_legal_entity` + `rowCount === 1`) `mark_sent_confirmed` (`sent`), `requeue_retry` (`pending` -> tek kontrollü gönderim) veya `cancel_skip` (`skipped`) kararı verir; ilişkili `reminder_deliveries` satırı senkron güncellenir ve `audit_logs` (`resolve_outbox_delivery`) kaydı düşülür."
+    },
+    {
+      "id": "F64-DEF-02",
+      "location": "src/lib/reminders/transport.ts, src/lib/reminders/engine.ts & src/app/(dashboard)/insights/reminders/page.tsx",
+      "summary": "`sendTransactionalEmail` içinde zaman aşımı / soket kopması durumunda `uncertainOutcome: true` (`delivery_uncertain`) sınıflandırması, `429` `Retry-After` ayrıştırması, `providerMessageId` makbuz çıkarımı ve IBAN/token maskelemesi tamamlandı; Folio HTML şablonunda maskeli IBAN yıldızlarını (`TR** **** ...`) bozan markdown kalınlaştırma regex'i düzeltildi; sıfır dış ağ çıkışlı `createTestReceiptTransport` / `probeReminderTestChannel` ve `getReminderChannelGovernancePosture` eklendi.",
+      "invariant_proved": "Hem Telegram hem E-posta test kanalı makbuzları (`providerMessageId`) sıfır dış ağ çıkışıyla üretilir; ham Türk IBAN'ları (`TR** **** **** **** **** **XX`) ve bot/bearer jetonları (`bot[REDACTED]`) hem düz metinde hem Folio HTML çıktısında eksiksiz maskelenir; yetkisiz Telegram `chat_id` hedefleri HTTP çağrısı yapılmadan `permission_failure` ile reddedilir."
+    },
+    {
+      "id": "F64-DEF-03",
+      "location": "src/lib/reminders/rules.ts, src/lib/reminders/engine.ts & src/app/(dashboard)/insights/reminders/page.tsx",
+      "summary": "`DEC-F04-01` ve `G02 BLANK != ZERO` kapsamında tüm hedef yükleyicilere (`payment_instances`, `invoices`, `checks`, `loan_installments`, `promise_to_pay`) para birimi (`currency`) ve `invoices` için `payable_amount IS NULL AND gross_amount IS NULL -> NULL` koruması eklendi; `loadEscalationRadarSummary`, `buildReminderMessage`, `buildReminderDigestHtml` ve `thresholdPasses` çoklu-dövize duyarlı hale getirildi.",
+      "invariant_proved": "60.000 TRY + 8.000 USD + 5.500 EUR + 3.000 GBP açık vade setinde `knownAmountTry === 60.000 TL` (`76.500 TL` asla üretilmez), `foreignTotalsByCurrency = { USD: 8000, EUR: 5500, GBP: 3000 }`, mesajlarda yabancı para kalemler kendi döviz koduyla (`8.000 USD`, `5.500 EUR`, `3.000 GBP`) ve `amount IS NULL` kalemler `'tutar eksik'` / `'TUTAR EKSİK'` olarak gösterilir (`0 TL` asla üretilmez)."
+    },
+    {
+      "id": "F64-DEF-04",
+      "location": "src/lib/reminders/engine.ts & src/lib/reminders/outbox.ts",
+      "summary": "`CSG-04` tüzel kişilik yalıtımı kapsamında `notification_outbox` (`legal_entity_id` otomatik damgalama + RLS), `reminder_deliveries` (`payload.legalEntityId` + hedef tablo RLS varlık doğrulaması) ve `reminders` (`audit_logs` sahiplik izi + `matches_active_legal_entity`) katmanları izole edildi.",
+      "invariant_proved": "`MAS-SUB` operatörü `MAS-HQ` kurallarını, bekleyen/gönderilen teslimatlarını, eskalasyon kovalarını ve `delivery_uncertain` outbox kayıtlarını göremez (`0` sızıntı), `toggleReminderRule` / `resolveOutboxDeliveryByHuman` denemelerinde `DomainError('NOT_FOUND')` alır ve `MAS-SUB` `dispatchPending` çağrısı `MAS-HQ` bekleyen kayıtlarına dokunmaz."
+    }
+  ],
+  "gates": [
+    {
+      "name": "isolated_pg16_migrations",
+      "command": "tsx scripts/db/migrate.ts (on 127.0.0.1:55464 / mas_radar_f64_verify)",
+      "exit_code": 0,
+      "summary": "125/125 migrasyon EMPTY veritabanına başarıyla uygulandı; post-drop pg_database count = 0, scratch kümesi tamamen silindi."
+    },
+    {
+      "name": "f64_comprehensive_suite_live_pg16",
+      "command": "vitest run tests/reminders/f64-reminders-outbox-and-channels.test.ts (as low-privilege mas_radar_app on 127.0.0.1:55464)",
+      "exit_code": 0,
+      "tests_passed": 8,
+      "tests_total": 8
+    },
+    {
+      "name": "phase6b_real_workbook_reminder_verify",
+      "command": "tsx scripts/phase6b-verify.ts (on 127.0.0.1:55464 / mas_radar_f64_verify)",
+      "exit_code": 0,
+      "summary": "6 aktif kural, 57 açık instance, 22 ayrık kademe planlama, tekrar taramada 0 duplicate, konsolide özet gönderim ve 0 mali tablo mutasyonu doğrulandı."
+    },
+    {
+      "name": "phase25_collections_and_channels_verify",
+      "command": "tsx scripts/phase25-verify.ts (on 127.0.0.1:55464 / mas_radar_f64_verify)",
+      "exit_code": 0,
+      "assertions_passed": 52,
+      "assertions_total": 52
+    },
+    {
+      "name": "unit_chaos_and_readonly_get_regressions",
+      "command": "vitest run src/lib/reminders/rules.test.ts tests/remediation/agent06-telegram-idempotency.test.ts tests/remediation/agent07-incident-lifecycle.test.ts tests/ops/notification-crash-chaos.test.ts tests/perf/phase03-readonly-get-pages.test.ts",
+      "exit_code": 0,
+      "tests_passed": 67,
+      "tests_total": 67
+    },
+    {
+      "name": "boundary_and_phase18_audit_verify",
+      "command": "tsx scripts/boundary-verify.ts && tsx scripts/phase18-verify.ts",
+      "exit_code": 0,
+      "summary": "8/8 boundary kontrolü (engine.ts ve outbox.ts içinde 0 process.env / 0 fetch) ve tekil audit() / Zod sınır kuralları PASS."
+    },
+    {
+      "name": "eslint_zero_warnings",
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <7 F6.4 files>",
+      "exit_code": 0,
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "name": "typescript_typecheck",
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 0,
+      "errors": 0
+    },
+    {
+      "name": "secret_exposure_scan",
+      "command": "tsx scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "summary": "Self-test 8/8 + 5/5 PASS; 0 forbidden tracked files, 0 secret/IBAN leaks."
+    },
+    {
+      "name": "testsprite",
+      "status": "NOT_RUN",
+      "reason": "docs/production-readiness-plan.md §2.6 ve AGENTS.md uyarınca finans verili yerel RFC1918 çalışma alanı kamuya açık dış test hizmetine açılmaz."
+    }
+  ],
+  "residuals": []
+}

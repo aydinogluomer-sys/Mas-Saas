@@ -10,10 +10,12 @@ import { DomainError } from "@/lib/domain-error";
 import {
   dispatchPending,
   ensureDefaultMaturityRules,
+  probeReminderTestChannel,
   scheduleReminders,
   toggleReminderRule,
   upsertReminderRule,
 } from "@/lib/reminders/engine";
+import { resolveOutboxDeliveryByHuman } from "@/lib/reminders/outbox";
 import { sendCounterpartyReminder, transportFor } from "@/lib/reminders/transport";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import { formObject, parseOrThrow } from "@/lib/validation";
@@ -61,8 +63,88 @@ export async function dispatchRemindersAction(): Promise<void> {
   const pool = getPool();
   const res = await dispatchPending(pool, transportFor, istanbulDateISO());
   revalidatePath(PAGE);
-  const note = `Gönderim tamamlandı: ${res.sent} gönderildi, ${res.failed} başarısız, ${res.skipped} atlandı.`;
+  const uncertainPart =
+    (res.uncertain ?? 0) > 0
+      ? `, ${res.uncertain} belirsiz (insan çözümü bekliyor)`
+      : "";
+  const note = `Gönderim tamamlandı: ${res.sent} gönderildi, ${res.failed} başarısız${uncertainPart}, ${res.skipped} atlandı.`;
   redirect(`${PAGE}?result=${encodeURIComponent(note)}`);
+}
+
+const resolveOutboxFormSchema = z.object({
+  outboxId: z.string().trim().min(1, "Outbox bildirim kimliği gerekli."),
+  resolution: z.enum(["mark_sent_confirmed", "requeue_retry", "cancel_skip"]),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Manuel çözüm gerekçesi en az 5 karakter olmalıdır.")
+    .max(1000, "Manuel çözüm gerekçesi en fazla 1000 karakter olabilir."),
+});
+
+const RESOLUTION_LABEL_TR: Record<
+  "mark_sent_confirmed" | "requeue_retry" | "cancel_skip",
+  string
+> = {
+  mark_sent_confirmed: "Karşı tarafa ulaştığı teyit edildi (sent)",
+  requeue_retry: "Kontrollü yeniden gönderim için kuyruğa alındı (pending)",
+  cancel_skip: "Manuel iptal / atlama olarak kapatıldı (skipped)",
+};
+
+export async function resolveOutboxDeliveryAction(formData: FormData): Promise<void> {
+  const session = await requireReminderOperator("update").catch((e) => fail(e));
+  let summaryNote = "";
+  try {
+    const parsed = parseOrThrow(
+      resolveOutboxFormSchema,
+      formObject(formData),
+      "Belirsiz gönderim insan çözümü",
+    );
+    const res = await resolveOutboxDeliveryByHuman(getPool(), {
+      outboxId: parsed.outboxId,
+      resolution: parsed.resolution,
+      reason: parsed.reason,
+      actorId: session.id,
+      actorRole: session.role,
+    });
+    const syncPart =
+      res.syncedDeliveryIds.length > 0
+        ? ` · ${res.syncedDeliveryIds.length} teslimat satırı senkron güncellendi`
+        : "";
+    summaryNote = `Outbox kaydı çözümlendi (${res.previousStatus} → ${res.nextStatus}): ${RESOLUTION_LABEL_TR[res.resolution]}${syncPart}.`;
+  } catch (e) {
+    fail(e);
+  }
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?result=${encodeURIComponent(summaryNote)}`);
+}
+
+const testChannelProbeSchema = z.object({
+  channel: z.enum(["telegram", "email"]),
+  note: z.string().trim().max(300).optional(),
+});
+
+export async function runTestChannelProbeAction(formData: FormData): Promise<void> {
+  const session = await requireReminderOperator("update").catch((e) => fail(e));
+  let probeNote = "";
+  try {
+    const parsed = parseOrThrow(
+      testChannelProbeSchema,
+      formObject(formData),
+      "Test kanalı gönderim makbuzu",
+    );
+    const res = await probeReminderTestChannel(getPool(), {
+      channel: parsed.channel,
+      actorId: session.id,
+      actorRole: session.role,
+      note: parsed.note || undefined,
+    });
+    const chLabel = res.channel === "telegram" ? "Telegram" : "HTML E-posta";
+    probeNote = `${chLabel} test kanalı makbuzu üretildi (sıfır dış ağ çıkışı · makbuz: ${res.providerMessageId} · durum: ${res.status}).`;
+  } catch (e) {
+    fail(e);
+  }
+  revalidatePath(PAGE);
+  redirect(`${PAGE}?result=${encodeURIComponent(probeNote)}`);
 }
 
 const ruleFormSchema = z.object({

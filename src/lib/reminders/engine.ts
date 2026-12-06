@@ -5,9 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import type { AppRole } from "@/lib/authz/matrix";
 import { computeObligationAmounts } from "@/lib/contracts/remediation-contracts";
 import { DomainError } from "@/lib/domain-error";
-import { moneyOrNull } from "@/lib/money";
+import { decimal, money, moneyOrNull, zero } from "@/lib/money";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import { parseOrThrow } from "@/lib/validation";
 import {
@@ -18,6 +19,7 @@ import {
   eligibleDeliveries,
   ESCALATION_BUCKET_LABELS,
   matchesReminderOffset,
+  normalizeReminderCurrency,
   resolveReminderAmounts,
   scheduledForDate,
   thresholdPasses,
@@ -35,11 +37,14 @@ import {
   finalizeOutboxSendingOutcome,
   prepareOutboxSendingIntent,
   recoverStaleOutboxClaims,
+  type OutboxStatus,
   type PreparedOutboxSendingIntent,
 } from "./outbox";
 import {
+  createTestReceiptTransport,
   emailTransport,
   redactBotToken,
+  scrubSensitiveTelegramText,
   transportFor,
   type DeliveryResult,
   type Transport,
@@ -60,12 +65,90 @@ export const LOAN_INSTALLMENT_REMINDER_STATUSES: ReadonlySet<string> = new Set([
   "late",
 ]);
 
+const REMINDER_RULE_ENTITY_ISOLATION_SQL = `
+  public.matches_active_legal_entity((
+    select coalesce(
+             al.legal_entity_id,
+             case
+               when (al.after_data->>'legal_entity_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+               then (al.after_data->>'legal_entity_id')::uuid
+               else null
+             end
+           )
+      from public.audit_logs al
+     where al.entity_table = 'reminders'
+       and al.entity_id = r.id
+       and al.action in ('upsert_reminder_rule', 'seed_maturity_reminder_rule')
+     order by al.created_at desc, al.id desc
+     limit 1
+  ))
+`;
+
+const REMINDER_DELIVERY_ENTITY_ISOLATION_SQL = `
+  (
+    case
+      when (d.payload->>'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then public.matches_active_legal_entity((d.payload->>'legalEntityId')::uuid)
+      else (
+        (d.entity_table = 'payment_instances' and exists (select 1 from public.payment_instances x where x.id = d.entity_id))
+        or (d.entity_table = 'invoices' and exists (select 1 from public.invoices x where x.id = d.entity_id))
+        or (d.entity_table = 'checks' and exists (select 1 from public.checks x where x.id = d.entity_id))
+        or (d.entity_table = 'loan_installments' and exists (
+             select 1
+               from public.loan_installments li
+               join public.loans ln on ln.id = li.loan_id
+              where li.id = d.entity_id
+           ))
+        or (d.entity_table = 'promise_to_pay' and exists (
+             select 1
+               from public.promise_to_pay p
+               left join public.invoices inv on inv.id = p.invoice_id
+              where p.id = d.entity_id
+                and (p.invoice_id is null or inv.id is not null)
+                and public.matches_active_legal_entity(inv.legal_entity_id)
+           ))
+        or (d.entity_table = 'covenant_records' and exists (
+             select 1
+               from public.covenant_records cr
+               left join public.credit_facilities cf on cf.id = cr.facility_id
+               left join public.loans ln on ln.id = cr.loan_id
+              where cr.id = d.entity_id
+                and (cr.facility_id is null or cf.id is not null)
+                and (cr.loan_id is null or ln.id is not null)
+                and public.matches_active_legal_entity(coalesce(cf.legal_entity_id, ln.legal_entity_id))
+           ))
+      )
+    end
+  )
+`;
+
+async function readActiveLegalEntityId(db: Pick<Pool, "query">): Promise<string | null> {
+  try {
+    const res = await db.query<{ le_id: string | null }>(
+      `select public.current_legal_entity_id()::text as le_id`,
+    );
+    const raw = res.rows[0]?.le_id;
+    return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loadActiveRules(pool: Pool): Promise<ReminderRule[]> {
-  const r = await pool.query(
-    `select id, name, target_kind, offset_days, channel, min_amount, is_active
-     from public.reminders where is_active = true
-     order by target_kind asc, offset_days desc, channel asc`,
-  );
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const r = activeEntityId
+    ? await pool.query(
+        `select r.id, r.name, r.target_kind, r.offset_days, r.channel, r.min_amount, r.is_active
+           from public.reminders r
+          where r.is_active = true
+            and ${REMINDER_RULE_ENTITY_ISOLATION_SQL}
+          order by r.target_kind asc, r.offset_days desc, r.channel asc`,
+      )
+    : await pool.query(
+        `select id, name, target_kind, offset_days, channel, min_amount, is_active
+         from public.reminders where is_active = true
+         order by target_kind asc, offset_days desc, channel asc`,
+      );
   return r.rows.map((x) => ({
     id: x.id, name: x.name, targetKind: x.target_kind, offsetDays: x.offset_days,
     channel: x.channel, minAmount: moneyOrNull(x.min_amount), isActive: x.is_active,
@@ -73,11 +156,19 @@ export async function loadActiveRules(pool: Pool): Promise<ReminderRule[]> {
 }
 
 export async function loadAllRules(pool: Pool): Promise<ReminderRule[]> {
-  const r = await pool.query(
-    `select id, name, target_kind, offset_days, channel, min_amount, is_active
-     from public.reminders
-     order by is_active desc, target_kind asc, offset_days desc, channel asc`,
-  );
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const r = activeEntityId
+    ? await pool.query(
+        `select r.id, r.name, r.target_kind, r.offset_days, r.channel, r.min_amount, r.is_active
+           from public.reminders r
+          where ${REMINDER_RULE_ENTITY_ISOLATION_SQL}
+          order by r.is_active desc, r.target_kind asc, r.offset_days desc, r.channel asc`,
+      )
+    : await pool.query(
+        `select id, name, target_kind, offset_days, channel, min_amount, is_active
+         from public.reminders
+         order by is_active desc, target_kind asc, offset_days desc, channel asc`,
+      );
   return r.rows.map((x) => ({
     id: x.id,
     name: x.name,
@@ -115,8 +206,22 @@ export async function upsertReminderRule(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    const activeEntityId = await readActiveLegalEntityId(client);
     let ruleId: string;
     if (input.id) {
+      if (activeEntityId) {
+        const ownCheck = await client.query<{ id: string }>(
+          `select r.id
+             from public.reminders r
+            where r.id = $1
+              and ${REMINDER_RULE_ENTITY_ISOLATION_SQL}
+            limit 1`,
+          [input.id],
+        );
+        if ((ownCheck.rowCount ?? 0) === 0) {
+          throw new DomainError("NOT_FOUND", "Güncellenecek hatırlatma kuralı bulunamadı.");
+        }
+      }
       const dup = await client.query<{ id: string }>(
         `select id from public.reminders
           where target_kind = $1 and offset_days = $2 and channel = $3 and id <> $4
@@ -154,6 +259,24 @@ export async function upsertReminderRule(
       }
       ruleId = upd.rows[0].id;
     } else {
+      if (activeEntityId) {
+        const foreignConflict = await client.query<{ id: string; visible: boolean }>(
+          `select r.id,
+                  (${REMINDER_RULE_ENTITY_ISOLATION_SQL}) as visible
+             from public.reminders r
+            where r.target_kind = $1
+              and r.offset_days = $2
+              and r.channel = $3
+            limit 1`,
+          [input.targetKind, input.offsetDays, input.channel],
+        );
+        if ((foreignConflict.rowCount ?? 0) > 0 && !foreignConflict.rows[0]?.visible) {
+          throw new DomainError(
+            "CONFLICT",
+            "Aynı hedef türü, gün farkı ve kanal kombinasyonu başka bir tüzel kişilik kuralı tarafından kullanılıyor.",
+          );
+        }
+      }
       const ins = await client.query<{ id: string }>(
         `insert into public.reminders
            (name, target_kind, offset_days, channel, min_amount, is_active)
@@ -190,6 +313,7 @@ export async function upsertReminderRule(
         channel: input.channel,
         min_amount: input.minAmount ?? null,
         is_active: input.isActive,
+        ...(activeEntityId ? { legal_entity_id: activeEntityId } : {}),
       },
     });
     await client.query("commit");
@@ -216,13 +340,23 @@ export async function toggleReminderRule(
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const upd = await client.query<{ id: string; is_active: boolean }>(
-      `update public.reminders
-          set is_active = coalesce($2::boolean, not is_active)
-        where id = $1
-        returning id, is_active`,
-      [input.id, input.isActive ?? null],
-    );
+    const activeEntityId = await readActiveLegalEntityId(client);
+    const upd = activeEntityId
+      ? await client.query<{ id: string; is_active: boolean }>(
+          `update public.reminders r
+              set is_active = coalesce($2::boolean, not r.is_active)
+            where r.id = $1
+              and ${REMINDER_RULE_ENTITY_ISOLATION_SQL}
+            returning r.id, r.is_active`,
+          [input.id, input.isActive ?? null],
+        )
+      : await client.query<{ id: string; is_active: boolean }>(
+          `update public.reminders
+              set is_active = coalesce($2::boolean, not is_active)
+            where id = $1
+            returning id, is_active`,
+          [input.id, input.isActive ?? null],
+        );
     if ((upd.rowCount ?? 0) === 0) {
       throw new DomainError("NOT_FOUND", "Hatırlatma kuralı bulunamadı.");
     }
@@ -232,7 +366,10 @@ export async function toggleReminderRule(
       action: "toggle_reminder_rule",
       entityTable: "reminders",
       entityId: row.id,
-      after: { is_active: row.is_active },
+      after: {
+        is_active: row.is_active,
+        ...(activeEntityId ? { legal_entity_id: activeEntityId } : {}),
+      },
     });
     await client.query("commit");
     return { id: row.id, isActive: Boolean(row.is_active) };
@@ -354,6 +491,13 @@ function normalizeOptionalId(val: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizeOptionalCurrency(val: unknown): string | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim().toUpperCase();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function safeMoneyOrNull(val: unknown): number | null {
   if (val == null) return null;
   if (typeof val === "number" || typeof val === "string") return moneyOrNull(val);
@@ -425,8 +569,9 @@ export async function loadPaymentTargets(
   const r = await pool.query(
     `select i.id, coalesce(p.name,'(silinmiş kalem)') as name,
             to_char(i.due_date,'YYYY-MM-DD') as due_date, i.amount,
+            coalesce(to_jsonb(i)->>'currency', to_jsonb(p)->>'currency') as currency,
             to_jsonb(i)->>'paid_amount' as paid_amount,
-            to_jsonb(i)->>'legal_entity_id' as legal_entity_id,
+            coalesce(to_jsonb(i)->>'legal_entity_id', to_jsonb(p)->>'legal_entity_id') as legal_entity_id,
             i.status,
             po.name as owner, pr.name as provider, i.risk_reasons
      from public.payment_instances i
@@ -444,6 +589,7 @@ export async function loadPaymentTargets(
       entityId: x.id,
       name: x.name,
       dueDate: x.due_date,
+      currency: normalizeOptionalCurrency(x.currency),
       amount: amounts.amount,
       originalAmount: amounts.originalAmount,
       paidAmount: amounts.paidAmount,
@@ -470,7 +616,11 @@ export async function loadInvoiceTargets(
             coalesce(pa.name, v.invoice_no, '(cari yok)') ||
             coalesce(' (' || v.invoice_no || ')', '') as name,
             to_char(v.due_date,'YYYY-MM-DD') as due_date,
-            greatest(0, coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount,0), coalesce(v.paid_amount,0))) as amount,
+            case
+              when v.payable_amount is null and v.gross_amount is null then null
+              else greatest(0, coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount,0), coalesce(v.paid_amount,0)))
+            end as amount,
+            to_jsonb(v)->>'currency' as currency,
             to_jsonb(v)->>'legal_entity_id' as legal_entity_id,
             v.status,
             pa.name as owner,
@@ -496,6 +646,7 @@ export async function loadInvoiceTargets(
       entityId: x.id as string,
       name: x.name as string,
       dueDate,
+      currency: normalizeOptionalCurrency(x.currency),
       amount: moneyOrNull(x.amount),
       status: x.status as string,
       owner: (x.owner as string | null) ?? null,
@@ -514,6 +665,7 @@ export async function loadCovenantTargets(
   horizonDays = 60,
 ): Promise<ReminderTarget[]> {
   try {
+    const activeEntityId = await readActiveLegalEntityId(pool);
     const r = await pool.query(
       `with cov_due as (
          select cr.id,
@@ -532,7 +684,15 @@ export async function loadCovenantTargets(
                 )::date as next_due_date,
                 coalesce(cr.last_test_result, 'not_tested') as test_status,
                 coalesce(cfp.name, ln.lender) as provider,
-                to_jsonb(cr)->>'legal_entity_id' as legal_entity_id
+                coalesce(
+                  to_jsonb(cr)->>'legal_entity_id',
+                  to_jsonb(cf)->>'legal_entity_id',
+                  to_jsonb(ln)->>'legal_entity_id'
+                ) as legal_entity_id,
+                (cr.facility_id is null or cf.id is not null) as facility_visible,
+                (cr.loan_id is null or ln.id is not null) as loan_visible,
+                cf.legal_entity_id as cf_le_id,
+                ln.legal_entity_id as ln_le_id
            from public.covenant_records cr
            left join public.credit_facilities cf on cf.id = cr.facility_id
            left join public.parties cfp on cfp.id = cf.lender_party_id
@@ -546,8 +706,13 @@ export async function loadCovenantTargets(
               provider,
               legal_entity_id
          from cov_due
-        where next_due_date between ($1::date - $2::int) and ($1::date + $3::int)
-           or test_status = 'breached'`,
+        where (next_due_date between ($1::date - $2::int) and ($1::date + $3::int)
+               or test_status = 'breached')
+          ${
+            activeEntityId
+              ? "and facility_visible and loan_visible and public.matches_active_legal_entity(coalesce(cf_le_id, ln_le_id))"
+              : ""
+          }`,
       [todayISO, lookbackDays, horizonDays],
     );
     return r.rows.map((x) => {
@@ -578,24 +743,44 @@ export async function loadPromiseTargets(
   lookbackDays = 1,
   horizonDays = 7,
 ): Promise<ReminderTarget[]> {
-  const r = await pool.query(
-    `select p.id, pa.name as name,
-            to_char(p.promised_date,'YYYY-MM-DD') as due_date,
-            p.promised_amount as amount,
-            to_jsonb(p)->>'legal_entity_id' as legal_entity_id,
-            p.status, pa.name as owner
-     from public.promise_to_pay p
-     join public.parties pa on pa.id = p.party_id
-     where p.status = 'pending'
-       and p.promised_date between ($1::date - $2::int) and ($1::date + $3::int)`,
-    [todayISO, lookbackDays, horizonDays],
-  );
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const r = activeEntityId
+    ? await pool.query(
+        `select p.id, pa.name as name,
+                to_char(p.promised_date,'YYYY-MM-DD') as due_date,
+                p.promised_amount as amount,
+                to_jsonb(p)->>'currency' as currency,
+                coalesce(to_jsonb(p)->>'legal_entity_id', to_jsonb(inv)->>'legal_entity_id') as legal_entity_id,
+                p.status, pa.name as owner
+         from public.promise_to_pay p
+         join public.parties pa on pa.id = p.party_id
+         left join public.invoices inv on inv.id = p.invoice_id
+         where p.status = 'pending'
+           and p.promised_date between ($1::date - $2::int) and ($1::date + $3::int)
+           and (p.invoice_id is null or inv.id is not null)
+           and public.matches_active_legal_entity(inv.legal_entity_id)`,
+        [todayISO, lookbackDays, horizonDays],
+      )
+    : await pool.query(
+        `select p.id, pa.name as name,
+                to_char(p.promised_date,'YYYY-MM-DD') as due_date,
+                p.promised_amount as amount,
+                to_jsonb(p)->>'currency' as currency,
+                to_jsonb(p)->>'legal_entity_id' as legal_entity_id,
+                p.status, pa.name as owner
+         from public.promise_to_pay p
+         join public.parties pa on pa.id = p.party_id
+         where p.status = 'pending'
+           and p.promised_date between ($1::date - $2::int) and ($1::date + $3::int)`,
+        [todayISO, lookbackDays, horizonDays],
+      );
   return r.rows.map((x) => {
     const target: EngineReminderTarget = {
       entityTable: "promise_to_pay",
       entityId: x.id,
       name: x.name,
       dueDate: x.due_date,
+      currency: normalizeOptionalCurrency(x.currency),
       amount: moneyOrNull(x.amount),
       status: x.status,
       owner: x.owner,
@@ -624,6 +809,7 @@ export async function loadCheckTargets(
             ) as name,
             to_char(c.maturity_date, 'YYYY-MM-DD') as due_date,
             coalesce(c.amount, abs(c.signed_amount)) as amount,
+            to_jsonb(c)->>'currency' as currency,
             to_jsonb(c)->>'legal_entity_id' as legal_entity_id,
             c.status,
             coalesce(pr.name, py.name) as owner,
@@ -646,6 +832,7 @@ export async function loadCheckTargets(
       entityId: x.id as string,
       name: x.name as string,
       dueDate,
+      currency: normalizeOptionalCurrency(x.currency),
       amount: moneyOrNull(x.amount),
       status: x.status as string,
       owner: (x.owner as string | null) ?? null,
@@ -674,6 +861,7 @@ export async function loadLoanInstallmentTargets(
                  else li.amount end as amount,
             li.amount as original_amount,
             li.paid_amount,
+            coalesce(to_jsonb(li)->>'currency', to_jsonb(l)->>'currency') as currency,
             to_jsonb(l)->>'legal_entity_id' as legal_entity_id,
             li.status,
             lp.name as provider
@@ -697,6 +885,7 @@ export async function loadLoanInstallmentTargets(
       entityId: x.id as string,
       name: x.name as string,
       dueDate,
+      currency: normalizeOptionalCurrency(x.currency),
       amount: amounts.amount,
       originalAmount: amounts.originalAmount,
       paidAmount: amounts.paidAmount,
@@ -739,7 +928,7 @@ export function eligibleMaturityDeliveries(
 
       if (!matchesReminderOffset(rule.offsetDays, target.dueDate, todayISO)) continue;
       const resolved = resolveReminderAmounts(target);
-      if (!thresholdPasses(rule.minAmount, resolved.outstandingAmount)) continue;
+      if (!thresholdPasses(rule.minAmount, resolved.outstandingAmount, target.currency)) continue;
 
       const fireDate =
         rule.offsetDays >= 0 ? todayISO : scheduledForDate(target.dueDate, rule.offsetDays);
@@ -771,15 +960,35 @@ export async function scheduleReminders(pool: Pool, todayISO = istanbulDateISO()
   const hasAnyOverdueRule = rules.some((r) => r.offsetDays < 0);
   const overdueLookback = hasAnyOverdueRule ? Math.max(3650, maxPastOffset) : maxPastOffset;
 
-  const [paymentTargets, invoiceTargets, promiseTargets, checkTargets, loanInstallmentTargets, covenantTargets] =
-    await Promise.all([
-      loadPaymentTargets(pool, todayISO, overdueLookback, maxFutureOffset),
-      loadInvoiceTargets(pool, todayISO, overdueLookback, maxFutureOffset),
-      loadPromiseTargets(pool, todayISO, overdueLookback, maxFutureOffset),
-      loadCheckTargets(pool, todayISO, overdueLookback, maxFutureOffset),
-      loadLoanInstallmentTargets(pool, todayISO, overdueLookback, maxFutureOffset),
-      loadCovenantTargets(pool, todayISO, overdueLookback, maxFutureOffset),
-    ]);
+  const [
+    activeEntityId,
+    paymentTargets,
+    invoiceTargets,
+    promiseTargets,
+    checkTargets,
+    loanInstallmentTargets,
+    covenantTargets,
+  ] = await Promise.all([
+    readActiveLegalEntityId(pool),
+    loadPaymentTargets(pool, todayISO, overdueLookback, maxFutureOffset),
+    loadInvoiceTargets(pool, todayISO, overdueLookback, maxFutureOffset),
+    loadPromiseTargets(pool, todayISO, overdueLookback, maxFutureOffset),
+    loadCheckTargets(pool, todayISO, overdueLookback, maxFutureOffset),
+    loadLoanInstallmentTargets(pool, todayISO, overdueLookback, maxFutureOffset),
+    loadCovenantTargets(pool, todayISO, overdueLookback, maxFutureOffset),
+  ]);
+
+  const allTargets = [
+    ...paymentTargets,
+    ...invoiceTargets,
+    ...promiseTargets,
+    ...checkTargets,
+    ...loanInstallmentTargets,
+    ...covenantTargets,
+  ] as EngineReminderTarget[];
+  const entityByTargetKey = new Map<string, string | null>(
+    allTargets.map((t) => [`${t.entityTable}:${t.entityId}`, t.legalEntityId ?? activeEntityId]),
+  );
 
   const baseEligible = eligibleDeliveries(
     rules,
@@ -798,6 +1007,12 @@ export async function scheduleReminders(pool: Pool, todayISO = istanbulDateISO()
   try {
     await client.query("begin");
     for (const d of eligible) {
+      const targetEntityId = entityByTargetKey.get(`${d.entityTable}:${d.entityId}`) ?? activeEntityId;
+      const payloadObj: Record<string, unknown> = {
+        message: d.message,
+        escalationBucket: d.escalationBucket,
+        ...(targetEntityId ? { legalEntityId: targetEntityId } : {}),
+      };
       const res = await client.query(
         `insert into public.reminder_deliveries
            (reminder_id, entity_table, entity_id, scheduled_for, status, payload)
@@ -808,7 +1023,7 @@ export async function scheduleReminders(pool: Pool, todayISO = istanbulDateISO()
           d.entityTable,
           d.entityId,
           d.scheduledFor,
-          JSON.stringify({ message: d.message, escalationBucket: d.escalationBucket }),
+          JSON.stringify(payloadObj),
         ],
       );
       inserted += res.rowCount ?? 0;
@@ -828,6 +1043,10 @@ export interface EscalationRadarBucketSummary {
   label: string;
   count: number;
   knownAmountTry: number;
+  knownTryCount: number;
+  missingAmountCount: number;
+  foreignCount: number;
+  foreignTotalsByCurrency: Record<string, number>;
   items: Array<{
     entityTable: string;
     entityId: string;
@@ -835,6 +1054,7 @@ export interface EscalationRadarBucketSummary {
     dueDate: string;
     daysLate: number;
     amount: number | null;
+    currency?: string | null;
   }>;
 }
 
@@ -860,16 +1080,45 @@ export async function loadEscalationRadarSummary(
   ];
   const grouped = new Map<
     EscalationBucketKey,
-    { count: number; sum: number; items: EscalationRadarBucketSummary["items"] }
-  >(keys.map((k) => [k, { count: 0, sum: 0, items: [] }]));
+    {
+      count: number;
+      sumTry: ReturnType<typeof zero>;
+      knownTryCount: number;
+      missingAmountCount: number;
+      foreignCount: number;
+      foreignSums: Map<string, ReturnType<typeof zero>>;
+      items: EscalationRadarBucketSummary["items"];
+    }
+  >(
+    keys.map((k) => [
+      k,
+      {
+        count: 0,
+        sumTry: zero(),
+        knownTryCount: 0,
+        missingAmountCount: 0,
+        foreignCount: 0,
+        foreignSums: new Map(),
+        items: [],
+      },
+    ]),
+  );
 
   for (const t of all) {
     const b = classifyEscalationBucket(t.dueDate, todayISO);
     const entry = grouped.get(b)!;
     entry.count += 1;
     const effectiveAmount = resolveReminderAmounts(t).outstandingAmount;
-    if (effectiveAmount != null && Number.isFinite(effectiveAmount)) {
-      entry.sum = Math.round((entry.sum + effectiveAmount) * 100) / 100;
+    const ccy = normalizeReminderCurrency(t.currency);
+    if (effectiveAmount == null || !Number.isFinite(effectiveAmount)) {
+      entry.missingAmountCount += 1;
+      if (ccy !== "TRY") entry.foreignCount += 1;
+    } else if (ccy === "TRY") {
+      entry.sumTry = entry.sumTry.plus(decimal(effectiveAmount));
+      entry.knownTryCount += 1;
+    } else {
+      entry.foreignCount += 1;
+      entry.foreignSums.set(ccy, (entry.foreignSums.get(ccy) ?? zero()).plus(decimal(effectiveAmount)));
     }
     entry.items.push({
       entityTable: t.entityTable,
@@ -878,17 +1127,26 @@ export async function loadEscalationRadarSummary(
       dueDate: t.dueDate,
       daysLate: daysOverdue(t.dueDate, todayISO),
       amount: effectiveAmount,
+      currency: t.currency,
     });
   }
 
   return keys.map((k) => {
     const g = grouped.get(k)!;
     g.items.sort((a, b) => b.daysLate - a.daysLate || (b.amount ?? 0) - (a.amount ?? 0));
+    const foreignTotalsByCurrency: Record<string, number> = {};
+    for (const [ccy, acc] of g.foreignSums.entries()) {
+      foreignTotalsByCurrency[ccy] = money(acc);
+    }
     return {
       bucket: k,
       label: ESCALATION_BUCKET_LABELS[k],
       count: g.count,
-      knownAmountTry: g.sum,
+      knownAmountTry: money(g.sumTry),
+      knownTryCount: g.knownTryCount,
+      missingAmountCount: g.missingAmountCount,
+      foreignCount: g.foreignCount,
+      foreignTotalsByCurrency,
       items: g.items.slice(0, 6),
     };
   });
@@ -955,8 +1213,9 @@ async function loadLiveTargetsForPending(
               coalesce(p.name, '(silinmiş kalem)') as name,
               to_char(i.due_date, 'YYYY-MM-DD') as due_date,
               i.amount,
+              coalesce(to_jsonb(i)->>'currency', to_jsonb(p)->>'currency') as currency,
               to_jsonb(i)->>'paid_amount' as paid_amount,
-              to_jsonb(i)->>'legal_entity_id' as legal_entity_id,
+              coalesce(to_jsonb(i)->>'legal_entity_id', to_jsonb(p)->>'legal_entity_id') as legal_entity_id,
               i.status,
               po.name as owner,
               pr.name as provider,
@@ -978,6 +1237,7 @@ async function loadLiveTargetsForPending(
         entityId: x.id as string,
         name: x.name as string,
         dueDate: x.due_date as string,
+        currency: normalizeOptionalCurrency(x.currency),
         amount: amounts.amount,
         originalAmount: amounts.originalAmount,
         paidAmount: amounts.paidAmount,
@@ -1004,6 +1264,7 @@ async function loadLiveTargetsForPending(
               ) as name,
               to_char(c.maturity_date, 'YYYY-MM-DD') as due_date,
               coalesce(c.amount, abs(c.signed_amount)) as amount,
+              to_jsonb(c)->>'currency' as currency,
               to_jsonb(c)->>'legal_entity_id' as legal_entity_id,
               c.status,
               coalesce(pr.name, py.name) as owner,
@@ -1026,6 +1287,7 @@ async function loadLiveTargetsForPending(
         entityId: x.id as string,
         name: x.name as string,
         dueDate,
+        currency: normalizeOptionalCurrency(x.currency),
         amount: moneyOrNull(x.amount),
         status: x.status as string,
         owner: (x.owner as string | null) ?? null,
@@ -1049,6 +1311,7 @@ async function loadLiveTargetsForPending(
                    else li.amount end as amount,
               li.amount as original_amount,
               li.paid_amount,
+              coalesce(to_jsonb(li)->>'currency', to_jsonb(l)->>'currency') as currency,
               to_jsonb(l)->>'legal_entity_id' as legal_entity_id,
               li.status,
               lp.name as provider
@@ -1072,6 +1335,7 @@ async function loadLiveTargetsForPending(
         entityId: x.id as string,
         name: x.name as string,
         dueDate,
+        currency: normalizeOptionalCurrency(x.currency),
         amount: amounts.amount,
         originalAmount: amounts.originalAmount,
         paidAmount: amounts.paidAmount,
@@ -1093,7 +1357,11 @@ async function loadLiveTargetsForPending(
               coalesce(pa.name, v.invoice_no, '(cari yok)') ||
               coalesce(' (' || v.invoice_no || ')', '') as name,
               to_char(v.due_date, 'YYYY-MM-DD') as due_date,
-              greatest(0, coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0))) as amount,
+              case
+                when v.payable_amount is null and v.gross_amount is null then null
+                else greatest(0, coalesce(v.payable_amount, v.gross_amount) - greatest(coalesce(v.allocated_amount, 0), coalesce(v.paid_amount, 0)))
+              end as amount,
+              to_jsonb(v)->>'currency' as currency,
               to_jsonb(v)->>'legal_entity_id' as legal_entity_id,
               v.status,
               pa.name as owner,
@@ -1118,6 +1386,7 @@ async function loadLiveTargetsForPending(
         entityId: x.id as string,
         name: x.name as string,
         dueDate,
+        currency: normalizeOptionalCurrency(x.currency),
         amount: moneyOrNull(x.amount),
         status: x.status as string,
         owner: (x.owner as string | null) ?? null,
@@ -1130,26 +1399,48 @@ async function loadLiveTargetsForPending(
 
   const ptpIds = [...(idsByTable.get("promise_to_pay") ?? [])];
   if (ptpIds.length > 0) {
-    const res = await pool.query(
-      `select p.id::text as id,
-              pa.name as name,
-              to_char(p.promised_date, 'YYYY-MM-DD') as due_date,
-              p.promised_amount as amount,
-              to_jsonb(p)->>'legal_entity_id' as legal_entity_id,
-              p.status,
-              pa.name as owner
-         from public.promise_to_pay p
-         join public.parties pa on pa.id = p.party_id
-        where p.id = any($1::uuid[])
-          and p.status = 'pending'`,
-      [ptpIds],
-    );
+    const activeEntityId = await readActiveLegalEntityId(pool);
+    const res = activeEntityId
+      ? await pool.query(
+          `select p.id::text as id,
+                  pa.name as name,
+                  to_char(p.promised_date, 'YYYY-MM-DD') as due_date,
+                  p.promised_amount as amount,
+                  to_jsonb(p)->>'currency' as currency,
+                  coalesce(to_jsonb(p)->>'legal_entity_id', to_jsonb(inv)->>'legal_entity_id') as legal_entity_id,
+                  p.status,
+                  pa.name as owner
+             from public.promise_to_pay p
+             join public.parties pa on pa.id = p.party_id
+             left join public.invoices inv on inv.id = p.invoice_id
+            where p.id = any($1::uuid[])
+              and p.status = 'pending'
+              and (p.invoice_id is null or inv.id is not null)
+              and public.matches_active_legal_entity(inv.legal_entity_id)`,
+          [ptpIds],
+        )
+      : await pool.query(
+          `select p.id::text as id,
+                  pa.name as name,
+                  to_char(p.promised_date, 'YYYY-MM-DD') as due_date,
+                  p.promised_amount as amount,
+                  to_jsonb(p)->>'currency' as currency,
+                  to_jsonb(p)->>'legal_entity_id' as legal_entity_id,
+                  p.status,
+                  pa.name as owner
+             from public.promise_to_pay p
+             join public.parties pa on pa.id = p.party_id
+            where p.id = any($1::uuid[])
+              and p.status = 'pending'`,
+          [ptpIds],
+        );
     for (const x of res.rows) {
       out.set(`promise_to_pay:${x.id as string}`, {
         entityTable: "promise_to_pay",
         entityId: x.id as string,
         name: x.name as string,
         dueDate: x.due_date as string,
+        currency: normalizeOptionalCurrency(x.currency),
         amount: moneyOrNull(x.amount),
         status: x.status as string,
         owner: (x.owner as string | null) ?? null,
@@ -1729,6 +2020,9 @@ async function recordOutboxOutcomeSafe(
         );
       }
     } else {
+      const isPermanent =
+        outcome.failureKind === "permanent_config_failure" ||
+        outcome.failureKind === "permission_failure";
       const retrySec =
         typeof outcome.retryAfterSeconds === "number" &&
         Number.isFinite(outcome.retryAfterSeconds) &&
@@ -1737,14 +2031,19 @@ async function recordOutboxOutcomeSafe(
           : 300;
       await pool.query(
         `update public.notification_outbox
-            set status = case when attempt_count + 1 >= max_attempts then 'dead_letter' else 'failed_retryable' end,
+            set status = case when $4::boolean or attempt_count + 1 >= max_attempts then 'dead_letter' else 'failed_retryable' end,
                 attempt_count = attempt_count + 1,
                 next_retry_at = now() + ($3::int * interval '1 second'),
                 last_error = $2,
                 claim_token = null,
                 updated_at = now()
           where idempotency_key = $1`,
-        [entry.idempotencyKey, redactBotToken(outcome.error ?? "bilinmeyen hata"), retrySec],
+        [
+          entry.idempotencyKey,
+          redactBotToken(outcome.error ?? "bilinmeyen hata"),
+          retrySec,
+          isPermanent,
+        ],
       );
     }
   } catch (err) {
@@ -1771,6 +2070,7 @@ interface ClaimedDeliveryRow {
 async function claimPendingDeliveriesAtomic(
   pool: Pool,
   todayISO: string,
+  activeEntityId: string | null = null,
 ): Promise<ClaimedDeliveryRow[]> {
   try {
     await recoverStaleOutboxClaims(pool, 10);
@@ -1780,32 +2080,59 @@ async function claimPendingDeliveriesAtomic(
     }
   }
 
+  const entityDeliveryFilter = activeEntityId ? `and ${REMINDER_DELIVERY_ENTITY_ISOLATION_SQL}` : "";
+
   let postSendingUncertainRecovered = 0;
   try {
     // F-08: Stale claims that ALREADY entered `dispatchPhase = 'sending'` MUST transition
     // atomically to `'delivery_uncertain'` (NEVER back to `'pending'`, preventing duplicate sends).
-    const uncertainRes = await pool.query(
-      `update public.reminder_deliveries
-          set status = 'delivery_uncertain',
-              claim_token = null,
-              error = coalesce(error, 'crash_window_after_sending_started: operator_reconciliation_required'),
-              payload = coalesce(payload, '{}'::jsonb) || '{"dispatchPhase":"delivery_uncertain","requiresOperatorReconciliation":true}'::jsonb
-        where status = 'claiming'
-          and claimed_at < now() - interval '10 minutes'
-          and coalesce(payload->>'dispatchPhase', '') = 'sending'`,
-    );
+    const uncertainRes = activeEntityId
+      ? await pool.query(
+          `update public.reminder_deliveries d
+              set status = 'delivery_uncertain',
+                  claim_token = null,
+                  error = coalesce(d.error, 'crash_window_after_sending_started: operator_reconciliation_required'),
+                  payload = coalesce(d.payload, '{}'::jsonb) || '{"dispatchPhase":"delivery_uncertain","requiresOperatorReconciliation":true}'::jsonb
+            where d.status = 'claiming'
+              and d.claimed_at < now() - interval '10 minutes'
+              and coalesce(d.payload->>'dispatchPhase', '') = 'sending'
+              ${entityDeliveryFilter}`,
+        )
+      : await pool.query(
+          `update public.reminder_deliveries
+              set status = 'delivery_uncertain',
+                  claim_token = null,
+                  error = coalesce(error, 'crash_window_after_sending_started: operator_reconciliation_required'),
+                  payload = coalesce(payload, '{}'::jsonb) || '{"dispatchPhase":"delivery_uncertain","requiresOperatorReconciliation":true}'::jsonb
+            where status = 'claiming'
+              and claimed_at < now() - interval '10 minutes'
+              and coalesce(payload->>'dispatchPhase', '') = 'sending'`,
+        );
     postSendingUncertainRecovered = uncertainRes.rowCount ?? 0;
 
     // Only pre-send stale claims (`dispatchPhase <> 'sending'`, zero external send initiated) recover to `'pending'`.
-    await pool.query(
-      `update public.reminder_deliveries
-          set status = 'pending',
-              claim_token = null,
-              payload = coalesce(payload, '{}'::jsonb) || '{"dispatchPhase":"pending"}'::jsonb
-        where status = 'claiming'
-          and claimed_at < now() - interval '10 minutes'
-          and coalesce(payload->>'dispatchPhase', '') <> 'sending'`,
-    );
+    if (activeEntityId) {
+      await pool.query(
+        `update public.reminder_deliveries d
+            set status = 'pending',
+                claim_token = null,
+                payload = coalesce(d.payload, '{}'::jsonb) || '{"dispatchPhase":"pending"}'::jsonb
+          where d.status = 'claiming'
+            and d.claimed_at < now() - interval '10 minutes'
+            and coalesce(d.payload->>'dispatchPhase', '') <> 'sending'
+            ${entityDeliveryFilter}`,
+      );
+    } else {
+      await pool.query(
+        `update public.reminder_deliveries
+            set status = 'pending',
+                claim_token = null,
+                payload = coalesce(payload, '{}'::jsonb) || '{"dispatchPhase":"pending"}'::jsonb
+          where status = 'claiming'
+            and claimed_at < now() - interval '10 minutes'
+            and coalesce(payload->>'dispatchPhase', '') <> 'sending'`,
+      );
+    }
   } catch (err) {
     if (!isLegacyClaimingUnsupportedError(err)) throw err;
   }
@@ -1821,6 +2148,7 @@ async function claimPendingDeliveriesAtomic(
            from public.reminder_deliveries d
           where d.status = 'pending'
             and d.scheduled_for <= $1::date
+            ${entityDeliveryFilter}
           order by d.scheduled_for asc, d.id asc
           for update skip locked
        )
@@ -1898,6 +2226,9 @@ export async function dispatchPending(
   transportOrResolver: TransportOrResolver = transportFor,
   todayISO = istanbulDateISO(),
 ): Promise<DispatchResult> {
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const entityDeliveryFilter = activeEntityId ? `and ${REMINDER_DELIVERY_ENTITY_ISOLATION_SQL}` : "";
+
   // 1) Expire stale upcoming / due-today deliveries so an August "Bugün ödeme" can NEVER fire in November.
   const expiredRes = await pool.query(
     `update public.reminder_deliveries d
@@ -1907,12 +2238,13 @@ export async function dispatchPending(
       where d.reminder_id = r.id
         and d.status = 'pending'
         and r.offset_days >= 0
-        and d.scheduled_for < ($1::date - 1)`,
+        and d.scheduled_for < ($1::date - 1)
+        ${entityDeliveryFilter}`,
     [todayISO],
   );
   const expiredStaleCount = expiredRes.rowCount ?? 0;
 
-  const claimedRows = await claimPendingDeliveriesAtomic(pool, todayISO);
+  const claimedRows = await claimPendingDeliveriesAtomic(pool, todayISO, activeEntityId);
 
   let sent = 0;
   let failed = 0;
@@ -1959,7 +2291,7 @@ export async function dispatchPending(
       liveTarget !== undefined &&
       resolvedAmounts !== null &&
       rule.isActive &&
-      thresholdPasses(rule.minAmount, resolvedAmounts.outstandingAmount) &&
+      thresholdPasses(rule.minAmount, resolvedAmounts.outstandingAmount, liveTarget.currency) &&
       (rule.offsetDays < 0
         ? matchesReminderOffset(rule.offsetDays, liveTarget.dueDate, todayISO)
         : liveTarget.dueDate >= todayISO &&
@@ -2016,6 +2348,7 @@ export async function dispatchPending(
         entityId: liveTarget.entityId,
         name: liveTarget.name,
         dueDate: liveTarget.dueDate,
+        currency: liveTarget.currency,
         amount: liveTarget.amount,
         originalAmount: liveTarget.originalAmount,
         paidAmount: liveTarget.paidAmount,
@@ -2069,6 +2402,12 @@ export async function dispatchPending(
         ...[...channelItems.map((c) => c.idempotencyKey)].sort(),
       ]);
 
+      const distinctEntityIds = [
+        ...new Set(channelItems.map((c) => c.legalEntityId).filter((x): x is string => Boolean(x))),
+      ];
+      const batchLegalEntityId =
+        distinctEntityIds.length === 1 ? distinctEntityIds[0] : activeEntityId;
+
       const batchEntry: OutboxIntentEntryInput = {
         channel,
         idempotencyKey: batchKey,
@@ -2079,6 +2418,7 @@ export async function dispatchPending(
           itemCount: channelItems.length,
           deliveryIds: channelItems.map((c) => c.deliveryId),
         },
+        legalEntityId: batchLegalEntityId,
       };
 
       // Pre-send durable intent #1: batch outbox key
@@ -2202,9 +2542,12 @@ export async function dispatchPending(
           failed += 1;
           uncertain += 1;
         } else {
+          const isPermanent =
+            result.failureKind === "permanent_config_failure" ||
+            result.failureKind === "permission_failure";
           await markReminderDeliveryStatusStrict(pool, item.deliveryId, "failed", {
             error: redactBotToken(result.error ?? "bilinmeyen hata"),
-            payload: { dispatchPhase: "failed_retryable" },
+            payload: { dispatchPhase: isPermanent ? "dead_letter" : "failed_retryable" },
             claimToken: item.claimToken,
           });
           failed += 1;
@@ -2294,9 +2637,12 @@ export async function dispatchPending(
         failed += 1;
         uncertain += 1;
       } else {
+        const isPermanent =
+          result.failureKind === "permanent_config_failure" ||
+          result.failureKind === "permission_failure";
         await markReminderDeliveryStatusStrict(pool, item.deliveryId, "failed", {
           error: redactBotToken(result.error ?? "bilinmeyen hata"),
-          payload: { dispatchPhase: "failed_retryable" },
+          payload: { dispatchPhase: isPermanent ? "dead_letter" : "failed_retryable" },
           claimToken: item.claimToken,
         });
         failed += 1;
@@ -2316,6 +2662,8 @@ export async function dispatchPending(
 /* ── read-side for /reminders ── */
 
 export async function loadDeliveries(pool: Pool) {
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const entityWhere = activeEntityId ? `where ${REMINDER_DELIVERY_ENTITY_ISOLATION_SQL}` : "";
   const r = await pool.query(
     `select d.id, r.name as rule_name, r.offset_days, r.target_kind, r.channel,
             d.entity_table, d.entity_id,
@@ -2347,6 +2695,7 @@ export async function loadDeliveries(pool: Pool) {
      left join public.promise_to_pay ptp on ptp.id = d.entity_id and d.entity_table = 'promise_to_pay'
      left join public.parties ptp_p on ptp_p.id = ptp.party_id
      left join public.covenant_records cov on cov.id = d.entity_id and d.entity_table = 'covenant_records'
+     ${entityWhere}
      order by d.scheduled_for desc, d.status`,
   );
   return r.rows as Array<{
@@ -2361,21 +2710,175 @@ export async function loadDeliveries(pool: Pool) {
     status: string;
     sent_at: string | null;
     error: string | null;
-    payload: { message?: string } | null;
+    payload: {
+      message?: string;
+      providerMessageId?: string | null;
+      providerMessageIds?: string[];
+      dispatchPhase?: string;
+    } | null;
     target_name: string;
   }>;
 }
 
 export async function deliveryCounts(pool: Pool) {
-  const r = await pool.query(
-    `select status, count(*)::int as n from public.reminder_deliveries group by status`,
-  );
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const r = activeEntityId
+    ? await pool.query(
+        `select d.status, count(*)::int as n
+           from public.reminder_deliveries d
+          where ${REMINDER_DELIVERY_ENTITY_ISOLATION_SQL}
+          group by d.status`,
+      )
+    : await pool.query(
+        `select status, count(*)::int as n from public.reminder_deliveries group by status`,
+      );
   const m = new Map(r.rows.map((x) => [x.status, x.n]));
   return {
     pending: m.get("pending") ?? 0,
+    claiming: m.get("claiming") ?? 0,
     sent: m.get("sent") ?? 0,
     failed: m.get("failed") ?? 0,
     skipped: m.get("skipped") ?? 0,
     uncertain: m.get("delivery_uncertain") ?? 0,
+  };
+}
+
+const TEST_PROBE_ROLES: ReadonlySet<AppRole> = new Set([
+  "finance_operator",
+  "finance_manager",
+  "admin",
+]);
+
+export interface ProbeReminderTestChannelParams {
+  channel: "telegram" | "email";
+  actorId: string;
+  actorRole: AppRole;
+  note?: string;
+}
+
+export interface ProbeReminderTestChannelResult {
+  outboxId: string;
+  channel: "telegram" | "email";
+  status: OutboxStatus;
+  providerMessageId: string;
+  maskedTarget: string;
+  renderedHtml: string | null;
+  scrubbedMessage: string;
+}
+
+/**
+ * Executes a zero-egress dry-run / canary test probe through the durable outbox pipeline
+ * (`prepareOutboxSendingIntent` -> `SENDING` fence -> `createTestReceiptTransport` ->
+ * `finalizeOutboxSendingOutcome` -> append-only `audit_logs` receipt).
+ * Never sends real external network traffic.
+ */
+export async function probeReminderTestChannel(
+  pool: Pool,
+  params: ProbeReminderTestChannelParams,
+): Promise<ProbeReminderTestChannelResult> {
+  if (!TEST_PROBE_ROLES.has(params.actorRole)) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Test kanalı gönderim makbuzu üretmek için finans operatörü veya yönetici yetkisi gerekir.",
+    );
+  }
+  if (params.channel !== "telegram" && params.channel !== "email") {
+    throw new DomainError("VALIDATION", "Test kanalı yalnız 'telegram' veya 'email' olabilir.");
+  }
+
+  const activeEntityId = await readActiveLegalEntityId(pool);
+  const nowISO = new Date().toISOString();
+  const todayTrt = istanbulDateISO();
+  const cleanNote = params.note ? scrubSensitiveTelegramText(params.note.trim()) : null;
+  const idempotencyKey = computeNotificationIdempotencyKey([
+    "test_channel_canary_probe",
+    params.channel,
+    activeEntityId ?? "default",
+    params.actorId,
+    randomUUID(),
+  ]);
+
+  const bodyText =
+    params.channel === "telegram"
+      ? [
+          `<b>MAS Nakit Radar — Test Kanalı Gönderim Makbuzu</b>`,
+          `Tarih (Europe/Istanbul): <code>${todayTrt}</code>`,
+          `Kanal: <code>telegram (dry-run canary)</code>`,
+          cleanNote ? `Not: ${cleanNote}` : `Durum: Outbox SENDING çiti ve makbuz doğrulaması başarılı.`,
+        ].join("\n")
+      : [
+          `MAS Nakit Radar — Test Kanalı Gönderim Makbuzu (${todayTrt})`,
+          cleanNote || "HTML E-posta folyo şablonu ve outbox makbuz zinciri sıfır dış ağ çıkışıyla doğrulandı.",
+        ].join("\n\n");
+
+  const prepared = await prepareOutboxSendingIntent(pool, {
+    stream: "reminder_digest",
+    channel: params.channel,
+    recipientTarget: `test-canary:${params.channel}`,
+    idempotencyKey,
+    subject:
+      params.channel === "email"
+        ? `MAS Nakit Radar — Test Kanalı Makbuzu (${todayTrt})`
+        : null,
+    bodyText,
+    bodyFormat: params.channel === "telegram" ? "html" : "plain",
+    metadata: {
+      testChannelProbe: true,
+      probedAtISO: nowISO,
+      probedBy: params.actorId,
+    },
+    legalEntityId: activeEntityId,
+  });
+
+  if (!prepared.outboxId || !prepared.claimToken) {
+    throw new DomainError("CONFLICT", "Test kanalı outbox niyeti oluşturulamadı.");
+  }
+
+  const testTransport = createTestReceiptTransport(params.channel, {
+    receiptPrefix: "canary-probe-rcpt",
+    targetLabel: `test-canary:${params.channel}`,
+  });
+
+  const delivery = await testTransport.send(bodyText, {
+    ...(params.channel === "telegram" ? { parseMode: "HTML" as const } : {}),
+    ...(params.channel === "email"
+      ? { subject: `MAS Nakit Radar — Test Kanalı Makbuzu (${todayTrt})` }
+      : {}),
+  });
+
+  const finalStatus = await finalizeOutboxSendingOutcome(pool, {
+    outboxId: prepared.outboxId,
+    claimToken: prepared.claimToken,
+    idempotencyKey,
+    delivery,
+  });
+
+  const receipt = testTransport.receipts[0];
+  const providerMessageId =
+    receipt?.providerMessageId ??
+    (typeof delivery.providerMessageId === "string" ? delivery.providerMessageId : "canary-rcpt");
+
+  await audit(pool, {
+    actor: params.actorId,
+    action: "probe_reminder_test_channel",
+    entityTable: "notification_outbox",
+    entityId: prepared.outboxId,
+    after: {
+      channel: params.channel,
+      status: finalStatus,
+      provider_message_id: providerMessageId,
+      mode: "dry_run_canary_zero_egress",
+      ...(activeEntityId ? { legal_entity_id: activeEntityId } : {}),
+    },
+  });
+
+  return {
+    outboxId: prepared.outboxId,
+    channel: params.channel,
+    status: finalStatus,
+    providerMessageId,
+    maskedTarget: receipt?.maskedTarget ?? `test-canary:${params.channel}`,
+    renderedHtml: receipt?.renderedHtml ?? null,
+    scrubbedMessage: receipt?.scrubbedMessage ?? bodyText,
   };
 }

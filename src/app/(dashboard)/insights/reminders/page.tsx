@@ -13,11 +13,22 @@ import { Badge, type Tone } from "@/components/ui/badge";
 import { fmtTL, Num, Panel } from "@/components/ui/panel";
 import { EmptyState, KpiCard, PageHeader, TableShell } from "@/components/ui/shell";
 import { getPool } from "@/lib/db";
+import { foreignNote } from "@/lib/currency-policy";
 import { decimal, money } from "@/lib/money";
-import { deliveryCounts, loadAllRules, loadDeliveries, loadEscalationRadarSummary } from "@/lib/reminders/engine";
+import {
+  deliveryCounts,
+  loadAllRules,
+  loadDeliveries,
+  loadEscalationRadarSummary,
+} from "@/lib/reminders/engine";
+import { listOutboxDeliveries, loadOutboxStatusCounts } from "@/lib/reminders/outbox";
+import { formatReminderCurrencyAmount } from "@/lib/reminders/rules";
+import { getReminderChannelGovernancePosture } from "@/lib/reminders/transport";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import {
   dispatchRemindersAction,
+  resolveOutboxDeliveryAction,
+  runTestChannelProbeAction,
   scheduleRemindersAction,
   sendMultiChannelCounterpartyReminderAction,
   toggleReminderRuleAction,
@@ -28,13 +39,21 @@ export const dynamic = "force-dynamic";
 
 const STATUS_TONE: Record<string, Tone> = {
   pending: "amber",
+  claiming: "blue",
   sent: "green",
+  delivery_uncertain: "amber",
+  failed_retryable: "amber",
+  dead_letter: "red",
   failed: "red",
   skipped: "neutral",
 };
 const STATUS_LABEL: Record<string, string> = {
   pending: "bekleyen",
+  claiming: "gönderiliyor (SENDING)",
   sent: "gönderildi",
+  delivery_uncertain: "belirsiz · çözüm bekliyor",
+  failed_retryable: "geçici hata (yeniden denenecek)",
+  dead_letter: "kalıcı hata (dead-letter)",
   failed: "başarısız",
   skipped: "atlandı",
 };
@@ -75,18 +94,37 @@ export default async function RemindersPage({
 
   const pool = getPool();
   const today = istanbulDateISO();
-  const [counts, deliveries, rules, escalationBuckets] = await Promise.all([
+  const [
+    counts,
+    deliveries,
+    rules,
+    escalationBuckets,
+    outboxCounts,
+    outboxDeliveries,
+    channelGovernance,
+  ] = await Promise.all([
     deliveryCounts(pool),
     loadDeliveries(pool),
     loadAllRules(pool),
     loadEscalationRadarSummary(pool, today),
+    loadOutboxStatusCounts(pool),
+    listOutboxDeliveries(pool, { limit: 30 }),
+    getReminderChannelGovernancePosture(),
   ]);
   const selectedRule = sp.editRule ? rules.find((r) => r.id === sp.editRule) ?? null : null;
   const activeRuleCount = rules.filter((r) => r.isActive).length;
+  const unresolvedOutboxItems = outboxDeliveries.filter(
+    (o) =>
+      o.status === "delivery_uncertain" ||
+      o.status === "dead_letter" ||
+      o.status === "failed_retryable",
+  );
+  const uncertainTotalCount = Math.max(counts.uncertain, outboxCounts.delivery_uncertain);
 
   // Teslimat Başarı Halkası & Eskalasyon Kademeleri Sütunları (EditorialDonutChartSvg + AgingBucketsBarSvg)
-  const attemptedDeliveries = counts.sent + counts.failed;
-  const totalDeliveries = counts.sent + counts.pending + counts.failed + counts.skipped;
+  const attemptedDeliveries = counts.sent + counts.failed + counts.uncertain;
+  const totalDeliveries =
+    counts.sent + counts.pending + counts.failed + counts.skipped + counts.uncertain;
   const deliverySuccessPct =
     attemptedDeliveries > 0
       ? Number(decimal(counts.sent).times(100).div(attemptedDeliveries).round(1).toFixed(1))
@@ -109,6 +147,18 @@ export default async function RemindersPage({
       sublabel: "Gönderim kuyruğunda",
       tone: "warn",
     },
+    ...(counts.uncertain > 0
+      ? [
+          {
+            key: "deliv-uncertain",
+            label: "Belirsiz (SENDING)",
+            value: counts.uncertain,
+            formattedValue: `${counts.uncertain} adet`,
+            sublabel: "İnsan çözümü bekliyor",
+            tone: "warn" as const,
+          },
+        ]
+      : []),
     {
       key: "deliv-failed",
       label: "Başarısız",
@@ -122,7 +172,7 @@ export default async function RemindersPage({
       label: "Atlandı",
       value: counts.skipped,
       formattedValue: `${counts.skipped} adet`,
-      sublabel: "Kanal yapılandırılmadı",
+      sublabel: "Kanal yapılandırılmadı / elendi",
       tone: "neutral",
     },
   ];
@@ -131,18 +181,33 @@ export default async function RemindersPage({
     upcoming: "Vadesi Yaklaşan",
     overdue_1_7: "1–7 Gün Gecikmiş",
     overdue_8_30: "8–30 Gün İhtar",
-    overdue_30_plus: "30+ Gün Hukuki Eskalasyon",
+    overdue_30_plus: "31+ Gün Üst Eskalasyon (İç İnceleme)",
   };
 
   const escalationTotalTry = money(
     escalationBuckets.reduce((acc, b) => acc.plus(b.knownAmountTry), decimal(0)),
+  );
+  const escalationTotalKnownTryCount = escalationBuckets.reduce(
+    (acc, b) => acc + b.knownTryCount,
+    0,
+  );
+  const escalationTotalMissingCount = escalationBuckets.reduce(
+    (acc, b) => acc + b.missingAmountCount,
+    0,
+  );
+  const escalationTotalForeignCount = escalationBuckets.reduce(
+    (acc, b) => acc + b.foreignCount,
+    0,
   );
 
   const escalationAgingBuckets: AgingBucketItem[] = escalationBuckets.map((b) => ({
     key: `esc-${b.bucket}`,
     label: ESCALATION_SHORT_LABEL[b.bucket] ?? b.label,
     amount: b.knownAmountTry,
-    formattedAmount: fmtTL(b.knownAmountTry),
+    formattedAmount:
+      b.knownTryCount === 0 && b.missingAmountCount > 0 && b.foreignCount === 0
+        ? "TUTAR EKSİK"
+        : fmtTL(b.knownAmountTry),
     count: b.count,
     tone:
       b.bucket === "upcoming"
@@ -158,6 +223,7 @@ export default async function RemindersPage({
 
   const KTONE: Record<string, "neg" | "pos" | "warn" | "neutral"> = {
     failed: "neg",
+    uncertain: "warn",
     sent: "pos",
     pending: "warn",
     skipped: "neutral",
@@ -173,6 +239,10 @@ export default async function RemindersPage({
               bugün {today}
             </Badge>
             <Badge tone="blue">{activeRuleCount} aktif kural</Badge>
+            <Badge tone={channelGovernance.badgeTone}>{channelGovernance.badgeLabel}</Badge>
+            {uncertainTotalCount > 0 && (
+              <Badge tone="amber">{uncertainTotalCount} belirsiz iletim (çözüm bekliyor)</Badge>
+            )}
             {counts.failed > 0 && <Badge tone="red">{counts.failed} başarısız</Badge>}
             {counts.pending > 0 && <Badge tone="amber">{counts.pending} bekleyen</Badge>}
           </>
@@ -226,13 +296,21 @@ export default async function RemindersPage({
         </div>
       ) : null}
 
-      {/* Compact 4-Card Delivery Status KPI Row */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        {(["pending", "sent", "failed", "skipped"] as const).map((k) => (
+      {/* Compact 5-Card Delivery Status KPI Row */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+        {(
+          [
+            ["pending", "bekleyen", counts.pending],
+            ["sent", "gönderildi", counts.sent],
+            ["uncertain", "belirsiz (SENDING)", uncertainTotalCount],
+            ["failed", "başarısız", counts.failed],
+            ["skipped", "atlandı", counts.skipped],
+          ] as const
+        ).map(([k, label, val]) => (
           <KpiCard
             key={k}
-            label={STATUS_LABEL[k] ?? k}
-            value={<Num>{counts[k]}</Num>}
+            label={label}
+            value={<Num>{val}</Num>}
             tone={KTONE[k]}
             emphasize
           />
@@ -282,21 +360,302 @@ export default async function RemindersPage({
 
         <div className="min-w-0 lg:col-span-6">
           <Panel
-            title="Vade & Hukuki Eskalasyon Kademeleri"
-            subtitle="Yaklaşan, 1–7 gün gecikmiş, 8–30 gün ihtar ve 30+ gün hukuki eskalasyon kovaları (TRY)"
+            title="Vade & Üst Eskalasyon Kademeleri (İç İnceleme)"
+            subtitle="Yaklaşan, 1–7 gün gecikmiş, 8–30 gün ihtar ve 31+ gün üst eskalasyon kovaları (saf TRY; döviz kalemler ayrı)"
             right={
               <span className="tnum font-mono text-[11px] font-semibold text-tone-2">
-                Toplam: {fmtTL(escalationTotalTry)}
+                Toplam:{" "}
+                {escalationTotalKnownTryCount === 0 && escalationTotalMissingCount > 0
+                  ? "TUTAR EKSİK"
+                  : fmtTL(escalationTotalTry)}
+                {escalationTotalForeignCount > 0 ? ` · ${foreignNote(escalationTotalForeignCount)}` : ""}
               </span>
             }
           >
             <AgingBucketsBarSvg
               buckets={escalationAgingBuckets}
-              ariaLabel="Vade ve hukuki eskalasyon kademeleri TRY hacim ve kayıt sayısı sütunları"
+              ariaLabel="Vade ve üst eskalasyon kademeleri TRY hacim ve kayıt sayısı sütunları"
             />
           </Panel>
         </div>
       </div>
+
+      {/* Kanal Yönetişimi, Yetkili Canary Kuralı & Test Kanalı Gönderim Makbuzu */}
+      <Panel
+        title="Kanal Yönetişimi, Yetkili Canary Kuralı & Test Kanalı Gönderim Makbuzu"
+        subtitle="Gerçek dış kanal gönderimleri yalnız izinli alıcı listesi (allowlist) ve yetkili canary onayıyla kabul edilir; doğrulama makbuzları sıfır dış ağ çıkışıyla üretilir."
+        right={<Badge tone={channelGovernance.badgeTone}>{channelGovernance.badgeLabel}</Badge>}
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-tone-2">{channelGovernance.summaryTr}</p>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded border border-line bg-surface-2 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-semibold text-tone-1">Telegram</span>
+                <Badge tone={channelGovernance.telegram.configured ? "amber" : "neutral"}>
+                  {channelGovernance.telegram.configured ? "Canary Kapılı" : "Dry-Run / Tanımsız"}
+                </Badge>
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-tone-3">
+                Hedef: {channelGovernance.telegram.maskedTarget ?? "test-canary:telegram"}
+              </div>
+            </div>
+
+            <div className="rounded border border-line bg-surface-2 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-semibold text-tone-1">HTML E-posta</span>
+                <Badge tone={channelGovernance.email.configured ? "amber" : "neutral"}>
+                  {channelGovernance.email.configured ? "Canary Kapılı" : "Pasif (skipped)"}
+                </Badge>
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-tone-3">
+                Hedef: {channelGovernance.email.maskedTarget ?? "test-canary:email"}
+              </div>
+            </div>
+
+            <div className="rounded border border-line bg-surface-2 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-semibold text-tone-1">SMS</span>
+                <Badge tone={channelGovernance.sms.configured ? "amber" : "neutral"}>
+                  {channelGovernance.sms.configured ? "Canary Kapılı" : "Pasif (skipped)"}
+                </Badge>
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-tone-3">
+                Hedef: {channelGovernance.sms.maskedTarget ?? "—"}
+              </div>
+            </div>
+
+            <div className="rounded border border-line bg-surface-2 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono font-semibold text-tone-1">WhatsApp</span>
+                <Badge tone={channelGovernance.whatsapp.configured ? "amber" : "neutral"}>
+                  {channelGovernance.whatsapp.configured ? "Canary Kapılı" : "Pasif (skipped)"}
+                </Badge>
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-tone-3">
+                Hedef: {channelGovernance.whatsapp.maskedTarget ?? "—"}
+              </div>
+            </div>
+          </div>
+
+          {canManageRules ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-line bg-surface-2 px-3 py-2">
+              <span className="font-mono text-[11px] text-tone-2">
+                Sıfır dış ağ çıkışlı (0 egress) test kanalı makbuzu üret:
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <form action={runTestChannelProbeAction}>
+                  <input type="hidden" name="channel" value="telegram" />
+                  <button
+                    type="submit"
+                    className="button-ghost px-3 py-1 font-mono text-[11px] font-medium"
+                  >
+                    Telegram Test Makbuzu Üret →
+                  </button>
+                </form>
+                <form action={runTestChannelProbeAction}>
+                  <input type="hidden" name="channel" value="email" />
+                  <button
+                    type="submit"
+                    className="button-ghost px-3 py-1 font-mono text-[11px] font-medium"
+                  >
+                    HTML E-posta Test Makbuzu Üret →
+                  </button>
+                </form>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </Panel>
+
+      {/* Outbox Yaşam Döngüsü, Gönderim Makbuzları & delivery_uncertain İnsan Çözüm Masası */}
+      <Panel
+        title="Outbox Yaşam Döngüsü, Gönderim Makbuzları & Belirsiz İletim (delivery_uncertain) İnsan Çözüm Masası"
+        subtitle="SENDING çiti sonrası zaman aşımı veya bağlantı kopmasında kayıt delivery_uncertain olarak mühürlenir ve çift tahsilat/ihbar mesajını önlemek için körlemesine otomatik tekrar gönderilmez."
+        right={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone={outboxCounts.delivery_uncertain > 0 ? "amber" : "green"}>
+              belirsiz: {outboxCounts.delivery_uncertain}
+            </Badge>
+            <Badge tone={outboxCounts.dead_letter > 0 ? "red" : "neutral"}>
+              dead-letter: {outboxCounts.dead_letter}
+            </Badge>
+            <Badge tone="blue">toplam outbox: {outboxCounts.total}</Badge>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+            {(
+              [
+                ["pending", "Bekleyen", outboxCounts.pending, "amber"],
+                ["claiming", "SENDING Çiti", outboxCounts.claiming, "blue"],
+                ["sent", "Gönderildi", outboxCounts.sent, "green"],
+                ["failed_retryable", "Retry Kuyruğu", outboxCounts.failed_retryable, "amber"],
+                ["delivery_uncertain", "Belirsiz İletim", outboxCounts.delivery_uncertain, "amber"],
+                ["dead_letter", "Dead-Letter", outboxCounts.dead_letter, "red"],
+                ["skipped", "Atlandı", outboxCounts.skipped, "neutral"],
+              ] as const
+            ).map(([key, lbl, count, tone]) => (
+              <div
+                key={key}
+                className="rounded border border-line bg-surface-2 px-2.5 py-2 font-mono"
+              >
+                <div className="text-[10px] uppercase tracking-wider text-tone-3">{lbl}</div>
+                <div className="mt-1 flex items-center justify-between">
+                  <span className="text-sm font-semibold text-tone-1">{count}</span>
+                  <Badge tone={tone}>{key}</Badge>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {unresolvedOutboxItems.length > 0 ? (
+            <div className="space-y-2 rounded border border-line bg-surface-2 p-3">
+              <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-tone-1">
+                İnsan Çözümü Bekleyen Outbox Kayıtları ({unresolvedOutboxItems.length})
+              </div>
+              {unresolvedOutboxItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="space-y-2 rounded border border-line bg-surface-1 p-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <Badge tone={STATUS_TONE[item.status] ?? "amber"}>
+                        {STATUS_LABEL[item.status] ?? item.status}
+                      </Badge>
+                      <span>{item.channel}</span>
+                      <span className="text-tone-3">hedef: {item.recipientTargetMasked}</span>
+                      <span className="text-tone-3">
+                        deneme: {item.attemptCount}/{item.maxAttempts}
+                      </span>
+                      {item.providerMessageIds.length > 0 ? (
+                        <Badge tone="blue">makbuz: {item.providerMessageIds.join(", ")}</Badge>
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-[10px] text-tone-3">
+                      {item.uncertainAt ?? item.updatedAt}
+                    </span>
+                  </div>
+                  {item.lastError ? (
+                    <div className="font-mono text-[11px]" style={{ color: "var(--neg)" }}>
+                      Son hata: {item.lastError}
+                    </div>
+                  ) : null}
+
+                  {canManageRules ? (
+                    <form
+                      action={resolveOutboxDeliveryAction}
+                      className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-12"
+                    >
+                      <input type="hidden" name="outboxId" value={item.id} />
+                      <select
+                        name="resolution"
+                        defaultValue="mark_sent_confirmed"
+                        className="field-control font-mono px-2 py-1.5 text-xs sm:col-span-4"
+                      >
+                        <option value="mark_sent_confirmed">
+                          Karşı Tarafa Ulaştı Teyit Edildi (sent)
+                        </option>
+                        <option value="requeue_retry">
+                          Ulaşmadı · Kontrollü Yeniden Kuyrukla (pending)
+                        </option>
+                        <option value="cancel_skip">İptal Et / Manuel Kapat (skipped)</option>
+                      </select>
+                      <input
+                        type="text"
+                        name="reason"
+                        required
+                        minLength={5}
+                        placeholder="Zorunlu çözüm gerekçesi (en az 5 karakter, örn. alıcı teyidi alındı)"
+                        className="field-control px-2.5 py-1.5 text-xs sm:col-span-6"
+                      />
+                      <SubmitButton
+                        pendingLabel="Kaydediliyor…"
+                        className="button-accent px-3 py-1.5 font-mono text-[11px] font-semibold sm:col-span-2"
+                      >
+                        Çözümle
+                      </SubmitButton>
+                    </form>
+                  ) : (
+                    <p className="text-[11px] text-tone-3">
+                      Manuel çözüm kaydı için finans operatörü veya yönetici yetkisi gerekir.
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded border border-line bg-surface-2 px-3 py-2 text-[11px] text-tone-3">
+              Şu anda insan çözümü bekleyen belirsiz (`delivery_uncertain`) veya kalıcı hatalı (`dead_letter`) outbox kaydı bulunmuyor.
+            </div>
+          )}
+
+          {outboxDeliveries.length > 0 ? (
+            <TableShell>
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr
+                    className="border-b font-mono text-[10px] uppercase tracking-wider"
+                    style={{ borderColor: "var(--line)", color: "var(--text-3)" }}
+                  >
+                    <th className="py-1.5 pr-2">Zaman (TRT)</th>
+                    <th className="py-1.5 px-2">Kanal / Hedef</th>
+                    <th className="py-1.5 px-2">Durum / Faz</th>
+                    <th className="py-1.5 px-2">Deneme</th>
+                    <th className="py-1.5 pl-2">Makbuz / Çözüm / Hata</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {outboxDeliveries.slice(0, 12).map((o) => (
+                    <tr
+                      key={o.id}
+                      className="border-b align-top"
+                      style={{ borderColor: "var(--line-faint)", color: "var(--text-1)" }}
+                    >
+                      <td className="py-1.5 pr-2 font-mono text-[11px]">
+                        {o.sentAt ?? o.updatedAt}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-[11px]">
+                        <span className="font-semibold">{o.channel}</span> ·{" "}
+                        <span className="text-tone-3">{o.recipientTargetMasked}</span>
+                      </td>
+                      <td className="py-1.5 px-2">
+                        <Badge tone={STATUS_TONE[o.status] ?? "neutral"}>
+                          {STATUS_LABEL[o.status] ?? o.status}
+                        </Badge>
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-[11px]">
+                        {o.attemptCount}/{o.maxAttempts}
+                      </td>
+                      <td className="py-1.5 pl-2 font-mono text-[11px]">
+                        {o.providerMessageIds.length > 0 ? (
+                          <span className="text-tone-2">
+                            makbuz: {o.providerMessageIds.join(", ")}
+                          </span>
+                        ) : null}
+                        {o.humanResolution ? (
+                          <span className="ml-1 text-tone-2">
+                            [insan çözümü: {o.humanResolution.decision} — {o.humanResolution.reason}]
+                          </span>
+                        ) : null}
+                        {!o.providerMessageIds.length && !o.humanResolution && o.lastError ? (
+                          <span style={{ color: "var(--neg)" }}>{o.lastError}</span>
+                        ) : null}
+                        {!o.providerMessageIds.length && !o.humanResolution && !o.lastError
+                          ? "—"
+                          : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableShell>
+          ) : null}
+        </div>
+      </Panel>
 
       {/* Çok Kanallı Bildirim & Karşı Taraf Vade Hatırlatma Merkezi */}
       <Panel
@@ -463,8 +822,8 @@ export default async function RemindersPage({
       </Panel>
 
       <Panel
-        title="KADEMELİ GECİKME VE HUKUKİ ESKALASYON RADARI"
-        subtitle="Açık faturalar, çek/senetler, ödeme planları, taksitler ve kovenantlar için canlı eskalasyon kovaları"
+        title="KADEMELİ GECİKME VE ÜST ESKALASYON RADARI (İÇ İNCELEME)"
+        subtitle="Açık faturalar, çek/senetler, ödeme planları, taksitler ve kovenantlar için canlı eskalasyon kovaları (TRY ve döviz kırılımı ayrı)"
       >
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {escalationBuckets.map((b) => {
@@ -474,6 +833,8 @@ export default async function RemindersPage({
                 : b.bucket === "overdue_1_7"
                   ? "warn"
                   : "neg";
+            const foreignEntries = Object.entries(b.foreignTotalsByCurrency);
+            const bucketForeignNote = foreignNote(b.foreignCount);
             return (
               <div
                 key={b.bucket}
@@ -489,13 +850,33 @@ export default async function RemindersPage({
                   </Badge>
                 </div>
                 <div className="mt-1 font-mono text-base font-semibold">
-                  {fmtTL(b.knownAmountTry)}
+                  {b.knownTryCount === 0 && b.missingAmountCount > 0 && foreignEntries.length === 0
+                    ? "TUTAR EKSİK"
+                    : fmtTL(b.knownAmountTry)}
                 </div>
+                {foreignEntries.length > 0 ? (
+                  <div className="mt-0.5 font-mono text-[11px] text-tone-2">
+                    +{" "}
+                    {foreignEntries
+                      .map(([ccy, amt]) => formatReminderCurrencyAmount(amt, ccy))
+                      .join(", ")}
+                  </div>
+                ) : null}
+                {bucketForeignNote ? (
+                  <div className="mt-0.5 font-mono text-[10px] text-tone-3">
+                    {bucketForeignNote}
+                  </div>
+                ) : null}
+                {b.missingAmountCount > 0 ? (
+                  <div className="mt-0.5 font-mono text-[10px] text-tone-3">
+                    {b.missingAmountCount} kalemde tutar eksik
+                  </div>
+                ) : null}
                 {b.items.length > 0 ? (
                   <ul className="mt-2 space-y-1 border-t border-line pt-1.5 text-[11px] text-tone-2">
                     {b.items.slice(0, 3).map((it) => (
                       <li key={`${it.entityTable}-${it.entityId}`} className="truncate font-mono">
-                        {it.dueDate} · {it.name}
+                        {it.dueDate} · {it.name} ({formatReminderCurrencyAmount(it.amount, it.currency)})
                       </li>
                     ))}
                   </ul>
@@ -762,7 +1143,12 @@ export default async function RemindersPage({
                     </td>
                     <td className="py-1.5 pl-2 font-mono text-[10px]" style={{ color: "var(--text-3)" }}>
                       {d.status === "sent" ? (
-                        d.sent_at
+                        <span>
+                          {d.sent_at}
+                          {d.payload?.providerMessageId
+                            ? ` · makbuz: ${d.payload.providerMessageId}`
+                            : ""}
+                        </span>
                       ) : d.error ? (
                         <span style={{ color: "var(--neg)" }}>{d.error}</span>
                       ) : (
