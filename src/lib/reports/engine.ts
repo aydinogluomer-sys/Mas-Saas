@@ -5,10 +5,11 @@
 
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { addDaysISO, debtServiceByMonth } from "@/lib/financing/rules";
+import { addDaysISO } from "@/lib/financing/rules";
+import { isReportingCurrency } from "@/lib/currency-policy";
 import { loadDecisionFacts } from "@/lib/facts/engine";
 import { loadMaturityItems } from "@/lib/financing/engine";
-import { moneyOrNull } from "@/lib/money";
+import { decimal, money, moneyOrNull } from "@/lib/money";
 import { loadThresholds } from "@/lib/radar/engine";
 import {
   instancesBetween, monthInstances, monthSummary, overdueOpen, riskyDays,
@@ -60,7 +61,14 @@ async function maturitiesBetween(pool: Pool, fromISO: string, toISO: string): Pr
   const items = await loadMaturityItems(pool);
   return items
     .filter((m) => m.dueDate >= fromISO && m.dueDate <= toISO)
-    .map((m) => ({ label: m.label, dueDate: m.dueDate, amount: m.amount, direction: m.direction, kind: m.kind }));
+    .map((m) => ({
+      label: m.label,
+      dueDate: m.dueDate,
+      amount: m.amount,
+      direction: m.direction,
+      kind: m.kind,
+      currency: m.currency ?? null,
+    }));
 }
 
 /**
@@ -75,8 +83,17 @@ async function maturitiesBetweenHalfOpen(
   const items = await loadMaturityItems(pool);
   return items
     .filter((m) => m.dueDate >= fromISO && m.dueDate < toExclusiveISO)
-    .map((m) => ({ label: m.label, dueDate: m.dueDate, amount: m.amount, direction: m.direction, kind: m.kind }));
+    .map((m) => ({
+      label: m.label,
+      dueDate: m.dueDate,
+      amount: m.amount,
+      direction: m.direction,
+      kind: m.kind,
+      currency: m.currency ?? null,
+    }));
 }
+
+const REPORT_ID_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function writeReport(
   pool: Pool,
@@ -92,11 +109,28 @@ async function writeReport(
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const ins = await client.query(
-      `insert into public.reports (id, report_type, period_start, period_end, body_md, meta)
-       values ($1,$2,$3,$4,$5,$6) returning id`,
-      [candidateId, type, periodStart, periodEnd, bodyMd, JSON.stringify(meta ?? null)],
-    );
+    let ins;
+    await client.query("savepoint sp_report_entity");
+    try {
+      ins = await client.query(
+        `insert into public.reports (id, report_type, period_start, period_end, body_md, meta, legal_entity_id)
+         values ($1,$2,$3,$4,$5,$6,public.current_legal_entity_id()) returning id`,
+        [candidateId, type, periodStart, periodEnd, bodyMd, JSON.stringify(meta ?? null)],
+      );
+      await client.query("release savepoint sp_report_entity");
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "42703" || code === "42883") {
+        await client.query("rollback to savepoint sp_report_entity");
+        ins = await client.query(
+          `insert into public.reports (id, report_type, period_start, period_end, body_md, meta)
+           values ($1,$2,$3,$4,$5,$6) returning id`,
+          [candidateId, type, periodStart, periodEnd, bodyMd, JSON.stringify(meta ?? null)],
+        );
+      } else {
+        throw err;
+      }
+    }
     if (ins.rowCount !== 1) {
       throw new Error("Rapor oluşturulamadı");
     }
@@ -232,6 +266,8 @@ export async function generateDaily(pool: Pool, todayISO: string, actorId: strin
     "daily",
     {
       next7KnownTotal: report.next7KnownTotal,
+      next7ForeignCount: report.next7ForeignCount,
+      checksNext7ForeignCount: report.checksNext7ForeignCount,
       overdueCount: report.overdueCount,
       overdueKnownTotal: report.overdueKnownTotal,
       missingCount: report.next7MissingCount,
@@ -251,6 +287,8 @@ export async function generateDaily(pool: Pool, todayISO: string, actorId: strin
     report.bodyMd,
     {
       next7KnownTotal: report.next7KnownTotal,
+      next7ForeignCount: report.next7ForeignCount,
+      checksNext7ForeignCount: report.checksNext7ForeignCount,
       overdueCount: report.overdueCount,
       overdueKnownTotal: report.overdueKnownTotal,
       missingCount: report.next7MissingCount,
@@ -326,9 +364,13 @@ export async function generateWeekly(pool: Pool, todayISO: string, actorId: stri
     "weekly",
     {
       knownTotal: report.knownTotal,
+      foreignCount: report.foreignCount,
       checkLoad: report.checkLoad,
+      checkForeignCount: report.checkForeignCount,
       installmentLoadWeek: report.installmentLoadWeek,
+      installmentWeekForeignCount: report.installmentWeekForeignCount,
       installmentLoadMonth: report.installmentLoadMonth,
+      installmentMonthForeignCount: report.installmentMonthForeignCount,
       missingCount: report.missingCount,
       monetaryBasisByMetric: report.monetaryBasisByMetric,
     },
@@ -346,9 +388,13 @@ export async function generateWeekly(pool: Pool, todayISO: string, actorId: stri
     report.bodyMd,
     {
       knownTotal: report.knownTotal,
+      foreignCount: report.foreignCount,
       checkLoad: report.checkLoad,
+      checkForeignCount: report.checkForeignCount,
       installmentLoadWeek: report.installmentLoadWeek,
+      installmentWeekForeignCount: report.installmentWeekForeignCount,
       installmentLoadMonth: report.installmentLoadMonth,
+      installmentMonthForeignCount: report.installmentMonthForeignCount,
       missingCount: report.missingCount,
       monetaryBasisByMetric: report.monetaryBasisByMetric,
       commentary_prompt: prompt,
@@ -414,8 +460,10 @@ async function loadMonthlyActualBankCashStatus(
             left join lateral (
               select sum(bt.amount) as net_tx
                 from public.bank_transactions bt
-               where bt.bank_account_id = ca.id
+                left join public.bank_accounts ba on ba.cash_account_id = bt.bank_account_id
+               where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)
                  and bt.status <> 'ignored'
+                 and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
                  and bt.txn_date <= $1::date
                  and coalesce(bt.currency, 'TRY') = 'TRY'
             ) tx on true
@@ -504,7 +552,11 @@ export async function generateMonthly(pool: Pool, monthStartISO: string, actorId
   const noCategoryCount = Number(unassigned.rows[0]?.no_category ?? 0);
 
   const topPayments = [...insts]
-    .filter((i) => (i.original_amount ?? i.amount) != null)
+    .filter(
+      (i) =>
+        (i.original_amount ?? i.amount) != null &&
+        (i.currency === undefined || isReportingCurrency(i.currency)),
+    )
     .sort((a, b) => ((b.original_amount ?? b.amount) ?? 0) - ((a.original_amount ?? a.amount) ?? 0))
     .slice(0, 10)
     .map(toReportInstance);
@@ -584,6 +636,7 @@ export async function generateMonthly(pool: Pool, monthStartISO: string, actorId
       noProviderCount,
       noCategoryCount,
       debtServiceKnown: report.debtServiceKnown,
+      debtServiceForeignCount: report.debtServiceForeignCount,
       monetaryBasisByMetric: report.monetaryBasisByMetric,
     },
     basePack,
@@ -612,6 +665,7 @@ export async function generateMonthly(pool: Pool, monthStartISO: string, actorId
       totalCount: summary.total_count,
       missingCount: summary.missing_count,
       debtServiceKnown: report.debtServiceKnown,
+      debtServiceForeignCount: report.debtServiceForeignCount,
       monetaryBasisByMetric: report.monetaryBasisByMetric,
       commentary_prompt: prompt,
       provenance,
@@ -633,10 +687,41 @@ export async function loadDebtOverlay(pool: Pool) {
     ),
     loadMaturityItems(pool),
   ]);
-  const debt = debtServiceByMonth(items);
+  const outflowItems = items.filter((m) => m.direction !== "inflow");
+  const byMonth = new Map<
+    string,
+    { knownOutflowDec: ReturnType<typeof decimal>; count: number; missingCount: number; foreignCount: number }
+  >();
+  for (const m of outflowItems) {
+    const monthStart = `${m.dueDate.slice(0, 7)}-01`;
+    let bucket = byMonth.get(monthStart);
+    if (!bucket) {
+      bucket = { knownOutflowDec: decimal(0), count: 0, missingCount: 0, foreignCount: 0 };
+      byMonth.set(monthStart, bucket);
+    }
+    if (m.currency === undefined || isReportingCurrency(m.currency)) {
+      bucket.count += 1;
+      if (m.amount == null) {
+        bucket.missingCount += 1;
+      } else if (m.amount > 0) {
+        bucket.knownOutflowDec = bucket.knownOutflowDec.plus(decimal(m.amount));
+      }
+    } else {
+      bucket.foreignCount += 1;
+    }
+  }
+  const debt = [...byMonth.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([monthStart, b]) => ({
+      monthStart,
+      knownOutflow: money(b.knownOutflowDec),
+      count: b.count,
+      missingCount: b.missingCount,
+      foreignCount: b.foreignCount,
+    }));
   return overlayDebtService(
     monthsRes.rows.map((m) => ({ monthStart: m.month_start, closing: moneyOrNull(m.closing) })),
-    debt.map((d) => ({ monthStart: d.monthStart, knownOutflow: d.knownOutflow, count: d.count, missingCount: d.missingCount })),
+    debt,
   );
 }
 
@@ -694,32 +779,90 @@ export async function generateBoardPackage(
 /* ── read-side for /reports ── */
 
 export async function listReports(pool: Pool) {
-  const r = await pool.query(
-    `select id, report_type, to_char(period_start,'YYYY-MM-DD') as period_start,
-            to_char(period_end,'YYYY-MM-DD') as period_end,
-            meta,
-            to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at
-     from public.reports order by created_at desc limit 50`,
-  );
+  let r;
+  try {
+    r = await pool.query(
+      `select id, report_type, to_char(period_start,'YYYY-MM-DD') as period_start,
+              to_char(period_end,'YYYY-MM-DD') as period_end,
+              meta,
+              legal_entity_id::text as legal_entity_id,
+              to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at,
+              to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_utc
+       from public.reports
+       where public.matches_active_legal_entity(legal_entity_id)
+       order by created_at desc limit 50`,
+    );
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42703" || code === "42883") {
+      r = await pool.query(
+        `select id, report_type, to_char(period_start,'YYYY-MM-DD') as period_start,
+                to_char(period_end,'YYYY-MM-DD') as period_end,
+                meta,
+                to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at,
+                to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_utc
+         from public.reports order by created_at desc limit 50`,
+      );
+    } else {
+      throw err;
+    }
+  }
   return r.rows as Array<{
     id: string;
     report_type: string;
     period_start: string;
     period_end: string;
     meta: Record<string, unknown> | null;
+    legal_entity_id?: string | null;
     created_at: string;
+    created_at_utc?: string | null;
   }>;
 }
 
 export async function loadReport(pool: Pool, id: string) {
-  const r = await pool.query(
-    `select id, report_type, to_char(period_start,'YYYY-MM-DD') as period_start,
-            to_char(period_end,'YYYY-MM-DD') as period_end, body_md, meta,
-            to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at
-     from public.reports where id = $1`,
-    [id],
-  );
+  const trimmed = (id ?? "").trim();
+  if (!REPORT_ID_UUID_RE.test(trimmed)) {
+    return undefined;
+  }
+  let r;
+  try {
+    r = await pool.query(
+      `select id, report_type, to_char(period_start,'YYYY-MM-DD') as period_start,
+              to_char(period_end,'YYYY-MM-DD') as period_end, body_md, meta,
+              legal_entity_id::text as legal_entity_id,
+              to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at,
+              to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_utc
+       from public.reports
+       where id = $1
+         and public.matches_active_legal_entity(legal_entity_id)`,
+      [trimmed],
+    );
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "42703" || code === "42883") {
+      r = await pool.query(
+        `select id, report_type, to_char(period_start,'YYYY-MM-DD') as period_start,
+                to_char(period_end,'YYYY-MM-DD') as period_end, body_md, meta,
+                to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at,
+                to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_utc
+         from public.reports where id = $1`,
+        [trimmed],
+      );
+    } else {
+      throw err;
+    }
+  }
   return r.rows[0] as
-    | { id: string; report_type: string; period_start: string; period_end: string; body_md: string; meta: Record<string, unknown> | null; created_at: string }
+    | {
+        id: string;
+        report_type: string;
+        period_start: string;
+        period_end: string;
+        body_md: string;
+        meta: Record<string, unknown> | null;
+        legal_entity_id?: string | null;
+        created_at: string;
+        created_at_utc?: string | null;
+      }
     | undefined;
 }

@@ -59,11 +59,19 @@ export interface ReportProvenance {
   migrationCount: number | null;
   sourceWorkbookId: string | null;
   source_id: string | null;
+  workbookFileSha256?: string | null;
+  workbookImportStamp?: string | null;
   lastWorkbookImportAt: string | null;
   latestValidImportAt: string | null;
   lastWorkbookFilename: string | null;
   workbookStaleDays: number | null;
   lastBankTxAt: string | null;
+  bankTxCount?: number | null;
+  lastBankTxImportedAt?: string | null;
+  fxSnapshotCount?: number | null;
+  lastFxRateDate?: string | null;
+  lastFxImportedAt?: string | null;
+  legalEntityId?: string | null;
   contentSha256: string;
   /** Contract E (`FinancialReportSnapshotContract`) provenance & confidence metadata */
   calculationVersion: string;
@@ -77,6 +85,27 @@ export interface ReportProvenance {
   reconciliationStatus: ReportReconciliationStatus;
   controlAlertsOpenCount?: number;
   confidenceGrade: ReportConfidenceGrade;
+}
+
+export interface LiveReportSourceState {
+  sourceWorkbookId: string | null;
+  workbookFileSha256: string | null;
+  lastWorkbookImportAt: string | null;
+  workbookImportStamp: string | null;
+  lastWorkbookFilename: string | null;
+  bankTxCount: number | null;
+  lastBankTxAt: string | null;
+  lastBankTxImportedAt: string | null;
+  fxSnapshotCount: number | null;
+  lastFxRateDate: string | null;
+  lastFxImportedAt: string | null;
+}
+
+export interface ReportFreshnessVerdict {
+  status: "current" | "superseded";
+  isSuperseded: boolean;
+  badgeLabel: "Güncel Kaynak Kesiti" | "Eski Kesit · Yeni Veri Yüklendi";
+  reasons: string[];
 }
 
 export interface BoardIncomeStatementLine {
@@ -119,9 +148,9 @@ export interface BoardFacilityRow {
   name: string;
   facilityType: string;
   currency: string;
-  totalLimitTry: number;
-  drawnTry: number;
-  availableTry: number;
+  totalLimitTry: number | null;
+  drawnTry: number | null;
+  availableTry: number | null;
 }
 
 export interface BoardCovenantRow {
@@ -142,6 +171,7 @@ export interface BoardFinancialPackage {
   unknownOpeningAccountCount?: number;
   cashSourceStatus?: SourceCompletenessStatus;
   schemaIncompatibleSources?: string[];
+  missingFxCurrencies?: string[];
   provenance?: ReportProvenance;
   executiveSummary: {
     consolidatedCashTry: number | null;
@@ -400,12 +430,27 @@ export async function loadReportProvenance(
 
   type ProvenanceWbRow = {
     last_wb_id?: string | null;
+    last_wb_sha256?: string | null;
+    last_wb_stamp?: string | null;
     last_wb_at: string | null;
     last_wb_date: string | null;
     last_wb_name: string | null;
   };
 
-  const [schemaRes, wbRes, btRes, cashDiagRes] = await Promise.all([
+  type ProvenanceBtRow = {
+    last_bt_at: string | null;
+    bt_total_count?: number | string | null;
+    last_bt_imported_at?: string | null;
+  };
+
+  type ProvenanceFxRow = {
+    fx_total_count?: number | string | null;
+    last_fx_rate_date?: string | null;
+    last_fx_imported_at?: string | null;
+    active_entity_id?: string | null;
+  };
+
+  const [schemaRes, wbRes, btRes, cashDiagRes, fxProbeRes] = await Promise.all([
     pool
       .query<{ migration_count: number | string | null; latest_version: string | null }>(
         `select migration_count::int as migration_count, latest_version::text as latest_version
@@ -424,6 +469,8 @@ export async function loadReportProvenance(
     pool
       .query<ProvenanceWbRow>(
         `select id::text as last_wb_id,
+                file_sha256 as last_wb_sha256,
+                to_char(imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as last_wb_stamp,
                 to_char(imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_wb_at,
                 to_char((imported_at at time zone 'Europe/Istanbul')::date, 'YYYY-MM-DD') as last_wb_date,
                 original_filename as last_wb_name
@@ -436,6 +483,8 @@ export async function loadReportProvenance(
         return pool
           .query<ProvenanceWbRow>(
             `select sw.id::text as last_wb_id,
+                    sw.file_sha256 as last_wb_sha256,
+                    to_char(sw.imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as last_wb_stamp,
                     to_char(sw.imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_wb_at,
                     to_char((sw.imported_at at time zone 'Europe/Istanbul')::date, 'YYYY-MM-DD') as last_wb_date,
                     sw.original_filename as last_wb_name
@@ -457,15 +506,19 @@ export async function loadReportProvenance(
           });
       }),
     pool
-      .query<{ last_bt_at: string | null }>(
-        `select to_char(max(txn_date), 'YYYY-MM-DD') as last_bt_at
+      .query<ProvenanceBtRow>(
+        `select to_char(max(txn_date), 'YYYY-MM-DD') as last_bt_at,
+                (select count(*)::int from public.bank_transactions where status <> 'ignored') as bt_total_count,
+                (select to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                   from public.bank_transactions
+                  where status <> 'ignored') as last_bt_imported_at
            from public.bank_transactions
           where status <> 'ignored'
             and txn_date <= $1::date`,
         [asOfDateISO],
       )
       .catch((err: unknown) => {
-        if (isIgnorableProvenanceError(err)) return { rows: [] as Array<{ last_bt_at: string | null }> };
+        if (isIgnorableProvenanceError(err)) return { rows: [] as ProvenanceBtRow[] };
         throw err;
       }),
     needCashAccountsProbe
@@ -484,12 +537,26 @@ export async function loadReportProvenance(
             throw err;
           })
       : Promise.resolve({ rows: [] as Array<{ unknown_opening_n?: number | string | null; known_opening_n?: number | string | null }> }),
+    pool
+      .query<ProvenanceFxRow>(
+        `select count(*)::int as fx_total_count,
+                to_char(max(rate_date), 'YYYY-MM-DD') as last_fx_rate_date,
+                to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as last_fx_imported_at,
+                public.current_legal_entity_id()::text as active_entity_id
+           from public.fx_rate_snapshots
+          where quote_currency = 'TRY'`,
+      )
+      .catch((err: unknown) => {
+        if (isIgnorableProvenanceError(err)) return { rows: [] as ProvenanceFxRow[] };
+        throw err;
+      }),
   ]);
 
   const schemaRow = schemaRes?.rows?.[0];
   const wbRow = wbRes?.rows?.[0];
   const btRow = btRes?.rows?.[0];
   const cashDiagRow = cashDiagRes?.rows?.[0];
+  const fxProbeRow = fxProbeRes?.rows?.[0];
 
   const migrationCount =
     schemaRow?.migration_count != null && Number.isFinite(Number(schemaRow.migration_count))
@@ -520,8 +587,40 @@ export async function loadReportProvenance(
     }
   }
 
+  const workbookFileSha256 =
+    typeof wbRow?.last_wb_sha256 === "string" && wbRow.last_wb_sha256.length > 0
+      ? wbRow.last_wb_sha256
+      : null;
+  const workbookImportStamp =
+    typeof wbRow?.last_wb_stamp === "string" && wbRow.last_wb_stamp.length > 0
+      ? wbRow.last_wb_stamp
+      : null;
   const lastBankTxAt =
     typeof btRow?.last_bt_at === "string" && btRow.last_bt_at.length > 0 ? btRow.last_bt_at : null;
+  const bankTxCount =
+    btRow?.bt_total_count != null && Number.isFinite(Number(btRow.bt_total_count))
+      ? Number(btRow.bt_total_count)
+      : null;
+  const lastBankTxImportedAt =
+    typeof btRow?.last_bt_imported_at === "string" && btRow.last_bt_imported_at.length > 0
+      ? btRow.last_bt_imported_at
+      : null;
+  const fxSnapshotCount =
+    fxProbeRow?.fx_total_count != null && Number.isFinite(Number(fxProbeRow.fx_total_count))
+      ? Number(fxProbeRow.fx_total_count)
+      : null;
+  const lastFxRateDate =
+    typeof fxProbeRow?.last_fx_rate_date === "string" && fxProbeRow.last_fx_rate_date.length > 0
+      ? fxProbeRow.last_fx_rate_date
+      : null;
+  const lastFxImportedAt =
+    typeof fxProbeRow?.last_fx_imported_at === "string" && fxProbeRow.last_fx_imported_at.length > 0
+      ? fxProbeRow.last_fx_imported_at
+      : null;
+  const legalEntityId =
+    typeof fxProbeRow?.active_entity_id === "string" && fxProbeRow.active_entity_id.length > 0
+      ? fxProbeRow.active_entity_id
+      : null;
 
   const resolvedUnknownOpeningCount =
     options.unknownOpeningAccountCount !== undefined
@@ -566,17 +665,208 @@ export async function loadReportProvenance(
     migrationCount,
     sourceWorkbookId,
     source_id: sourceWorkbookId,
+    workbookFileSha256,
+    workbookImportStamp,
     lastWorkbookImportAt,
     latestValidImportAt: lastWorkbookImportAt,
     lastWorkbookFilename,
     workbookStaleDays,
     lastBankTxAt,
+    bankTxCount,
+    lastBankTxImportedAt,
+    fxSnapshotCount,
+    lastFxRateDate,
+    lastFxImportedAt,
+    legalEntityId,
     contentSha256,
     sourceFreshnessDays: workbookStaleDays,
     isStaleSource,
     staleDataWatermark,
     cashSourceStatus: options.cashSourceStatus,
     ...evaluated,
+  };
+}
+
+export async function loadLiveReportSourceState(
+  pool: Pick<Pool, "query"> | Pick<PoolClient, "query">,
+): Promise<LiveReportSourceState> {
+  if (!pool || typeof pool.query !== "function") {
+    return {
+      sourceWorkbookId: null,
+      workbookFileSha256: null,
+      lastWorkbookImportAt: null,
+      workbookImportStamp: null,
+      lastWorkbookFilename: null,
+      bankTxCount: null,
+      lastBankTxAt: null,
+      lastBankTxImportedAt: null,
+      fxSnapshotCount: null,
+      lastFxRateDate: null,
+      lastFxImportedAt: null,
+    };
+  }
+
+  const [wbRes, btRes, fxRes] = await Promise.all([
+    pool
+      .query<{
+        wb_id: string | null;
+        wb_sha: string | null;
+        wb_at: string | null;
+        wb_stamp: string | null;
+        wb_name: string | null;
+      }>(
+        `select id::text as wb_id,
+                file_sha256 as wb_sha,
+                to_char(imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as wb_at,
+                to_char(imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as wb_stamp,
+                original_filename as wb_name
+           from public.valid_workbook_imports
+          order by imported_at desc nulls last
+          limit 1`,
+      )
+      .catch(async (err: unknown) => {
+        if (!isIgnorableProvenanceError(err)) throw err;
+        return pool
+          .query<{
+            wb_id: string | null;
+            wb_sha: string | null;
+            wb_at: string | null;
+            wb_stamp: string | null;
+            wb_name: string | null;
+          }>(
+            `select sw.id::text as wb_id,
+                    sw.file_sha256 as wb_sha,
+                    to_char(sw.imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as wb_at,
+                    to_char(sw.imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as wb_stamp,
+                    sw.original_filename as wb_name
+               from public.source_workbooks sw
+              where sw.status in ('parsed', 'mapped')
+                and exists (select 1 from public.import_rows ir where ir.workbook_id = sw.id)
+              order by sw.imported_at desc nulls last
+              limit 1`,
+          )
+          .catch(() => ({ rows: [] as Array<Record<string, null>> }));
+      }),
+    pool
+      .query<{ bt_count: number | null; bt_date: string | null; bt_stamp: string | null }>(
+        `select count(*)::int as bt_count,
+                to_char(max(txn_date), 'YYYY-MM-DD') as bt_date,
+                to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as bt_stamp
+           from public.bank_transactions
+          where status <> 'ignored'`,
+      )
+      .catch(() => ({ rows: [] as Array<{ bt_count: number | null; bt_date: string | null; bt_stamp: string | null }> })),
+    pool
+      .query<{ fx_count: number | null; fx_date: string | null; fx_stamp: string | null }>(
+        `select count(*)::int as fx_count,
+                to_char(max(rate_date), 'YYYY-MM-DD') as fx_date,
+                to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as fx_stamp
+           from public.fx_rate_snapshots
+          where quote_currency = 'TRY'`,
+      )
+      .catch(() => ({ rows: [] as Array<{ fx_count: number | null; fx_date: string | null; fx_stamp: string | null }> })),
+  ]);
+
+  const wb = wbRes.rows[0] as
+    | { wb_id?: string | null; wb_sha?: string | null; wb_at?: string | null; wb_stamp?: string | null; wb_name?: string | null }
+    | undefined;
+  const bt = btRes.rows[0];
+  const fx = fxRes.rows[0];
+
+  return {
+    sourceWorkbookId: wb?.wb_id ?? null,
+    workbookFileSha256: wb?.wb_sha ?? null,
+    lastWorkbookImportAt: wb?.wb_at ?? null,
+    workbookImportStamp: wb?.wb_stamp ?? null,
+    lastWorkbookFilename: wb?.wb_name ?? null,
+    bankTxCount: bt?.bt_count != null ? Number(bt.bt_count) : null,
+    lastBankTxAt: bt?.bt_date ?? null,
+    lastBankTxImportedAt: bt?.bt_stamp ?? null,
+    fxSnapshotCount: fx?.fx_count != null ? Number(fx.fx_count) : null,
+    lastFxRateDate: fx?.fx_date ?? null,
+    lastFxImportedAt: fx?.fx_stamp ?? null,
+  };
+}
+
+export function extractReportProvenance(meta: Record<string, unknown> | null | undefined): ReportProvenance | null {
+  if (!meta || typeof meta !== "object") return null;
+  if (meta.provenance && typeof meta.provenance === "object") {
+    return meta.provenance as ReportProvenance;
+  }
+  if (
+    meta.snapshot &&
+    typeof meta.snapshot === "object" &&
+    (meta.snapshot as { provenance?: unknown }).provenance &&
+    typeof (meta.snapshot as { provenance?: unknown }).provenance === "object"
+  ) {
+    return (meta.snapshot as { provenance: ReportProvenance }).provenance;
+  }
+  return null;
+}
+
+export function evaluateReportFreshness(
+  report: {
+    meta?: Record<string, unknown> | null;
+    created_at_utc?: string | null;
+  },
+  live: LiveReportSourceState,
+): ReportFreshnessVerdict {
+  const prov = extractReportProvenance(report.meta);
+  const reasons: string[] = [];
+
+  if (prov) {
+    const provWbId = prov.sourceWorkbookId ?? prov.source_id ?? null;
+    if (
+      (provWbId && live.sourceWorkbookId && provWbId !== live.sourceWorkbookId) ||
+      (!provWbId && live.sourceWorkbookId) ||
+      (prov.workbookFileSha256 && live.workbookFileSha256 && prov.workbookFileSha256 !== live.workbookFileSha256) ||
+      (prov.workbookImportStamp && live.workbookImportStamp && live.workbookImportStamp > prov.workbookImportStamp) ||
+      (prov.lastWorkbookImportAt && live.lastWorkbookImportAt && live.lastWorkbookImportAt > prov.lastWorkbookImportAt)
+    ) {
+      reasons.push("Yeni Excel V2 / çalışma kitabı içe aktarıldı");
+    }
+
+    if (
+      (prov.bankTxCount != null && live.bankTxCount != null && live.bankTxCount > prov.bankTxCount) ||
+      (prov.lastBankTxImportedAt && live.lastBankTxImportedAt && live.lastBankTxImportedAt > prov.lastBankTxImportedAt) ||
+      (!prov.lastBankTxAt && live.lastBankTxAt && (prov.bankTxCount === 0 || prov.bankTxCount == null))
+    ) {
+      reasons.push("Yeni banka ekstresi hareketi yüklendi");
+    }
+
+    if (
+      (prov.fxSnapshotCount != null && live.fxSnapshotCount != null && live.fxSnapshotCount > prov.fxSnapshotCount) ||
+      (prov.lastFxImportedAt && live.lastFxImportedAt && live.lastFxImportedAt > prov.lastFxImportedAt) ||
+      (prov.lastFxRateDate && live.lastFxRateDate && live.lastFxRateDate > prov.lastFxRateDate)
+    ) {
+      reasons.push("Yeni TCMB döviz kuru kaydedildi");
+    }
+  } else if (report.created_at_utc) {
+    if (live.workbookImportStamp && live.workbookImportStamp > report.created_at_utc) {
+      reasons.push("Yeni Excel V2 / çalışma kitabı içe aktarıldı");
+    }
+    if (live.lastBankTxImportedAt && live.lastBankTxImportedAt > report.created_at_utc) {
+      reasons.push("Yeni banka ekstresi hareketi yüklendi");
+    }
+    if (live.lastFxImportedAt && live.lastFxImportedAt > report.created_at_utc) {
+      reasons.push("Yeni TCMB döviz kuru kaydedildi");
+    }
+  }
+
+  if (reasons.length > 0) {
+    return {
+      status: "superseded",
+      isSuperseded: true,
+      badgeLabel: "Eski Kesit · Yeni Veri Yüklendi",
+      reasons,
+    };
+  }
+
+  return {
+    status: "current",
+    isSuperseded: false,
+    badgeLabel: "Güncel Kaynak Kesiti",
+    reasons: [],
   };
 }
 
@@ -641,8 +931,10 @@ export async function loadBoardFinancialPackage(
                     else (ca.opening_balance + coalesce((
                       select sum(bt.amount)
                         from public.bank_transactions bt
-                        join public.bank_accounts ba on ba.cash_account_id = ca.id and bt.bank_account_id = ba.cash_account_id
-                       where bt.status <> 'ignored'
+                        left join public.bank_accounts ba on ba.cash_account_id = bt.bank_account_id
+                       where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)
+                         and bt.status <> 'ignored'
+                         and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
                          and bt.txn_date <= $1::date
                          and coalesce(bt.currency, ca.currency) = ca.currency
                     ), 0))::text
@@ -759,7 +1051,7 @@ export async function loadBoardFinancialPackage(
                     abs(c.amount)::text as amt
                from public.checks c
               where c.archived_at is null
-                and c.status in ('planned', 'issued_to_vendor', 'portfolio', 'in_bank_collection')
+                and c.status in ('planned', 'unknown', 'issued_to_vendor', 'portfolio', 'in_portfolio', 'in_bank_collection', 'in_bank_collateral')
                 and c.maturity_date >= $1::date and c.maturity_date < $2::date
              union all
              select to_char(li.due_date, 'YYYY-MM-DD') as due_date,
@@ -805,13 +1097,34 @@ export async function loadBoardFinancialPackage(
           drawn_amount: string | null;
           available_amount: string | null;
         }>(
-          `select name, facility_type, currency,
-                  total_limit::text, drawn_amount::text, available_amount::text
+          `select facility_name as name, facility_type, currency,
+                  limit_amount::text as total_limit, drawn_amount::text, available_amount::text
              from public.credit_facility_utilization
             where status = 'active'
-            order by name`,
+            order by facility_name`,
         )
-        .catch((err: unknown) => {
+        .catch(async (err: unknown) => {
+          if ((err as { code?: unknown } | null)?.code === "42703") {
+            return pool
+              .query<{
+                name: string;
+                facility_type: string;
+                currency: string;
+                total_limit: string | null;
+                drawn_amount: string | null;
+                available_amount: string | null;
+              }>(
+                `select name, facility_type, currency,
+                        total_limit::text, drawn_amount::text, available_amount::text
+                   from public.credit_facility_utilization
+                  where status = 'active'
+                  order by name`,
+              )
+              .catch((e2: unknown) => {
+                if (isMissingRelation(e2)) return { rows: [] };
+                throw e2;
+              });
+          }
           if (isMissingRelation(err)) return { rows: [] };
           throw err;
         }),
@@ -853,6 +1166,7 @@ export async function loadBoardFinancialPackage(
       if (!fxRatesAsOf || r.rate_date > fxRatesAsOf) fxRatesAsOf = r.rate_date;
     }
   }
+  const missingFxCurrenciesSet = new Set<string>();
 
   const unknownOpeningAccountCount = cashRes.rows.reduce(
     (sum, c) => sum + Number(c.unknown_opening_n ?? 0),
@@ -872,8 +1186,10 @@ export async function loadBoardFinancialPackage(
   if (unknownOpeningAccountCount === 0 && !schemaIncompatibleSet.has("cash_accounts")) {
     for (const c of cashRes.rows) {
       if (c.known_n === 0) continue;
-      const rate = fxMap.get(c.currency.toUpperCase());
+      const ccy = c.currency.toUpperCase();
+      const rate = fxMap.get(ccy);
       if (!rate || c.bal == null) {
+        if (!rate && ccy !== "TRY") missingFxCurrenciesSet.add(ccy);
         cashKnown = false;
         break;
       }
@@ -947,9 +1263,14 @@ export async function loadBoardFinancialPackage(
 
     for (const f of liqRes.rows) {
       if (f.due_date < wStart || f.due_date >= wEndExcl) continue;
-      const rate = fxMap.get(f.currency.toUpperCase());
+      const ccy = f.currency.toUpperCase();
+      const rate = fxMap.get(ccy);
       const amt = moneyOrNull(f.amt);
-      if (!rate || amt == null || amt <= 0) continue;
+      if (amt == null || amt <= 0) continue;
+      if (!rate) {
+        if (ccy !== "TRY") missingFxCurrenciesSet.add(ccy);
+        continue;
+      }
       const tryVal = decimal(amt).times(decimal(rate));
       if (f.direction === "inflow") inDec = inDec.plus(tryVal);
       else outDec = outDec.plus(tryVal);
@@ -993,9 +1314,14 @@ export async function loadBoardFinancialPackage(
   let openApDec = decimal(0);
 
   for (const inv of invRes.rows) {
-    const rate = fxMap.get(inv.currency.toUpperCase());
+    const ccy = inv.currency.toUpperCase();
+    const rate = fxMap.get(ccy);
     const rem = moneyOrNull(inv.rem);
-    if (!rate || rem == null || rem <= 0) continue;
+    if (rem == null || rem <= 0) continue;
+    if (!rate) {
+      if (ccy !== "TRY") missingFxCurrenciesSet.add(ccy);
+      continue;
+    }
     const tryAmt = decimal(rem).times(decimal(rate));
     const daysPastDue = inv.due_date
       ? Math.round((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${inv.due_date}T00:00:00Z`)) / 86_400_000)
@@ -1034,16 +1360,31 @@ export async function loadBoardFinancialPackage(
     };
   });
 
-  // Facilities & Covenants
+  // Facilities & Covenants — DEC-F04-01 / DEC-F04-02: NEVER fallback missing FX rate to 1!
   let creditDrawnDec = decimal(0);
   let creditAvailDec = decimal(0);
   const facilities: BoardFacilityRow[] = facRes.rows.map((f) => {
-    const rate = fxMap.get(f.currency.toUpperCase()) ?? 1;
-    const limTry = money(decimal(moneyOrNull(f.total_limit) ?? 0).times(decimal(rate)).toString());
-    const drwTry = money(decimal(moneyOrNull(f.drawn_amount) ?? 0).times(decimal(rate)).toString());
-    const avlTry = money(decimal(moneyOrNull(f.available_amount) ?? 0).times(decimal(rate)).toString());
-    creditDrawnDec = creditDrawnDec.plus(decimal(drwTry));
-    creditAvailDec = creditAvailDec.plus(decimal(avlTry));
+    const ccy = f.currency.toUpperCase();
+    const rate = fxMap.get(ccy) ?? null;
+    if (rate == null) {
+      if (ccy !== "TRY") missingFxCurrenciesSet.add(ccy);
+      return {
+        name: f.name,
+        facilityType: f.facility_type,
+        currency: f.currency,
+        totalLimitTry: null,
+        drawnTry: null,
+        availableTry: null,
+      };
+    }
+    const rawLimit = moneyOrNull(f.total_limit);
+    const rawDrawn = moneyOrNull(f.drawn_amount);
+    const rawAvail = moneyOrNull(f.available_amount);
+    const limTry = rawLimit == null ? null : money(decimal(rawLimit).times(decimal(rate)).toString());
+    const drwTry = rawDrawn == null ? null : money(decimal(rawDrawn).times(decimal(rate)).toString());
+    const avlTry = rawAvail == null ? null : money(decimal(rawAvail).times(decimal(rate)).toString());
+    if (drwTry != null) creditDrawnDec = creditDrawnDec.plus(decimal(drwTry));
+    if (avlTry != null) creditAvailDec = creditAvailDec.plus(decimal(avlTry));
     return {
       name: f.name,
       facilityType: f.facility_type,
@@ -1080,6 +1421,7 @@ export async function loadBoardFinancialPackage(
   const wc = wcRes.rows[0];
   const generatedAtISO = new Date().toISOString();
   const schemaIncompatibleSources = [...schemaIncompatibleSet];
+  const missingFxCurrencies = [...missingFxCurrenciesSet].sort();
   const basePackage: BoardFinancialPackage = {
     asOf,
     generatedAtISO,
@@ -1087,6 +1429,7 @@ export async function loadBoardFinancialPackage(
     unknownOpeningAccountCount,
     cashSourceStatus,
     schemaIncompatibleSources,
+    missingFxCurrencies,
     executiveSummary: {
       consolidatedCashTry,
       netSalesTry: moneyOrNull(isRow?.net_sales_try),
@@ -1259,6 +1602,55 @@ export function renderBoardPackMarkdown(pack: BoardFinancialPackage): string {
   return lines.join("\n");
 }
 
+function normalizeZipEntryTimestamps(buf: Buffer, fixedDate: Date): Buffer {
+  // PKZIP End of Central Directory (0x06054b50) sits at the tail of the buffer.
+  // Walking Central Directory -> exact Local File Header offsets sets deterministic DOS time/date
+  // without touching compressed payload bytes or CRC32.
+  let eocdOffset = -1;
+  const minEocd = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minEocd; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return buf;
+
+  const year = Math.min(2107, Math.max(1980, fixedDate.getUTCFullYear()));
+  const dosDate =
+    ((year - 1980) << 9) |
+    ((fixedDate.getUTCMonth() + 1) << 5) |
+    fixedDate.getUTCDate();
+  const dosTime =
+    (fixedDate.getUTCHours() << 11) |
+    (fixedDate.getUTCMinutes() << 5) |
+    Math.floor(fixedDate.getUTCSeconds() / 2);
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cdOffset = buf.readUInt32LE(eocdOffset + 16);
+
+  for (let idx = 0; idx < totalEntries && cdOffset + 46 <= buf.length; idx++) {
+    if (buf.readUInt32LE(cdOffset) !== 0x02014b50) break;
+    buf.writeUInt16LE(dosTime, cdOffset + 12);
+    buf.writeUInt16LE(dosDate, cdOffset + 14);
+    const localHeaderOffset = buf.readUInt32LE(cdOffset + 42);
+    if (localHeaderOffset + 30 <= buf.length && buf.readUInt32LE(localHeaderOffset) === 0x04034b50) {
+      buf.writeUInt16LE(dosTime, localHeaderOffset + 10);
+      buf.writeUInt16LE(dosDate, localHeaderOffset + 12);
+    }
+    const nameLen = buf.readUInt16LE(cdOffset + 28);
+    const extraLen = buf.readUInt16LE(cdOffset + 30);
+    const commentLen = buf.readUInt16LE(cdOffset + 32);
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+  }
+  return buf;
+}
+
+function sanitizeSheetText(val: string): string {
+  if (/^[=+\-@\t\r]/.test(val)) return `'${val}`;
+  return val;
+}
+
 export async function buildBoardPackExcelBuffer(
   reportMeta: { id: string; report_type: string; period_start: string; period_end: string; body_md: string },
   pack: BoardFinancialPackage,
@@ -1266,8 +1658,13 @@ export async function buildBoardPackExcelBuffer(
   const ExcelJSImport = await import("exceljs");
   const ExcelJS = ExcelJSImport.default ?? ExcelJSImport;
   const wb = new ExcelJS.Workbook();
+  const rawAnchorIso = pack.provenance?.asOfAt ?? pack.generatedAtISO ?? `${pack.asOf}T00:00:00.000Z`;
+  const fixedDate = new Date(
+    Number.isFinite(Date.parse(rawAnchorIso)) ? rawAnchorIso : `${pack.asOf}T00:00:00.000Z`,
+  );
   wb.creator = "MAS Finansal İşletim Sistemi";
-  wb.created = new Date();
+  wb.created = fixedDate;
+  wb.modified = fixedDate;
 
   const numFmt = "#,##0.00";
 
@@ -1325,17 +1722,23 @@ export async function buildBoardPackExcelBuffer(
       : []),
     {
       metric: "Konsolide Hazır Değerler (Kasa + Banka)",
-      val:
-        s.consolidatedCashTry ??
-        ((pack.unknownOpeningAccountCount ?? 0) > 0 ? "Bilinmiyor (FIN-03)" : "—"),
-      note: `TCMB Kur: ${pack.fxRatesAsOf ?? "TRY"}`,
+      val: s.consolidatedCashTry,
+      note:
+        s.consolidatedCashTry == null
+          ? (pack.unknownOpeningAccountCount ?? 0) > 0
+            ? "Bilinmiyor (FIN-03)"
+            : "Bilinmiyor"
+          : `TCMB Kur: ${pack.fxRatesAsOf ?? "TRY"}`,
     },
     {
       metric: "13 Haftalık En Düşük Kasa Projeksiyonu",
-      val:
-        s.worst13WeekCashTry ??
-        ((pack.unknownOpeningAccountCount ?? 0) > 0 ? "Bilinmiyor (FIN-03)" : "—"),
-      note: "TRY Karşılığı",
+      val: s.worst13WeekCashTry,
+      note:
+        s.worst13WeekCashTry == null
+          ? (pack.unknownOpeningAccountCount ?? 0) > 0
+            ? "Bilinmiyor (FIN-03)"
+            : "Bilinmiyor"
+          : "TRY Karşılığı",
     },
     { metric: "TDHP Net Satışlar", val: s.netSalesTry, note: "TRY" },
     { metric: "Yönetim FAVÖK (EBITDA)", val: s.managementEbitdaTry, note: "TRY" },
@@ -1351,11 +1754,12 @@ export async function buildBoardPackExcelBuffer(
     { metric: "Kovenant İhlal Sayısı", val: s.covenantBreachCount, note: "Adet" },
   ];
   for (const r of summaryRows) {
-    const added = wsOzet.addRow({ metric: r.metric, val: r.val ?? "—", note: r.note });
+    const cellVal = typeof r.val === "string" ? sanitizeSheetText(r.val) : (r.val ?? null);
+    const added = wsOzet.addRow({ metric: sanitizeSheetText(r.metric), val: cellVal, note: sanitizeSheetText(r.note) });
     if (typeof r.val === "number") added.getCell("val").numFmt = numFmt;
   }
 
-  // 2. Gelir Tablosu
+  // 2. Gelir Tablosu — G02 BLANK != ZERO: null stays blank (null), measured 0 stays numeric 0
   const wsIs = wb.addWorksheet("Gelir Tablosu");
   wsIs.columns = [
     { header: "TDHP Kodu", key: "code", width: 16 },
@@ -1364,7 +1768,7 @@ export async function buildBoardPackExcelBuffer(
   ];
   wsIs.getRow(1).font = { bold: true };
   for (const r of pack.incomeStatement) {
-    const row = wsIs.addRow({ code: r.code, label: r.label, amount: r.amountTry ?? "—" });
+    const row = wsIs.addRow({ code: sanitizeSheetText(r.code), label: sanitizeSheetText(r.label), amount: r.amountTry ?? null });
     if (typeof r.amountTry === "number") row.getCell("amount").numFmt = numFmt;
     if (r.isSubtotal) row.font = { bold: true };
   }
@@ -1428,17 +1832,15 @@ export async function buildBoardPackExcelBuffer(
   ];
   wsLiq.getRow(1).font = { bold: true };
   for (const w of pack.liquidity13Week) {
-    const fin03Label =
-      (pack.unknownOpeningAccountCount ?? 0) > 0 ? "Bilinmiyor (FIN-03)" : "—";
     const row = wsLiq.addRow({
       week: `H${w.weekNo}`,
       start: w.weekStart,
       end: w.weekEnd,
-      open: w.openingCashTry ?? fin03Label,
+      open: w.openingCashTry ?? null,
       inflow: w.inflowTry,
       outflow: w.outflowTry,
       net: w.netFlowTry,
-      close: w.closingCashTry ?? fin03Label,
+      close: w.closingCashTry ?? null,
     });
     for (const col of ["open", "inflow", "outflow", "net", "close"]) {
       const cell = row.getCell(col);
@@ -1479,15 +1881,18 @@ export async function buildBoardPackExcelBuffer(
   facHeader.font = { bold: true };
   for (const f of pack.facilities) {
     const row = wsAge.addRow({
-      c1: f.name,
-      c2: f.totalLimitTry,
-      c3: f.drawnTry,
-      c4: f.availableTry,
-      c5: `${f.facilityType} (${f.currency})`,
+      c1: sanitizeSheetText(f.name),
+      c2: f.totalLimitTry ?? null,
+      c3: f.drawnTry ?? null,
+      c4: f.availableTry ?? null,
+      c5:
+        f.totalLimitTry == null && f.currency.toUpperCase() !== "TRY"
+          ? `${f.facilityType} (${f.currency} · kur eksik)`
+          : `${f.facilityType} (${f.currency})`,
     });
-    row.getCell("c2").numFmt = numFmt;
-    row.getCell("c3").numFmt = numFmt;
-    row.getCell("c4").numFmt = numFmt;
+    if (typeof f.totalLimitTry === "number") row.getCell("c2").numFmt = numFmt;
+    if (typeof f.drawnTry === "number") row.getCell("c3").numFmt = numFmt;
+    if (typeof f.availableTry === "number") row.getCell("c4").numFmt = numFmt;
   }
   if (pack.covenants.length > 0) {
     wsAge.addRow({});
@@ -1501,17 +1906,17 @@ export async function buildBoardPackExcelBuffer(
     covHeader.font = { bold: true };
     for (const c of pack.covenants) {
       wsAge.addRow({
-        c1: `${c.facilityName} — ${c.metricName} (${c.operator})`,
+        c1: sanitizeSheetText(`${c.facilityName} — ${c.metricName} (${c.operator})`),
         c2: c.thresholdValue,
-        c3: c.observedValue ?? "—",
-        c4: c.headroom ?? "—",
+        c3: c.observedValue ?? null,
+        c4: c.headroom ?? null,
         c5: `${c.status.toUpperCase()}${c.nextTestDate ? ` · Test: ${c.nextTestDate}` : ""}`,
       });
     }
   }
 
   const arrayBuffer = await wb.xlsx.writeBuffer();
-  return Buffer.from(arrayBuffer);
+  return normalizeZipEntryTimestamps(Buffer.from(arrayBuffer), fixedDate);
 }
 
 export function renderExecutiveReportHtml(
@@ -1630,39 +2035,62 @@ export function renderExecutiveReportHtml(
 }
 
 export function renderReportCsv(pack: BoardFinancialPackage): string {
+  const numCsv = (v: number | null | undefined): string => (v == null || !Number.isFinite(v) ? "" : String(v));
+  const cashNote =
+    pack.executiveSummary.consolidatedCashTry == null
+      ? pack.cashSourceStatus === "SCHEMA_INCOMPATIBLE"
+        ? "BILINMIYOR_SCHEMA_INCOMPATIBLE"
+        : (pack.unknownOpeningAccountCount ?? 0) > 0
+          ? "BILINMIYOR_FIN03"
+          : "BILINMIYOR_UNKNOWN"
+      : (pack.fxRatesAsOf ?? "TRY");
   const rows: string[][] = [
     ["Bolum", "Kod_Veya_Anahtar", "Aciklama", "Tutar_TRY", "Ek_Bilgi"],
     ...(pack.provenance
       ? [
-          ["PROVENANCE", "SNAPSHOT_ID", "Anlik Goruntu Kimligi", pack.provenance.snapshotId, `as_of:${pack.provenance.asOfDate}|at:${pack.provenance.asOfAt}`],
-          ["PROVENANCE", "SCHEMA_VERSION", "Sema Surumu", pack.provenance.schemaVersion ?? "", `mig:${pack.provenance.migrationCount ?? ""}`],
-          ["PROVENANCE", "SOURCE_ID", "Kaynak Calisma Kitabi Kimligi", pack.provenance.source_id ?? "", pack.provenance.lastWorkbookFilename ?? ""],
-          ["PROVENANCE", "WORKBOOK_STALE_DAYS", "Son Excel Ithalati Yasi (Gun)", String(pack.provenance.workbookStaleDays ?? ""), pack.provenance.lastWorkbookImportAt ?? ""],
+          ["PROVENANCE", "SNAPSHOT_ID", "Anlik Goruntu Kimligi", "", `${pack.provenance.snapshotId}|as_of:${pack.provenance.asOfDate}|at:${pack.provenance.asOfAt}`],
+          ["PROVENANCE", "CONTENT_SHA256", "Icerik Ozeti (SHA-256)", "", pack.provenance.contentSha256],
+          ["PROVENANCE", "SCHEMA_VERSION", "Sema Surumu", "", `${pack.provenance.schemaVersion ?? ""}|mig:${pack.provenance.migrationCount ?? ""}`],
+          ["PROVENANCE", "SOURCE_ID", "Kaynak Calisma Kitabi Kimligi", "", `${pack.provenance.source_id ?? ""}|${pack.provenance.lastWorkbookFilename ?? ""}|sha:${pack.provenance.workbookFileSha256 ?? ""}`],
+          ["PROVENANCE", "WORKBOOK_STALE_DAYS", "Son Excel Ithalati Yasi (Gun)", numCsv(pack.provenance.workbookStaleDays), pack.provenance.lastWorkbookImportAt ?? ""],
           ...(pack.provenance.staleDataWatermark
-            ? [["PROVENANCE", "STALE_WATERMARK", "Bayat Veri Filigrani", "STALE_SOURCE_WARNING", pack.provenance.staleDataWatermark]]
+            ? [["PROVENANCE", "STALE_WATERMARK", "Bayat Veri Filigrani", "", pack.provenance.staleDataWatermark]]
             : []),
-          ["PROVENANCE", "RECONCILIATION_STATUS", "Mutabakat Durumu", pack.provenance.reconciliationStatus, `aligned:${String(pack.provenance.reconciliationAligned ?? true)}`],
-          ["PROVENANCE", "CONFIDENCE_GRADE", "Guven Derecesi", pack.provenance.confidenceGrade, pack.provenance.calculationVersion],
+          ["PROVENANCE", "RECONCILIATION_STATUS", "Mutabakat Durumu", "", `${pack.provenance.reconciliationStatus}|aligned:${String(pack.provenance.reconciliationAligned ?? true)}`],
+          ["PROVENANCE", "CONFIDENCE_GRADE", "Guven Derecesi", "", `${pack.provenance.confidenceGrade}|${pack.provenance.calculationVersion}`],
         ]
       : []),
-    ["OZET", "CASH", "Konsolide Hazir Degerler", pack.executiveSummary.consolidatedCashTry == null ? (pack.cashSourceStatus === "SCHEMA_INCOMPATIBLE" ? "BILINMIYOR_SCHEMA_INCOMPATIBLE" : (pack.unknownOpeningAccountCount ?? 0) > 0 ? "BILINMIYOR_FIN03" : "BILINMIYOR_UNKNOWN") : String(pack.executiveSummary.consolidatedCashTry), pack.fxRatesAsOf ?? "TRY"],
-    ["OZET", "EBITDA", "Yonetim FAVOK", String(pack.executiveSummary.managementEbitdaTry ?? ""), "TRY"],
-    ["OZET", "NET_INCOME", "Donem Net Kari", String(pack.executiveSummary.netIncomeTry ?? ""), "TRY"],
-    ["OZET", "AR_OPEN", "Acik Alacaklar", String(pack.executiveSummary.openArTry), "TRY"],
-    ["OZET", "AP_OPEN", "Acik Borclar", String(pack.executiveSummary.openApTry), "TRY"],
+    ["OZET", "CASH", "Konsolide Hazir Degerler", numCsv(pack.executiveSummary.consolidatedCashTry), cashNote],
+    ["OZET", "WORST_13W_CASH", "13H En Dusuk Kasa", numCsv(pack.executiveSummary.worst13WeekCashTry), pack.executiveSummary.worst13WeekCashTry == null ? cashNote : "TRY"],
+    ["OZET", "EBITDA", "Yonetim FAVOK", numCsv(pack.executiveSummary.managementEbitdaTry), "TRY"],
+    ["OZET", "NET_INCOME", "Donem Net Kari", numCsv(pack.executiveSummary.netIncomeTry), "TRY"],
+    ["OZET", "AR_OPEN", "Acik Alacaklar", numCsv(pack.executiveSummary.openArTry), "TRY"],
+    ["OZET", "AP_OPEN", "Acik Borclar", numCsv(pack.executiveSummary.openApTry), "TRY"],
   ];
   for (const r of pack.incomeStatement) {
-    rows.push(["GELIR_TABLOSU", r.code, r.label, String(r.amountTry ?? ""), r.isSubtotal ? "ARA_TOPLAM" : "DETAY"]);
+    rows.push(["GELIR_TABLOSU", r.code, r.label, numCsv(r.amountTry), r.isSubtotal ? "ARA_TOPLAM" : "DETAY"]);
   }
   for (const b of pack.balanceSheet.rows) {
-    rows.push(["BILANCO", b.accountCode, b.accountName, String(b.amountTry), b.section]);
+    rows.push(["BILANCO", b.accountCode, b.accountName, numCsv(b.amountTry), b.section]);
   }
   for (const w of pack.liquidity13Week) {
-    rows.push(["LIKIDITE_13H", `H${w.weekNo}`, `${w.weekStart}..${w.weekEnd}`, String(w.closingCashTry ?? ""), `Net:${w.netFlowTry}`]);
+    rows.push(["LIKIDITE_13H", `H${w.weekNo}`, `${w.weekStart}..${w.weekEnd}`, numCsv(w.closingCashTry), `Net:${w.netFlowTry}`]);
   }
   for (const a of pack.ageing) {
-    rows.push(["YASLANDIRMA", a.bucket, "Net AR-AP", String(a.netTry), `AR:${a.arTry}|AP:${a.apTry}`]);
+    rows.push(["YASLANDIRMA", a.bucket, "Net AR-AP", numCsv(a.netTry), `AR:${a.arTry}|AP:${a.apTry}`]);
   }
-  const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  for (const f of pack.facilities) {
+    rows.push([
+      "KREDI_LIMITLERI",
+      f.name,
+      `${f.facilityType} (${f.currency})`,
+      numCsv(f.totalLimitTry),
+      f.totalLimitTry == null && f.currency.toUpperCase() !== "TRY"
+        ? `KUR_EKSIK_${f.currency.toUpperCase()}`
+        : `Drawn:${f.drawnTry ?? ""}|Avail:${f.availableTry ?? ""}`,
+    ]);
+  }
+  const safeCell = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+  const esc = (v: string) => `"${safeCell(v).replace(/"/g, '""')}"`;
   return "\uFEFF" + rows.map((r) => r.map(esc).join(",")).join("\r\n");
 }

@@ -781,19 +781,59 @@ export async function loadOvernightDeltaAttribution(
       throw err;
     });
 
+  type AccountBalanceProbe = {
+    currency?: string;
+    opening_known?: boolean;
+    balance?: string | null;
+  };
+
   const feedMetaRes = await client
     .query<{
       bank_tx_count?: number;
       fx_count?: number;
       unknown_opening_n?: number;
       derived_cash?: string | null;
+      account_balances?: AccountBalanceProbe[] | string | null;
     }>(
       `select
-         (select count(*)::int from public.bank_transactions where status <> 'ignored') as bank_tx_count,
+         (select count(*)::int
+            from public.bank_transactions bt
+           where bt.status <> 'ignored'
+             and ($3::boolean or coalesce(bt.currency, 'TRY') = $1)
+             and bt.txn_date <= $2::date) as bank_tx_count,
          (select count(*)::int from public.fx_rate_snapshots where quote_currency = 'TRY' and rate > 0) as fx_count,
          (select count(*) filter (where opening_balance is null)::int
             from public.cash_accounts
-           where is_active = true and archived_at is null) as unknown_opening_n,
+           where is_active = true
+             and archived_at is null
+             and ($3::boolean or currency = $1)) as unknown_opening_n,
+         (select coalesce(
+            jsonb_agg(
+              jsonb_build_object(
+                'currency', ca.currency,
+                'opening_known', (ca.opening_balance is not null),
+                'balance', case
+                             when ca.opening_balance is null then null::text
+                             else (ca.opening_balance + coalesce(tx.net_tx, 0))::text
+                           end
+              )
+            ),
+            '[]'::jsonb
+          )
+            from public.cash_accounts ca
+            left join lateral (
+              select sum(bt.amount) as net_tx
+                from public.bank_transactions bt
+                left join public.bank_accounts ba on ba.cash_account_id = bt.bank_account_id
+               where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)
+                 and bt.status <> 'ignored'
+                 and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
+                 and bt.txn_date <= $2::date
+                 and coalesce(bt.currency, ca.currency) = ca.currency
+            ) tx on true
+           where ca.is_active = true
+             and ca.archived_at is null
+             and ($3::boolean or ca.currency = $1)) as account_balances,
          (select case
                    when count(*) filter (where ca.opening_balance is null) > 0 then null::text
                    when count(*) = 0 then null::text
@@ -803,13 +843,15 @@ export async function loadOvernightDeltaAttribution(
             left join lateral (
               select sum(bt.amount) as net_tx
                 from public.bank_transactions bt
-               where bt.bank_account_id = ca.id
+                left join public.bank_accounts ba on ba.cash_account_id = bt.bank_account_id
+               where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)
                  and bt.status <> 'ignored'
+                 and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
                  and bt.txn_date <= $2::date
                  and coalesce(bt.currency, ca.currency) = ca.currency
             ) tx on true
            where ca.is_active = true and ca.archived_at is null and ca.currency = $1) as derived_cash`,
-      [currency, todayISO],
+      [currency, todayISO, multiCurrency],
     )
     .catch((err: unknown) => {
       if (isMissingSchemaError(err)) {
@@ -826,6 +868,7 @@ export async function loadOvernightDeltaAttribution(
         fx_count?: number;
         unknown_opening_n?: number;
         derived_cash?: string | null;
+        account_balances?: AccountBalanceProbe[] | string | null;
       }
     | undefined;
 
@@ -844,13 +887,42 @@ export async function loadOvernightDeltaAttribution(
       : Boolean(fxRates && Object.keys(fxRates).some((k) => k !== "TRY"));
 
   const unknownOpeningCount = Number(feedMeta?.unknown_opening_n ?? 0);
+
+  let computedDerivedCash: number | null = null;
+  if (feedMeta && unknownOpeningCount === 0) {
+    const parsedAccountBalances: AccountBalanceProbe[] | null = Array.isArray(feedMeta.account_balances)
+      ? feedMeta.account_balances
+      : typeof feedMeta.account_balances === "string"
+        ? (JSON.parse(feedMeta.account_balances) as AccountBalanceProbe[])
+        : null;
+
+    if (multiCurrency && parsedAccountBalances && parsedAccountBalances.length > 0) {
+      let totalDec = decimal(0);
+      let allConverted = true;
+      for (const acc of parsedAccountBalances) {
+        const balNum = moneyOrNull(acc.balance ?? null);
+        if (!acc.opening_known || balNum === null) {
+          allConverted = false;
+          break;
+        }
+        const conv = convertWithFxToTry(balNum, acc.currency ?? currency, currency, fxRates);
+        if (!conv) {
+          allConverted = false;
+          break;
+        }
+        totalDec = totalDec.plus(decimal(conv.converted));
+      }
+      computedDerivedCash = allConverted ? money(totalDec.toString()) : null;
+    } else if (!multiCurrency) {
+      computedDerivedCash = moneyOrNull(feedMeta.derived_cash ?? null);
+    }
+  }
+
   const currentAvailableCash = hasCashOrBankSchemaDrift
     ? null
     : options.currentAvailableCash !== undefined
       ? options.currentAvailableCash
-      : feedMeta && unknownOpeningCount === 0
-        ? moneyOrNull(feedMeta.derived_cash ?? null)
-        : null;
+      : computedDerivedCash;
   const currentLiquidityGap7 = hasCashOrBankSchemaDrift ? null : (options.currentLiquidityGap7 ?? null);
 
   const cashSourceStatus: SourceCompletenessStatus = hasCashOrBankSchemaDrift

@@ -1,0 +1,156 @@
+{
+  "schema_version": "mas-f6.2-reports-briefing-and-tasks-evidence-v1",
+  "metadata": {
+    "phase": "F6",
+    "feature": "F6.2",
+    "title": "Rapor, Brifing ve Görevler — Çoklu-Döviz Vade ve Kredi Limiti 1:1 Karışma Kalkanı (DEC-F04-02 #3), Gece Nakit & Gap7 Değişim Köprüsü (RES-F32-01 / 6-Adım Altın CFO Süiti Tam Geçiş), Snapshot Determinizmi & Yeni İmport Sonrası Güncel vs Eski Kesit Ayrımı, Kaynağa İniş (Drill-Down), FND-08 Dinamik Rota/Export Güvenliği, CSG-04 Çoklu Tüzel Kişilik RLS Yalıtımı ve Görev/Audit Yönetişimi",
+    "executed_at": "2026-12-06T18:30:00+03:00",
+    "base_sha": "7ef8d98b35f19c6359212100067733b3e5f88cdf",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "disposable_db_name": "mas_radar_f62_verify",
+    "disposable_db_port": 55462,
+    "post_drop_pg_database_count": 0,
+    "scratch_cluster_deleted": true,
+    "pnpm_install_executed": false,
+    "pnpm_build_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md",
+      "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.md",
+      "docs/release-evidence/pr-2026-11-28/F6.1-home-and-analytics.md",
+      "tests/interaction/manifest.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/reports/rules.ts",
+      "src/lib/reports/rules.test.ts",
+      "src/lib/reports/engine.ts",
+      "src/lib/reports/board-pack.ts",
+      "src/lib/briefing/delta-attribution.ts",
+      "src/lib/briefing/engine.ts",
+      "src/lib/action-items/engine.ts",
+      "src/app/(dashboard)/insights/reports/page.tsx",
+      "src/app/(dashboard)/insights/reports/[reportId]/page.tsx",
+      "src/app/(dashboard)/insights/briefing/page.tsx",
+      "src/app/(dashboard)/data/quality/actions.ts",
+      "src/app/api/reports/[reportId]/export/route.ts",
+      "tests/reports/f62-reports-briefing-and-tasks.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F6.2-reports-briefing-and-tasks.json",
+      "docs/release-evidence/pr-2026-11-28/F6.2-reports-briefing-and-tasks.md"
+    ],
+    "untouched_protected_paths": [
+      "supabase/migrations/0001..0125",
+      "tests/interaction/manifest.ts",
+      "tests/perf/phase03-readonly-get-pages.test.ts",
+      "src/lib/financing/engine.ts",
+      "src/lib/authz/matrix.ts"
+    ]
+  },
+  "status": "PASS",
+  "upstream_residuals_closed": [
+    {
+      "id": "RES-F32-01",
+      "origin_feature": "F3.2",
+      "location": "src/lib/briefing/delta-attribution.ts#loadOvernightDeltaAttribution",
+      "summary": "`feedMetaRes` sorgusunda `unknown_opening_n` sayımı tek-para birimli (`!multiCurrency`) çağrılarda `$1` para birimiyle sınırlandırıldı (`and ($3::boolean or currency = $1)`); çoklu-döviz konsolide (`multiCurrency`) modda hesap bakiyeleri TCMB `fx_rate_snapshots` kuruyla kuruşu kuruşuna çevrildi (kur eksikse `null`, `0` adet `1:1` karışma); `bank_transactions` birleşimi hem `bank_accounts(cash_account_id)` hem `cash_accounts(id)` üzerinden kurularak `coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'` filtresi `bankRes` ile simetrik hale getirildi.",
+      "verification": "tests/financial/golden-end-to-end-cfo-suite.test.ts (`8/8` test, Adım 1–6 TAM GEÇİŞ; `liveDelta.cashDeltaIdentityBalanced === true`, `liveDelta.cashDeltaIdentityDiff === 0`)"
+    },
+    {
+      "id": "DEC-F04-02-SURFACE-3",
+      "origin_feature": "F0.4",
+      "location": "src/lib/reports/rules.ts, src/lib/reports/engine.ts & src/lib/reports/board-pack.ts",
+      "summary": "`ReportMaturity` arayüzüne `currency?: string | null` eklendi; `maturitiesBetween` ve `maturitiesBetweenHalfOpen` içinde düşürülen `m.currency` alanı korundu; `loadDebtOverlay` içinde yabancı para (`USD`/`EUR`/`GBP`) çek ve kredi taksitleri saf TRY `knownOutflow` toplamından ayrıştırılarak `debtForeignCount` olarak izlendi; `board-pack.ts` içinde `credit_facility_utilization` gerçek görünüm kolonlarıyla (`facility_name`, `limit_amount`) hizalandı ve dövizli kredi limitlerinde kur yokken `?? 1` (`1:1`) geri-düşüşü kaldırılarak `null` + `missingFxCurrencies` üretildi.",
+      "verification": "tests/reports/f62-reports-briefing-and-tasks.test.ts#Test-3 & src/lib/reports/rules.test.ts (`0` adet `1:1` döviz karışması, `0` kuruş oracle sapması)"
+    }
+  ],
+  "defects_closed": [
+    {
+      "id": "F62-DEF-01",
+      "location": "src/lib/reports/rules.ts, src/lib/reports/engine.ts & src/lib/reports/board-pack.ts",
+      "summary": "`DEC-F04-02` #3 kapsamındaki günlük/haftalık/aylık rapor vade yükleyicileri, `loadDebtOverlay` ve `loadBoardFinancialPackage` kredi limitleri döviz kalkanına alındı; ayrıca `0112` görünümüyle uyumsuz olan `credit_facility_utilization` sorgusu (`name`/`total_limit` -> `facility_name`/`limit_amount`) düzeltilerek Yönetim Kurulu paketinde kredi limitlerinin sessizce boş dönmesi engellendi.",
+      "invariant_proved": "40.000 TRY çek + 5.000 USD çek + 3.000 EUR çek + 60.000 TRY taksit + 2.500 USD taksit + 1.500 GBP taksit veri setinde haftalık `checkLoad === 40.000`, `installmentLoadWeek === 60.000`, aylık `debtServiceKnown === 100.000` (`112.000` değil), `loadDebtOverlay.debtOutflow === 100.000` (`debtForeignCount === 4`) ve kursuz 10.000 GBP kredi limitinde `totalLimitTry === null` (`missingFxCurrencies === ['GBP']`)."
+    },
+    {
+      "id": "F62-DEF-02",
+      "location": "src/lib/briefing/delta-attribution.ts",
+      "summary": "`RES-F32-01` kapsamında `loadOvernightDeltaAttribution` tek-para birimli ve çoklu-para birimli modlarda şema, `FIN-03` açılış bütünlüğü ve iç virman (`own_transfer`) simetrisiyle hizalandı.",
+      "invariant_proved": "İlgisiz `EUR` hesabında `opening_balance IS NULL` varken tek-döviz `TRY` çağrısı `COMPLETE` (`cashDeltaIdentityBalanced === true`, `diff === 0`) döner; konsolide çağrıda `EUR` açılışı `NULL` iken `PARTIAL_MISSING_OPENING` (`null` nakit/akış, `BLANK != ZERO`) korunur; `EUR` açılışı doğrulandığında TCMB kurlu konsolide delta `BigInt` oracle ile `0,00` kuruş farkla dengelenir."
+    },
+    {
+      "id": "F62-DEF-03",
+      "location": "src/lib/reports/board-pack.ts, src/app/(dashboard)/insights/reports/page.tsx, src/app/(dashboard)/insights/reports/[reportId]/page.tsx & src/app/(dashboard)/insights/briefing/page.tsx",
+      "summary": "Dondurulmuş `snapshot` + `provenance` (`contentSha256`, `sourceWorkbookId`, `workbookFileSha256`, `latestValidImportAt`, `bankTxCount`, `fxSnapshotCount`) zenginleştirildi; PKZIP merkezi dizin DOS zaman damgası normalizasyonu ile `.xlsx` dahil tüm formatlarda byte-birebir determinizm sağlandı; yeni Excel V2 / ekstre / TCMB kur yüklemesi sonrası `Güncel Kaynak Kesiti` vs `Eski Kesit · Yeni Veri Yüklendi` ayrımı ve kaynağa iniş bağlantıları (`/payments/items`, `/finance/maturities`, `/finance/invoices`, `/cashflow/13-week`, `/finance/bank`, `/data/imports/...`) eklendi; `/insights/briefing` üzerindeki kırık `/treasury` bağlantıları `/finance/treasury` olarak düzeltildi.",
+      "invariant_proved": "2 saniyelik ZIP zaman sınırını aşan ardışık çağrılarda ve yeni veri ithalatından sonra dahi eski raporun CSV, XLSX ve HTML `X-Export-Sha256` özetleri byte-birebir aynı kalır (`Buffer.compare === 0`); tüm 4 sayfa (`reports`, `reports/[reportId]`, `briefing`, `tasks`) SSR `GET` render'ında `0` DB yazımı üretir."
+    },
+    {
+      "id": "F62-DEF-04",
+      "location": "src/app/api/reports/[reportId]/export/route.ts, src/app/(dashboard)/insights/reports/[reportId]/page.tsx, src/lib/reports/engine.ts & src/lib/briefing/engine.ts",
+      "summary": "`FND-08` ve `CSG-04` kapsamında dinamik rota ve export API ucuna DB öncesi katı RFC UUID doğrulaması (`400 INVALID_ID` / `notFound()`), desteklenmeyen format reddi (`400 INVALID_FORMAT`), `APP_ROLES` + `can` + `canSeeRoute` rol kapısı (`401` / `403`, `kiosk_operator` ve `mustChangePassword` dahil) ve `reports.legal_entity_id` RESTRICTIVE RLS yalıtımı (`404 NOT_FOUND`) uygulandı.",
+      "invariant_proved": "36 tireli sahte kimlik (`------------------------------------`) ve `?format=json` istekleri `0` SQL sorgusuyla `400` alır (`0` adet `22P02` hatası); `kiosk_operator` `403 FORBIDDEN` alır; `MAS-SUB` tüzel kişiliği `MAS-HQ` raporunu ne listede görebilir ne de CSV/XLSX olarak indirebilir (`404 NOT_FOUND`, `0` sızıntı)."
+    },
+    {
+      "id": "F62-DEF-05",
+      "location": "src/lib/action-items/engine.ts & src/app/(dashboard)/data/quality/actions.ts",
+      "summary": "Görev oluşturma (`createManualActionItem`, `createReportActionItem`), sorumlu atama (`assignActionItemOwner`), durum geçişleri (`transitionActionItemStatus`) ve kapanan kayıtların otomatik kapatılması (`autoCloseSettledActionItems`) akışları aktif tüzel kişilik kapsamı (`actionItemEntityScopeSql`), `FOR UPDATE` kilidi, rol/sahiplik ayrımı (`FORBIDDEN` vs `NOT_FOUND`) ve `rowCount === 1` sonrası `audit()` garantisiyle sertleştirildi.",
+      "invariant_proved": "Yetkisiz rol (`viewer`) ve başkasının görevini değiştirmeye çalışan operatör `FORBIDDEN`, karşı tüzel kişilik (`MAS-SUB`) `NOT_FOUND` alır ve negatif denemelerde `0` `audit_logs` satırı yazılır; geçerli yaşam döngüsünde tüm aksiyonlar eksiksiz denetim izi bırakır."
+    }
+  ],
+  "gates": [
+    {
+      "name": "isolated_pg16_migrations",
+      "command": "tsx scripts/db/migrate.ts (on 127.0.0.1:55462 / mas_radar_f62_verify)",
+      "exit_code": 0,
+      "summary": "125/125 migrasyon EMPTY veritabanına başarıyla uygulandı; post-drop pg_database count = 0."
+    },
+    {
+      "name": "f62_comprehensive_suite",
+      "command": "vitest run tests/reports/f62-reports-briefing-and-tasks.test.ts",
+      "exit_code": 0,
+      "tests_passed": 6,
+      "tests_total": 6
+    },
+    {
+      "name": "golden_end_to_end_cfo_suite",
+      "command": "vitest run tests/financial/golden-end-to-end-cfo-suite.test.ts",
+      "exit_code": 0,
+      "tests_passed": 8,
+      "tests_total": 8,
+      "summary": "Adım 1–6 (RES-F32-01 Adım 6 gece nakit deltası dahil) 0,00 kuruş farkla TAM GEÇİŞ."
+    },
+    {
+      "name": "regression_suites",
+      "command": "vitest run tests/financial/cfo-intelligence-f2.test.ts (-t 'Test 1') tests/remediation/agent08-cfo-reporting.test.ts src/lib/reports/rules.test.ts src/lib/briefing/rules.test.ts src/lib/briefing/engine.test.ts tests/perf/phase03-readonly-get-pages.test.ts tests/financial/currency-policy-tier2.test.ts tests/financial/core-engines-c3.test.ts",
+      "exit_code": 0,
+      "tests_passed": 91,
+      "tests_total": 91
+    },
+    {
+      "name": "eslint_zero_warnings",
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <13 F6.2 files>",
+      "exit_code": 0,
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "name": "typescript_typecheck",
+      "command": "tsc --noEmit",
+      "exit_code": 0,
+      "errors": 0
+    },
+    {
+      "name": "boundary_phase17_phase18_secret_scan",
+      "command": "tsx scripts/boundary-verify.ts && tsx scripts/phase17-verify.ts && tsx scripts/phase18-verify.ts && tsx scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "summary": "8/8 boundary, 0 ::float8 cast, tekil audit() yazıcısı ve 0 secret/PII bulgusu."
+    },
+    {
+      "name": "testsprite",
+      "status": "NOT_RUN",
+      "reason": "docs/production-readiness-plan.md §2.6 ve AGENTS.md uyarınca yerel RFC1918 çalışma alanı kamuya açık önizleme URL'sine açılmaz."
+    }
+  ],
+  "residuals": []
+}

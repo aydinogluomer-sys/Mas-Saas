@@ -45,6 +45,8 @@ export interface ReportMaturity {
   amount: number | null;
   direction: "inflow" | "outflow" | "unknown";
   kind: "check" | "loan_installment";
+  /** DEC-F04-01 / DEC-F04-02 #3: TRY | USD | EUR | GBP; `null` = bilinmiyor; `undefined` = yapısal TRY. */
+  currency?: string | null;
 }
 
 const OPEN = new Set(["unpaid", "partial", "planned", "late"]);
@@ -129,6 +131,21 @@ const fmtTL = (n: number | null): string =>
     ? "TUTAR EKSİK"
     : new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n) + " TL";
 
+function formatReportCurrencyAmount(n: number | null, currency?: string | null): string {
+  if (n == null) return "TUTAR EKSİK";
+  if (currency === undefined || isReportingCurrency(currency)) return fmtTL(n);
+  const formatted = new Intl.NumberFormat("tr-TR", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(n);
+  const code = currency && currency.trim() ? currency.trim().toUpperCase() : "(döviz tanımsız)";
+  return `${formatted} ${code}`;
+}
+
+function formatReportMaturityAmount(m: ReportMaturity): string {
+  return formatReportCurrencyAmount(m.amount, m.currency);
+}
+
 function formatReportInstanceAmount(i: ReportInstance): string {
   const { orig, paid, rem } = resolveReportInstanceAmounts(i);
   if (orig == null) return fmtTL(null);
@@ -136,12 +153,12 @@ function formatReportInstanceAmount(i: ReportInstance): string {
   if (statusNorm === "partial" && (paid != null || rem !== orig)) {
     const effectiveRem = rem ?? orig;
     const effectivePaid = paid ?? Math.max(0, Math.round((orig - effectiveRem) * 100) / 100);
-    return `kalan ${fmtTL(effectiveRem)} (asıl: ${fmtTL(orig)} · ödenen: ${fmtTL(effectivePaid)})`;
+    return `kalan ${formatReportCurrencyAmount(effectiveRem, i.currency)} (asıl: ${formatReportCurrencyAmount(orig, i.currency)} · ödenen: ${formatReportCurrencyAmount(effectivePaid, i.currency)})`;
   }
   if (statusNorm === "paid") {
-    return fmtTL(orig);
+    return formatReportCurrencyAmount(orig, i.currency);
   }
-  return fmtTL(rem);
+  return formatReportCurrencyAmount(rem, i.currency);
 }
 
 /* ── shared bank/cash & provenance lineage shapes ── */
@@ -320,11 +337,13 @@ export interface DailyReport {
   dueTomorrow: ReportInstance[];
   next7KnownTotal: number;
   next7MissingCount: number;
+  next7ForeignCount: number;
   overdueCount: number;
   overdueKnownTotal: number;
   cancelledCount: number;
   cancelledKnownTotal: number;
   checksNext7: ReportMaturity[];
+  checksNext7ForeignCount: number;
   criticalItems: ReportInstance[];
   actions: string[];
   monetaryBasisByMetric: Record<string, MonetaryEpistemicBasis>;
@@ -365,6 +384,7 @@ export function buildDailyReport(input: DailyReportInput, todayISO: string): Dai
     sumKnownInstances(openDueSoon);
   const overdueKnown = sumKnownInstances(openOverdue);
   const checksNext7 = input.maturities.filter((m) => m.kind === "check" && m.direction === "outflow");
+  const checksNext7Known = sumKnown(checksNext7);
   // Eşik TRY (`critical_payment_threshold_try`): TRY-dışı kalem eşikle tartılmaz (Tier 1 kuralı).
   const criticalItems = openDueSoon.filter((i) => {
     const { rem } = resolveReportInstanceAmounts(i);
@@ -387,6 +407,7 @@ export function buildDailyReport(input: DailyReportInput, todayISO: string): Dai
   if (openOverdue.length) actions.push(`${openOverdue.length} geciken kalem — acil kontrol`);
   if (next7MissingCount) actions.push(`${next7MissingCount} kalemde tutar eksik — kaynağı doğrula`);
   if (next7ForeignCount) actions.push(`${next7ForeignCount} kalem TRY-dışı — toplamda yok, ayrıca değerlendir`);
+  if (checksNext7Known.foreign) actions.push(`${foreignNote(checksNext7Known.foreign, "çek")} — ayrıca değerlendir`);
   if (criticalItems.length) actions.push(`${criticalItems.length} kritik ödeme (≥${fmtTL(input.criticalThreshold)}) — öncelik ver`);
   if (checksNext7.length) actions.push(`${checksNext7.length} çek 7 gün içinde vadesinde`);
   if (actions.length === 0) actions.push("Kritik aksiyon yok — rutin kontrol yeterli");
@@ -419,8 +440,8 @@ export function buildDailyReport(input: DailyReportInput, todayISO: string): Dai
     `## Geciken (${openOverdue.length}) — bilinen ${fmtTL(overdueKnown.total)}${overdueKnown.foreign ? ` · ${foreignNote(overdueKnown.foreign)}` : ""}`,
     ...(openOverdue.length ? openOverdue.slice(0, 10).map(line) : ["- yok"]),
     ``,
-    `## 7 gün içindeki çekler (${checksNext7.length})`,
-    ...(checksNext7.length ? checksNext7.map((m) => `- ${m.dueDate} · ${m.label} · ${fmtTL(m.amount)}`) : ["- yok"]),
+    `## 7 gün içindeki çekler (${checksNext7.length})${checksNext7Known.foreign ? ` · ${foreignNote(checksNext7Known.foreign, "çek")}` : ""}`,
+    ...(checksNext7.length ? checksNext7.map((m) => `- ${m.dueDate} · ${m.label} · ${formatReportMaturityAmount(m)}`) : ["- yok"]),
     ...(input.provenance
       ? [
           ``,
@@ -445,11 +466,13 @@ export function buildDailyReport(input: DailyReportInput, todayISO: string): Dai
     dueTomorrow,
     next7KnownTotal,
     next7MissingCount,
+    next7ForeignCount,
     overdueCount: openOverdue.length,
     overdueKnownTotal: overdueKnown.total,
     cancelledCount,
     cancelledKnownTotal,
     checksNext7,
+    checksNext7ForeignCount: checksNext7Known.foreign,
     criticalItems,
     actions,
     monetaryBasisByMetric: lineage.monetaryBasisByMetric,
@@ -484,10 +507,14 @@ export interface WeeklyReport {
   businessDateISO: string;
   knownTotal: number;
   missingCount: number;
+  foreignCount: number;
   largest: ReportInstance[];
   checkLoad: number;
+  checkForeignCount: number;
   installmentLoadWeek: number;
+  installmentWeekForeignCount: number;
   installmentLoadMonth: number;
+  installmentMonthForeignCount: number;
   riskDays: WeeklyReportInput["riskDays"];
   actions: string[];
   monetaryBasisByMetric: Record<string, MonetaryEpistemicBasis>;
@@ -505,7 +532,7 @@ export interface WeeklyReport {
 export function buildWeeklyReport(input: WeeklyReportInput, todayISO: string): WeeklyReport {
   const to = addDaysISO(todayISO, 7);
   const openWeekInstances = input.weekInstances.filter((i) => !isClosed(i.status));
-  const { total: knownTotal, missing: missingCount } = sumKnownInstances(openWeekInstances);
+  const { total: knownTotal, missing: missingCount, foreign: foreignCount } = sumKnownInstances(openWeekInstances);
   const largest = [...openWeekInstances]
     .filter((i) => {
       const { rem } = resolveReportInstanceAmounts(i);
@@ -517,16 +544,19 @@ export function buildWeeklyReport(input: WeeklyReportInput, todayISO: string): W
     })
     .sort((a, b) => (resolveReportInstanceAmounts(b).rem ?? 0) - (resolveReportInstanceAmounts(a).rem ?? 0))
     .slice(0, 5);
-  // Faz 46 (C3): Only outflow checks belong in weekly check debt load (never customer inflow checks).
-  const checkLoad = sumKnown(
+  // Faz 46 (C3) + DEC-F04-02 #3: Only TRY outflow checks/installments enter TRY weekly/monthly loads; foreign items are counted separately.
+  const checkSum = sumKnown(
     input.maturitiesWeek.filter((m) => m.kind === "check" && m.direction === "outflow"),
-  ).total;
-  const installmentLoadWeek = sumKnown(
+  );
+  const checkLoad = checkSum.total;
+  const instWeekSum = sumKnown(
     input.maturitiesWeek.filter((m) => m.kind === "loan_installment" && m.direction !== "inflow"),
-  ).total;
-  const installmentLoadMonth = sumKnown(
+  );
+  const installmentLoadWeek = instWeekSum.total;
+  const instMonthSum = sumKnown(
     input.installmentsMonth.filter((m) => m.direction !== "inflow"),
-  ).total;
+  );
+  const installmentLoadMonth = instMonthSum.total;
 
   const lineage = evaluateReportCashAndLineage(
     todayISO,
@@ -534,9 +564,11 @@ export function buildWeeklyReport(input: WeeklyReportInput, todayISO: string): W
     input.provenance,
   );
 
+  const totalForeignSignals = foreignCount + checkSum.foreign + instMonthSum.foreign;
   const actions: string[] = [];
   if (input.riskDays.length) actions.push(`${input.riskDays.length} riskli gün — yığılma/kritik kontrol`);
   if (missingCount) actions.push(`${missingCount} kalemde tutar eksik`);
+  if (totalForeignSignals > 0) actions.push(`${foreignNote(totalForeignSignals)} — döviz yükümlülüklerini ayrıca değerlendir`);
   if (installmentLoadMonth > 0) actions.push(`Bu ay kredi taksit yükü ${fmtTL(installmentLoadMonth)}`);
   if (checkLoad > 0) actions.push(`Bu hafta çek yükü ${fmtTL(checkLoad)}`);
   if (actions.length === 0) actions.push("Hafta sakin — rutin hazırlık");
@@ -553,10 +585,10 @@ export function buildWeeklyReport(input: WeeklyReportInput, todayISO: string): W
         ]
       : []),
     ``,
-    `## Bilinen ödeme yükü: ${fmtTL(knownTotal)}${missingCount ? ` · ${missingCount} eksik` : ""}`,
-    `- çek yükü (hafta): ${fmtTL(checkLoad)}`,
-    `- kredi taksiti (hafta): ${fmtTL(installmentLoadWeek)}`,
-    `- kredi taksiti (ay): ${fmtTL(installmentLoadMonth)}`,
+    `## Bilinen ödeme yükü: ${fmtTL(knownTotal)}${missingCount ? ` · ${missingCount} eksik` : ""}${foreignCount ? ` · ${foreignNote(foreignCount)}` : ""}`,
+    `- çek yükü (hafta): ${fmtTL(checkLoad)}${checkSum.foreign ? ` · ${foreignNote(checkSum.foreign, "çek")}` : ""}`,
+    `- kredi taksiti (hafta): ${fmtTL(installmentLoadWeek)}${instWeekSum.foreign ? ` · ${foreignNote(instWeekSum.foreign, "taksit")}` : ""}`,
+    `- kredi taksiti (ay): ${fmtTL(installmentLoadMonth)}${instMonthSum.foreign ? ` · ${foreignNote(instMonthSum.foreign, "taksit")}` : ""}`,
     ``,
     `## En büyük ödemeler`,
     ...(largest.length ? largest.map((i) => `- ${i.dueDate} · ${i.name} · ${formatReportInstanceAmount(i)}`) : ["- yok"]),
@@ -588,10 +620,14 @@ export function buildWeeklyReport(input: WeeklyReportInput, todayISO: string): W
     businessDateISO: lineage.businessDateISO,
     knownTotal,
     missingCount,
+    foreignCount,
     largest,
     checkLoad,
+    checkForeignCount: checkSum.foreign,
     installmentLoadWeek,
+    installmentWeekForeignCount: instWeekSum.foreign,
     installmentLoadMonth,
+    installmentMonthForeignCount: instMonthSum.foreign,
     riskDays: input.riskDays,
     actions,
     monetaryBasisByMetric: lineage.monetaryBasisByMetric,
@@ -640,6 +676,7 @@ export interface MonthlyReport {
   businessDateISO: string;
   paidUnpaidSplit: { paid: number; remaining: number };
   debtServiceKnown: number;
+  debtServiceForeignCount: number;
   monetaryBasisByMetric: Record<string, MonetaryEpistemicBasis>;
   confidenceGrade: ReportConfidenceGrade;
   sourceFreshnessDays: number | null;
@@ -653,14 +690,15 @@ export interface MonthlyReport {
 }
 
 export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
-  // Faz 46 (C3): Exclude customer inflow checks from debt service and sum via Big.js (`money`).
-  const checksOutflow = sumKnown(
+  // Faz 46 (C3) + DEC-F04-02 #3: Exclude customer inflow checks and foreign currencies from TRY debt service; sum via Big.js (`money`).
+  const checksOutSum = sumKnown(
     input.checksInMonth.filter((m) => m.direction === "outflow"),
-  ).total;
-  const installmentsOutflow = sumKnown(
+  );
+  const installmentsOutSum = sumKnown(
     input.installmentsInMonth.filter((m) => m.direction !== "inflow"),
-  ).total;
-  const debtServiceKnown = money(decimal(checksOutflow).plus(decimal(installmentsOutflow)));
+  );
+  const debtServiceKnown = money(decimal(checksOutSum.total).plus(decimal(installmentsOutSum.total)));
+  const debtServiceForeignCount = checksOutSum.foreign + installmentsOutSum.foreign;
   const cm = input.cashMonth;
   const act = input.actualBankCashStatus;
   const prov = input.provenance;
@@ -725,7 +763,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
       ? [`- İptal edilen (toplam dışı): ${cancelledCount} kalem · ${fmtTL(cancelledKnownTotal)}`]
       : []),
     `- kalem: ${input.totalCount} · tutar eksik: ${input.missingCount}${foreignCount > 0 ? ` · ${foreignNote(foreignCount)}` : ""}`,
-    `- borç servisi (çek+taksit, bilinen): ${fmtTL(debtServiceKnown)} [PLANNED]`,
+    `- borç servisi (çek+taksit, bilinen): ${fmtTL(debtServiceKnown)} [PLANNED]${debtServiceForeignCount > 0 ? ` · ${foreignNote(debtServiceForeignCount, "borç servisi kalemi")}` : ""}`,
     ``,
     `## En büyük 10 ödeme`,
     ...(input.topPayments.length
@@ -750,6 +788,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     businessDateISO: lineage.businessDateISO,
     paidUnpaidSplit: { paid: input.paidKnown, remaining: input.knownRemaining },
     debtServiceKnown,
+    debtServiceForeignCount,
     monetaryBasisByMetric: lineage.monetaryBasisByMetric,
     confidenceGrade: lineage.confidenceGrade,
     sourceFreshnessDays: lineage.sourceFreshnessDays,
@@ -766,7 +805,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
 /* ── 4) debt-service × cashflow overlay ("eklensin") ── */
 
 export interface CashMonthLite { monthStart: string; closing: number | null }
-export interface DebtMonthLite { monthStart: string; knownOutflow: number; count: number; missingCount: number }
+export interface DebtMonthLite { monthStart: string; knownOutflow: number; count: number; missingCount: number; foreignCount?: number }
 
 export interface OverlayRow {
   monthStart: string;
@@ -774,6 +813,7 @@ export interface OverlayRow {
   debtOutflow: number;
   debtCount: number;
   debtMissingCount: number;
+  debtForeignCount: number;
   pressure: "none" | "watch" | "high";
 }
 
@@ -830,6 +870,7 @@ export function overlayDebtService(
         debtOutflow,
         debtCount: d?.count ?? 0,
         debtMissingCount,
+        debtForeignCount: d?.foreignCount ?? 0,
         pressure,
       };
     });

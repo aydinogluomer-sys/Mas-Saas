@@ -19,6 +19,26 @@ const TONE: Record<string, "neutral" | "pos" | "neg" | "warn"> = {
 };
 const BADGE: Record<string, Tone> = { pos: "green", neg: "red", warn: "amber", neutral: "neutral" };
 
+const BRIEFING_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function deltaItemSourceHref(sourceTable: string | null | undefined): string {
+  switch (sourceTable) {
+    case "bank_transactions":
+      return "/finance/bank";
+    case "payment_instances":
+      return "/payments/items";
+    case "invoices":
+      return "/finance/invoices";
+    case "checks":
+    case "loan_installments":
+      return "/finance/maturities";
+    case "promise_to_pay":
+      return "/finance/promises";
+    default:
+      return "/finance/treasury";
+  }
+}
+
 interface BriefingPageProps {
   searchParams?: Promise<{ dispatched?: string; dispatchError?: string }>;
 }
@@ -158,6 +178,32 @@ export default async function BriefingPage({ searchParams }: BriefingPageProps) 
             ) : (
               <Badge tone="neutral">son Excel ithalatı: kayıt yok</Badge>
             )}
+            <Link
+              href={
+                provenance.sourceWorkbookId && BRIEFING_UUID_RE.test(provenance.sourceWorkbookId)
+                  ? `/data/imports/${provenance.sourceWorkbookId}`
+                  : "/data/imports/v2"
+              }
+              className="underline underline-offset-2 text-tone-1"
+            >
+              Kaynak İçe Aktarım →
+            </Link>
+            <span className="text-tone-4">·</span>
+            <Link href="/payments/items" className="underline underline-offset-2 text-tone-1">
+              Ödeme Kalemleri →
+            </Link>
+            <span className="text-tone-4">·</span>
+            <Link href="/finance/maturities" className="underline underline-offset-2 text-tone-1">
+              Vadeler →
+            </Link>
+            <span className="text-tone-4">·</span>
+            <Link href="/finance/invoices" className="underline underline-offset-2 text-tone-1">
+              Faturalar →
+            </Link>
+            <span className="text-tone-4">·</span>
+            <Link href="/cashflow/13-week" className="underline underline-offset-2 text-tone-1">
+              13H Likidite →
+            </Link>
           </div>
         </div>
       ) : null}
@@ -224,7 +270,7 @@ export default async function BriefingPage({ searchParams }: BriefingPageProps) 
             value={facts.consolidatedCashTry == null ? "—" : fmtTL(facts.consolidatedCashTry)}
             tone={facts.consolidatedCashTry == null ? "neutral" : "pos"}
             sub={`Saf TRY Kasa: ${facts.availableCash == null ? "—" : fmtTL(facts.availableCash)}`}
-            href="/treasury"
+            href="/finance/treasury"
           />
           <KeyStat
             label="Konsolide 7G Açık (TCMB TL)"
@@ -237,21 +283,21 @@ export default async function BriefingPage({ searchParams }: BriefingPageProps) 
                   : "pos"
             }
             sub={`Saf TRY 7G Açık: ${facts.liquidityGap7 == null ? "—" : fmtTL(facts.liquidityGap7)}`}
-            href="/treasury"
+            href="/finance/treasury"
           />
           <KeyStat
             label="Bugün Konsolide Çıkış"
             value={fmtTL(facts.todayConsolidatedOutflowTry ?? facts.todayOutflowKnown)}
             tone={(facts.todayConsolidatedOutflowTry ?? facts.todayOutflowKnown) > 0 ? "warn" : "neutral"}
             sub={`Saf TRY: ${fmtTL(facts.todayOutflowKnown)} · Döviz: ${facts.todayForeignCurrencyCount} kalem`}
-            href="/payments"
+            href="/payments/items"
           />
           <KeyStat
             label="Gecikmiş Konsolide Çıkış"
             value={fmtTL(facts.overdueConsolidatedOutflowTry ?? facts.overdueKnownOutflow)}
             tone={facts.overdueCount > 0 ? "neg" : "pos"}
             sub={`Saf TRY: ${fmtTL(facts.overdueKnownOutflow)} · Döviz: ${facts.overdueForeignCurrencyCount} kalem`}
-            href="/payments"
+            href="/payments/items"
           />
         </div>
         {(facts.currencyPositions ?? []).length > 0 ? (
@@ -407,7 +453,12 @@ export default async function BriefingPage({ searchParams }: BriefingPageProps) 
                       >
                         {DELTA_CATEGORY_LABELS[item.category]}
                       </Badge>
-                      <span>{item.label}</span>
+                      <Link
+                        href={deltaItemSourceHref(item.sourceTable)}
+                        className="underline underline-offset-2"
+                      >
+                        {item.label}
+                      </Link>
                       {item.counterpartyName ? (
                         <span className="text-tone-3">· {item.counterpartyName}</span>
                       ) : null}

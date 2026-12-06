@@ -1,6 +1,11 @@
 import Link from "@/components/ui/app-link";
 import { StackedRibbonSvg, type StackedRibbonSegment } from "@/components/charts/folio-visuals";
 import { getPool } from "@/lib/db";
+import {
+  evaluateReportFreshness,
+  extractReportProvenance,
+  loadLiveReportSourceState,
+} from "@/lib/reports/board-pack";
 import { listReports } from "@/lib/reports/engine";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
@@ -36,7 +41,10 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   if (denied) return denied;
   const sp = (await searchParams) ?? {};
   const pool = getPool();
-  const reports = await listReports(pool);
+  const [reports, liveSource] = await Promise.all([
+    listReports(pool),
+    loadLiveReportSourceState(pool),
+  ]);
 
   const countBoardPacks = reports.filter(
     (r) => (r.meta && r.meta.packageKind === "board_pack") || r.report_type === "strategic",
@@ -215,6 +223,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
                 <tr className="border-b border-line text-left font-mono text-[10px] uppercase tracking-wider text-tone-3">
                   <th className="py-1 pr-2">tip</th>
                   <th className="py-1 pr-2">dönem</th>
+                  <th className="py-1 pr-2">kaynak kesiti</th>
                   <th className="py-1 pr-2">üretim</th>
                   <th className="py-1 pr-2 text-right">dışa aktarım (.xlsx / pdf / csv)</th>
                   <th className="py-1 text-right">kanal iletimi</th>
@@ -226,6 +235,8 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
                   const label = isBoardPack
                     ? "YK & Banka Paketi"
                     : TYPE_LABEL[r.report_type] ?? r.report_type;
+                  const freshness = evaluateReportFreshness(r, liveSource);
+                  const prov = extractReportProvenance(r.meta);
                   return (
                     <tr key={r.id} className="border-b border-line-faint">
                       <td className="py-1.5 pr-2">
@@ -235,6 +246,23 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
                       </td>
                       <td className="py-1.5 pr-2 font-mono text-xs text-tone-2">
                         {r.period_start === r.period_end ? r.period_start : `${r.period_start} → ${r.period_end}`}
+                      </td>
+                      <td className="py-1.5 pr-2 font-mono text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={freshness.isSuperseded ? "amber" : "green"} dot>
+                            {freshness.badgeLabel}
+                          </Badge>
+                          {prov?.contentSha256 ? (
+                            <span className="text-[10px] text-tone-3" title={prov.contentSha256}>
+                              #{prov.contentSha256.slice(0, 8)}
+                            </span>
+                          ) : null}
+                        </div>
+                        {freshness.reasons.length > 0 ? (
+                          <div className="mt-0.5 text-[10px] text-tone-3">
+                            {freshness.reasons.join(" · ")}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-1.5 pr-2 font-mono text-xs text-tone-3">
                         <Link className="underline decoration-line-strong underline-offset-2" href={`/insights/reports/${r.id}`}>

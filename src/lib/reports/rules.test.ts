@@ -157,3 +157,61 @@ describe("buildCommentaryPrompt (AI = commentary only)", () => {
     expect(p).not.toMatch(/update|insert|delete|mark.*paid.*now/i);
   });
 });
+
+describe("DEC-F04-02 #3 — multi-currency report maturity isolation", () => {
+  it("never mixes USD/EUR/GBP checks or loan installments 1:1 into TRY totals across daily/weekly/monthly reports", () => {
+    const maturities: ReportMaturity[] = [
+      { label: "TRY Çek", dueDate: "2026-07-08", amount: 40_000, direction: "outflow", kind: "check", currency: "TRY" },
+      { label: "USD Çek", dueDate: "2026-07-09", amount: 5_000, direction: "outflow", kind: "check", currency: "USD" },
+      { label: "EUR Taksit", dueDate: "2026-07-10", amount: 3_000, direction: "outflow", kind: "loan_installment", currency: "EUR" },
+      { label: "GBP Taksit", dueDate: "2026-07-11", amount: 2_000, direction: "outflow", kind: "loan_installment", currency: "GBP" },
+      { label: "TRY Taksit", dueDate: "2026-07-12", amount: 60_000, direction: "outflow", kind: "loan_installment", currency: "TRY" },
+    ];
+
+    const daily = buildDailyReport(
+      { dueSoon: [], overdue: [], maturities, criticalThreshold: 100_000 },
+      "2026-07-06",
+    );
+    expect(daily.checksNext7ForeignCount).toBe(1);
+    expect(daily.bodyMd).toContain("5.000 USD");
+    expect(daily.bodyMd).not.toContain("5.000 TL");
+    expect(daily.bodyMd).toContain("1 çek TRY-dışı — toplamda yok");
+
+    const weekly = buildWeeklyReport(
+      {
+        weekInstances: [],
+        maturitiesWeek: maturities,
+        installmentsMonth: maturities.filter((m) => m.kind === "loan_installment"),
+        riskDays: [],
+        largeThreshold: 50_000,
+      },
+      "2026-07-06",
+    );
+    expect(weekly.checkLoad).toBe(40_000);
+    expect(weekly.checkForeignCount).toBe(1);
+    expect(weekly.installmentLoadWeek).toBe(60_000);
+    expect(weekly.installmentWeekForeignCount).toBe(2);
+    expect(weekly.installmentLoadMonth).toBe(60_000);
+    expect(weekly.installmentMonthForeignCount).toBe(2);
+
+    const monthly = buildMonthlyReport({
+      monthStart: "2026-07-01",
+      knownTotal: 100_000,
+      knownRemaining: 100_000,
+      paidKnown: 0,
+      missingCount: 0,
+      totalCount: 1,
+      topPayments: [],
+      providerDist: [],
+      categoryDist: [],
+      ownerDist: [],
+      checksInMonth: maturities.filter((m) => m.kind === "check"),
+      installmentsInMonth: maturities.filter((m) => m.kind === "loan_installment"),
+      cashMonth: null,
+      dataQualityIssues: [],
+    });
+    expect(monthly.debtServiceKnown).toBe(100_000); // 40k TRY + 60k TRY only (never 110k!)
+    expect(monthly.debtServiceForeignCount).toBe(3);
+    expect(monthly.bodyMd).toContain("3 borç servisi kalemi TRY-dışı — toplamda yok");
+  });
+});

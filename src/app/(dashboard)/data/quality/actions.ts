@@ -6,13 +6,16 @@ import { getPool } from "@/lib/db";
 import {
   createActionFromHomeSignal,
   createActionFromAiResponse,
-  createActionFromReport,
   createActionFromReview,
-  createManualAction,
-  setActionStatus,
 } from "@/lib/data-quality/engine";
-import { assignActionItemOwner, autoCloseSettledActionItems } from "@/lib/action-items/engine";
-import { normalizeActionStatus, type DqSeverity } from "@/lib/data-quality/rules";
+import {
+  assignActionItemOwner,
+  autoCloseSettledActionItems,
+  createManualActionItem,
+  createReportActionItem,
+  transitionActionItemStatus,
+} from "@/lib/action-items/engine";
+import type { DqSeverity } from "@/lib/data-quality/rules";
 import { requireActionPermission, safeRedirectPath } from "@/lib/auth";
 
 const SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -69,11 +72,12 @@ export async function createActionFromAiResponseAction(formData: FormData): Prom
 
 export async function createActionFromReportAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("action_items", "insert", "/data/quality");
-  const reportId = String(formData.get("reportId") ?? "");
-  if (reportId) await createActionFromReport(getPool(), reportId, session.id);
+  const reportId = String(formData.get("reportId") ?? "").trim();
+  if (reportId) await createReportActionItem(getPool(), reportId, session.id);
   const b = backTo(formData, "/insights/reports");
   revalidatePath("/data/quality");
   revalidatePath("/insights/reports");
+  revalidatePath("/insights/tasks");
   redirect(b);
 }
 
@@ -81,7 +85,7 @@ export async function createManualActionAction(formData: FormData): Promise<void
   const session = await requireActionPermission("action_items", "insert", "/data/quality");
   const ownerUserIdRaw = String(formData.get("ownerUserId") ?? "").trim();
   const autoCloseRaw = formData.get("autoCloseOnSettlement");
-  await createManualAction(getPool(), {
+  await createManualActionItem(getPool(), {
     title: String(formData.get("title") ?? ""),
     severity: severityFromForm(formData.get("severity")),
     owner: String(formData.get("owner") ?? "").trim() || null,
@@ -128,10 +132,12 @@ export async function autoCloseSettledActionsAction(formData: FormData): Promise
 
 export async function setActionStatusAction(formData: FormData): Promise<void> {
   const session = await requireActionPermission("action_items", "update", "/data/quality");
-  const id = String(formData.get("id") ?? "");
-  const status = normalizeActionStatus(String(formData.get("status") ?? ""));
+  const id = String(formData.get("id") ?? "").trim();
+  const rawStatus = String(formData.get("status") ?? "").trim();
   const completionNote = String(formData.get("completionNote") ?? "").trim() || null;
-  if (id && status) await setActionStatus(getPool(), id, status, session.id, completionNote);
+  if (id && rawStatus) {
+    await transitionActionItemStatus(getPool(), id, rawStatus, session.id, completionNote);
+  }
   const b = backTo(formData);
   revalidatePath("/data/quality");
   revalidatePath("/insights/tasks");

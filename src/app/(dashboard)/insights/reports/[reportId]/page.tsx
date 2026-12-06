@@ -3,7 +3,12 @@ import { notFound } from "next/navigation";
 import { getPool } from "@/lib/db";
 import { loadAiResponse, listAiResponses } from "@/lib/ai/engine";
 import { loadReport } from "@/lib/reports/engine";
-import type { BoardFinancialPackage } from "@/lib/reports/board-pack";
+import {
+  evaluateReportFreshness,
+  extractReportProvenance,
+  loadLiveReportSourceState,
+  type BoardFinancialPackage,
+} from "@/lib/reports/board-pack";
 import { generateReportCommentaryAction } from "@/app/(dashboard)/insights/reports/actions";
 import { createActionFromAiResponseAction, createActionFromReportAction } from "@/app/(dashboard)/data/quality/actions";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +35,8 @@ const TYPE_LABEL: Record<string, string> = {
   cfo_briefing: "CFO Brifingi",
 };
 
+const STRICT_REPORT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default async function ReportDetailPage({
   params,
   searchParams,
@@ -39,16 +46,28 @@ export default async function ReportDetailPage({
 }) {
   const denied = await requireRouteAccess("/insights/reports/[reportId]");
   if (denied) return denied;
-  const { reportId } = await params;
+  const { reportId: rawReportId } = await params;
+  const reportId = (rawReportId ?? "").trim();
+  if (!STRICT_REPORT_UUID_RE.test(reportId)) {
+    notFound();
+  }
   const { ai } = await searchParams;
+  const validAiId = ai && STRICT_REPORT_UUID_RE.test(ai.trim()) ? ai.trim() : undefined;
   const pool = getPool();
-  const [r, selectedAi, aiHistory, facts] = await Promise.all([
+  const [r, liveSource, selectedAi, aiHistory, facts] = await Promise.all([
     loadReport(pool, reportId),
-    ai ? loadAiResponse(pool, ai) : Promise.resolve(undefined),
+    loadLiveReportSourceState(pool),
+    validAiId ? loadAiResponse(pool, validAiId) : Promise.resolve(undefined),
     listAiResponses(pool, 5, reportId),
     loadDecisionFacts(pool),
   ]);
   if (!r) notFound();
+  const provenance = extractReportProvenance(r.meta);
+  const freshness = evaluateReportFreshness(r, liveSource);
+  const sourceImportHref =
+    provenance?.sourceWorkbookId && STRICT_REPORT_UUID_RE.test(provenance.sourceWorkbookId)
+      ? `/data/imports/${provenance.sourceWorkbookId}`
+      : "/data/imports/v2";
   const prompt = (r.meta && typeof r.meta.commentary_prompt === "string"
     ? r.meta.commentary_prompt
     : null) as string | null;
@@ -81,6 +100,9 @@ export default async function ReportDetailPage({
         title={`${TYPE_LABEL[r.report_type] ?? r.report_type} — ${r.period_start}${r.period_end !== r.period_start ? ` → ${r.period_end}` : ""}`}
         right={
           <span className="flex flex-wrap items-center gap-2">
+            <Badge tone={freshness.isSuperseded ? "amber" : "green"} dot>
+              {freshness.badgeLabel}
+            </Badge>
             <Badge tone="green">salt-okunur</Badge>
             <a
               href={`/api/reports/${reportId}/export?format=xlsx`}
@@ -138,6 +160,100 @@ export default async function ReportDetailPage({
           </span>
         }
       >
+        {freshness.isSuperseded ? (
+          <div
+            role="status"
+            data-testid="report-superseded-banner"
+            style={{
+              background: "var(--surface-2)",
+              border: "1px solid var(--warn)",
+              color: "var(--text-1)",
+            }}
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+          >
+            <span className="flex flex-wrap items-center gap-2">
+              <Badge tone="amber" dot>
+                Eski Kesit · Yeni Veri Yüklendi
+              </Badge>
+              <span>
+                {`Bu rapor dondurulmuş bir anlık görüntüdür (${freshness.reasons.join(" · ")}). Kayıtlı rakamlar ve dışa aktarımlar değişmez; güncel kesit için raporlar ekranından yeni rapor üretebilirsiniz.`}
+              </span>
+            </span>
+            <Link href="/insights/reports" className="font-mono text-[11px] underline underline-offset-2">
+              Yeni rapor üret →
+            </Link>
+          </div>
+        ) : null}
+
+        {provenance ? (
+          <div
+            data-testid="report-provenance-strip"
+            style={{
+              background: "var(--surface-2)",
+              border: "1px solid var(--line)",
+              color: "var(--text-2)",
+            }}
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 font-mono text-[11px]"
+          >
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{`as_of: ${provenance.asOfDate}`}</span>
+              <span className="text-tone-4">·</span>
+              <span title={provenance.snapshotId}>{`snapshot: ${provenance.snapshotId.slice(0, 8)}`}</span>
+              <span className="text-tone-4">·</span>
+              <span title={provenance.contentSha256}>{`sha256: ${provenance.contentSha256.slice(0, 12)}`}</span>
+              {provenance.sourceWorkbookId ? (
+                <>
+                  <span className="text-tone-4">·</span>
+                  <span>{`workbook: ${provenance.lastWorkbookFilename ?? provenance.sourceWorkbookId.slice(0, 8)}`}</span>
+                </>
+              ) : null}
+              {provenance.workbookFileSha256 ? (
+                <>
+                  <span className="text-tone-4">·</span>
+                  <span title={provenance.workbookFileSha256}>{`dosya_sha: ${provenance.workbookFileSha256.slice(0, 10)}`}</span>
+                </>
+              ) : null}
+            </span>
+            <span className="text-tone-3">
+              {`son ithalat: ${provenance.latestValidImportAt ?? "yok"} · son ekstre: ${provenance.lastBankTxAt ?? "yok"}`}
+            </span>
+          </div>
+        ) : null}
+
+        <div
+          data-testid="report-drilldown-links"
+          style={{
+            background: "var(--surface-1)",
+            border: "1px solid var(--line-faint)",
+          }}
+          className="mb-4 flex flex-wrap items-center gap-2 px-3 py-2 font-mono text-[11px]"
+        >
+          <span className="uppercase tracking-wider text-tone-3">Kaynağa İniş:</span>
+          <Link href="/payments/items" className="underline underline-offset-2 text-tone-1">
+            Ödeme Kalemleri →
+          </Link>
+          <span className="text-tone-4">·</span>
+          <Link href="/finance/maturities" className="underline underline-offset-2 text-tone-1">
+            Çek &amp; Kredi Vadeleri →
+          </Link>
+          <span className="text-tone-4">·</span>
+          <Link href="/finance/invoices" className="underline underline-offset-2 text-tone-1">
+            Alış / Satış Faturaları →
+          </Link>
+          <span className="text-tone-4">·</span>
+          <Link href="/cashflow/13-week" className="underline underline-offset-2 text-tone-1">
+            13H Likidite →
+          </Link>
+          <span className="text-tone-4">·</span>
+          <Link href="/finance/bank" className="underline underline-offset-2 text-tone-1">
+            Banka Hareketleri →
+          </Link>
+          <span className="text-tone-4">·</span>
+          <Link href={sourceImportHref} className="underline underline-offset-2 text-tone-1">
+            Kaynak İçe Aktarım →
+          </Link>
+        </div>
+
         {boardSnapshot ? (
           <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
             <KeyStat
@@ -149,6 +265,7 @@ export default async function ReportDetailPage({
               }
               tone="pos"
               sub={`TCMB Kur: ${boardSnapshot.fxRatesAsOf ?? "TRY"}`}
+              href="/finance/treasury"
             />
             <KeyStat
               label="TDHP Yönetim FAVÖK"
@@ -159,6 +276,7 @@ export default async function ReportDetailPage({
               }
               tone="neutral"
               sub={`Net Satış: ${boardSnapshot.executiveSummary.netSalesTry == null ? "—" : fmtTL(boardSnapshot.executiveSummary.netSalesTry)}`}
+              href="/finance/ledger"
             />
             <KeyStat
               label="13H En Düşük Kasa"
@@ -169,12 +287,14 @@ export default async function ReportDetailPage({
               }
               tone={(boardSnapshot.executiveSummary.worst13WeekCashTry ?? 0) < 0 ? "neg" : "pos"}
               sub={`CCC: ${boardSnapshot.executiveSummary.cccDays ?? "—"} gün`}
+              href="/cashflow/13-week"
             />
             <KeyStat
               label="Boş Kredi Limiti & Kovenant"
               value={fmtTL(boardSnapshot.executiveSummary.creditAvailableTry)}
               tone={boardSnapshot.executiveSummary.covenantBreachCount > 0 ? "neg" : "pos"}
               sub={`Kovenant İhlali: ${boardSnapshot.executiveSummary.covenantBreachCount}`}
+              href="/finance/facilities"
             />
           </div>
         ) : null}

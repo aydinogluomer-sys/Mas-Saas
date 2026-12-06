@@ -434,21 +434,41 @@ export async function generateCfoBriefing(
   const client = await pool.connect();
   try {
     await client.query("begin");
-    const res = await client.query(
-      `insert into public.reports (id, report_type, period_start, period_end, body_md, meta)
-       values ($1, 'cfo_briefing', $2::date, $2::date, $3, $4::jsonb)
-       returning id`,
-      [reportId, todayISO, bodyMd, JSON.stringify({
-        availableCash: facts.availableCash,
-        consolidatedCashTry: facts.consolidatedCashTry ?? null,
-        liquidityGap7: facts.liquidityGap7,
-        consolidatedGap7Try: facts.consolidatedGap7Try ?? null,
-        fxRatesAsOf: facts.fxRatesAsOf ?? null,
-        overdueCount: facts.overdueCount,
-        criticalControls: facts.criticalControls.length,
-        provenance,
-        snapshot: frozenSnapshot,
-      })]);
+    const serializedMeta = JSON.stringify({
+      availableCash: facts.availableCash,
+      consolidatedCashTry: facts.consolidatedCashTry ?? null,
+      liquidityGap7: facts.liquidityGap7,
+      consolidatedGap7Try: facts.consolidatedGap7Try ?? null,
+      fxRatesAsOf: facts.fxRatesAsOf ?? null,
+      overdueCount: facts.overdueCount,
+      criticalControls: facts.criticalControls.length,
+      provenance,
+      snapshot: frozenSnapshot,
+    });
+    let res;
+    await client.query("savepoint sp_briefing_entity");
+    try {
+      res = await client.query(
+        `insert into public.reports (id, report_type, period_start, period_end, body_md, meta, legal_entity_id)
+         values ($1, 'cfo_briefing', $2::date, $2::date, $3, $4::jsonb, public.current_legal_entity_id())
+         returning id`,
+        [reportId, todayISO, bodyMd, serializedMeta],
+      );
+      await client.query("release savepoint sp_briefing_entity");
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "42703" || code === "42883") {
+        await client.query("rollback to savepoint sp_briefing_entity");
+        res = await client.query(
+          `insert into public.reports (id, report_type, period_start, period_end, body_md, meta)
+           values ($1, 'cfo_briefing', $2::date, $2::date, $3, $4::jsonb)
+           returning id`,
+          [reportId, todayISO, bodyMd, serializedMeta],
+        );
+      } else {
+        throw err;
+      }
+    }
     if (res.rowCount !== 1) {
       throw new Error("CFO brifing raporu oluşturulamadı");
     }
