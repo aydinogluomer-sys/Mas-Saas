@@ -23,7 +23,7 @@ function pretty(value: string): string {
 }
 
 const jsonCell = (value: string) => {
-  if (value === "—") return <span className="text-tone-4">—</span>;
+  if (!value || value === "—") return <span className="text-tone-4">—</span>;
   return (
     <Tooltip>
       <TooltipTrigger asChild>

@@ -347,4 +347,75 @@ export function evaluateIbanControlStatus(input: {
   };
 }
 
+const CONTROL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Pure deterministic mapping from a control/alert finding (`checkCode` + optional `subjectTable`/`subjectId`)
+ * to the exact operational source route for drill-down (`F6.6`).
+ */
+export function resolveControlSourceHref(
+  checkCode: string,
+  subjectTable?: string | null,
+  subjectId?: string | null,
+): string {
+  const cleanId =
+    typeof subjectId === "string" && CONTROL_UUID_RE.test(subjectId.trim())
+      ? subjectId.trim()
+      : null;
+
+  switch (subjectTable) {
+    case "invoices":
+      return cleanId ? `/finance/invoices?invoice=${encodeURIComponent(cleanId)}` : "/finance/invoices";
+    case "payment_instances":
+      return cleanId ? `/payments/calendar?instance=${encodeURIComponent(cleanId)}` : "/payments/items";
+    case "payments":
+      return cleanId ? `/payments/${encodeURIComponent(cleanId)}/edit` : "/payments/items";
+    case "bank_transactions":
+      return cleanId ? `/finance/bank?txn=${encodeURIComponent(cleanId)}` : "/finance/bank";
+    case "checks":
+      return cleanId ? `/finance/checks?check=${encodeURIComponent(cleanId)}` : "/finance/checks";
+    case "loans":
+      return cleanId ? `/finance/loans/${encodeURIComponent(cleanId)}` : "/finance/loans";
+    case "credit_facilities":
+      return "/finance/facilities";
+    case "parties":
+      return cleanId ? `/finance/counterparties?party=${encodeURIComponent(cleanId)}` : "/finance/counterparties";
+    case "ibans":
+    case "iban_change_events":
+      return "/finance/counterparties";
+    case "documents":
+      return cleanId ? `/data/documents?document=${encodeURIComponent(cleanId)}` : "/data/documents";
+    case "accounting_periods":
+    case "cashflow_months":
+      return "/cashflow/close";
+    default:
+      break;
+  }
+
+  switch (checkCode) {
+    case "duplicate_invoice":
+    case "allocation_over_invoice":
+      return "/finance/invoices";
+    case "payment_without_invoice":
+    case "large_payment":
+    case "approval_bypass":
+    case "duplicate_payment_template":
+      return "/payments/items";
+    case "near_duplicate_bank_txn":
+    case "unmatched_bank_txn_aged":
+    case "unknown_counterparty":
+      return "/finance/bank";
+    case "iban_changed":
+      return "/finance/counterparties";
+    case "duplicate_check":
+      return "/finance/checks";
+    case "closed_period_mutation":
+      return "/cashflow/close";
+    case "missing_source_document":
+      return "/data/documents";
+    default:
+      return "/data/reconciliation";
+  }
+}
+
 

@@ -1,0 +1,615 @@
+{
+  "feature": "F6.6",
+  "title": "Arama, Belge ve Kalite + Faz F6 Kapısı (IMP-F66 / QA-F6-GATE)",
+  "gate": "Faz F6 Kapısı",
+  "releaseBranch": "release/production-readiness-2026-11-28",
+  "baseSha": "75874a8d64e976c2b2769bf4d5b16455bc5bbc87",
+  "verifiedAt": "2026-12-07T01:18:00+03:00",
+  "dataClass": "DISPOSABLE_SYNTHETIC",
+  "status": "PASS",
+  "sacredBoundaries": {
+    "liveDatabaseUrlUntouched": "127.0.0.1:5432/mas_radar_dev",
+    "liveDatabaseQueries": 0,
+    "liveDocumentVaultUntouched": "var/documents",
+    "liveDocumentVaultWrites": 0,
+    "migrations0001To0125Modified": false,
+    "isolatedCluster": {
+      "pgBin": "C:\\MAS\\pgsql16\\bin",
+      "pgVersion": "16.14",
+      "host": "127.0.0.1",
+      "port": 55466,
+      "verifyDatabase": "mas_radar_f66_verify",
+      "restoredDatabase": "mas_radar_f66_restored",
+      "runtimeRole": "mas_radar_app",
+      "migrationsApplied": 125,
+      "postDropPgDatabaseCount": 0,
+      "scratchDirExistsAfter": false
+    }
+  },
+  "ownedRoutesVerified": [
+    {
+      "route": "/api/search",
+      "kind": "api",
+      "authGuard": "401 unauthenticated; 403 kiosk_operator / non-APP_ROLES (0 SQL); canSeeRoute(user.role, stripHrefQuery(hit.href))",
+      "entityIsolation": "CSG-04 active legal_entity_id isolation across invoices, checks, loans, payment_instances, bank_transactions, promise_to_pay, parties, documents, audit_logs (0 cross-entity leaks)",
+      "mutationGuard": "mutationIntent -> { hits: [], refused: true } with 0 DB writes"
+    },
+    {
+      "route": "/api/documents/[documentId]/download",
+      "kind": "api",
+      "authGuard": "401 unauthenticated; 403 kiosk_operator / non-APP_ROLES; strict RFC UUID regex closes FND-08 ('------------------------------------' -> 400 with 0 SQL / 0 PG 22P02)",
+      "entityIsolation": "CSG-04 docEntityAllowedSql -> 404 for foreign legal entity with 0 byte leak",
+      "integrityGuard": "SHA-256 verified against CAS disk bytes on every download; 200 with X-Document-Sha256 when intact, 409 DocumentIntegrityError when corrupted"
+    },
+    {
+      "route": "/data/documents",
+      "kind": "page",
+      "filterToCsvParity": "filterDocuments(q, docType, documentId) === documentsToCsv (1:1 row & scope parity, G02 null -> '', 0 -> '0')",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/data/quality",
+      "kind": "page",
+      "filterToCsvParity": "filterQualityBlockers(severity, q) === qualityFindingsToCsv (1:1 row & scope parity, G02 null -> '', 0 -> '0')",
+      "alertToSourceAndAction": "Every blocker & 7 quality pillars link to source screen (/data/imports/[workbookId], /payments/missing, /finance/treasury, /finance/bank, /data/reconciliation) and resolution action (/data/reviews, createActionTask -> /insights/tasks)",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/data/reviews",
+      "kind": "page",
+      "filterToCsvParity": "loadFilteredReviews(status, severity, q) === reviewsToCsv (1:1 row & scope parity, G02 row_index 0 -> '0', null -> '')",
+      "entityIsolation": "CSG-04 workbookEntityScopeSql on list & bulkUpdateReviewStatusAction",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/data/sources",
+      "kind": "page",
+      "filterToCsvParity": "loadFilteredSourceWorkbooks(q) === sourceWorkbooksToCsv (1:1 row & scope parity, G02 null -> '', 0 -> '0')",
+      "entityIsolation": "CSG-04 workbookEntityScopeSql",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/finance/archive",
+      "kind": "page",
+      "filterToCsvParity": "listArchive(entity, q) === archiveRecordsToCsv (1:1 row & scope parity, G02 null -> '', 0 -> '0')",
+      "rbacAndPeriodLock": "canRestore gated to admin & finance_manager; locked accounting_periods/cashflow_months raise DomainError('CONFLICT'); CSG-04 isolated",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/system/archive",
+      "kind": "page",
+      "filterToCsvParity": "listArchive(type, q) === archiveRecordsToCsv (1:1 row & scope parity, G02 null -> '', 0 -> '0')",
+      "rbacAndLifecycle": "documents archive sets status='archived' on archiveRecord and status='active' on restoreRecord with app.allow_archive_restore=true + audit_logs",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/system/audit",
+      "kind": "page",
+      "filterToCsvParity": "loadFilteredAuditLogs(entityTable, action, actor, entryId) === auditLogsToCsv & AuditTable client CSV (G02 null -> '', 0 -> '0')",
+      "entityIsolation": "CSG-04 matches_active_legal_entity(al.legal_entity_id)",
+      "readonlyGetZeroWrites": true
+    },
+    {
+      "route": "/system/controls",
+      "kind": "page",
+      "filterToCsvParity": "filterControlAlerts(status, severity, checkCode, q) === controlAlertsToCsv (1:1 row & scope parity, G02 null -> '', 0 -> '0')",
+      "alertToSourceAndAction": "resolveControlSourceHref links every alert to concrete source screen/record and raiseActionItemForAlert populates action_items.source_href -> /insights/tasks",
+      "readonlyGetZeroWrites": true
+    }
+  ],
+  "defectsClosed": [
+    {
+      "id": "FND-08",
+      "file": "src/app/api/documents/[documentId]/download/route.ts",
+      "summary": "Replaced permissive /^[0-9a-f-]{36}$/i with strict RFC UUID regex /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i so 36 hyphens return HTTP 400 with 0 SQL queries and 0 PostgreSQL 22P02 errors."
+    },
+    {
+      "id": "BUG-F66-SEARCH-LOANS-COL",
+      "file": "src/lib/search/registry.ts",
+      "summary": "Fixed loans.amountColumn from non-existent 'principal_amount' to schema column 'principal' (0005_financing.sql), restoring loan search hits."
+    },
+    {
+      "id": "BUG-F66-DOC-STORAGE-ENV",
+      "file": "src/lib/documents/storage.ts",
+      "summary": "Added MAS_DOCUMENT_STORAGE_ROOT recognition in documentRoot() alongside MAS_DOCUMENT_STORAGE_DIR and MAS_DOCUMENT_ROOT."
+    },
+    {
+      "id": "BUG-F66-DOC-ARCHIVE-STATUS",
+      "file": "src/lib/archive/engine.ts",
+      "summary": "Aligned archiveRecord/restoreRecord with 0084_documents_and_attachments.sql status check constraint by transitioning documents.status between 'active' and 'archived'."
+    },
+    {
+      "id": "BUG-F66-AUDIT-CSV-G02",
+      "file": "src/components/system/audit-table.tsx",
+      "summary": "Preserved null cells in AuditTable data model so visual table displays '—' while CSV export emits '' (G02 BLANK != ZERO)."
+    }
+  ],
+  "g12IsolatedVaultBackupRestoreProof": {
+    "status": "PASS",
+    "sourceDatabase": "mas_radar_f66_verify",
+    "targetRestoredDatabase": "mas_radar_f66_restored",
+    "dumpTool": "C:\\MAS\\pgsql16\\bin\\pg_dump.exe (-Fc)",
+    "restoreTool": "C:\\MAS\\pgsql16\\bin\\pg_restore.exe",
+    "documentsVerified": ["PDF (application/pdf, linked to invoices)", "XLSX (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, linked to invoices)"],
+    "postRestoreSweepIntegrity": {
+      "checked": 2,
+      "missing": 0,
+      "corrupt": 0
+    },
+    "postRestoreHttpDownload": {
+      "status": 200,
+      "byteForByteIdentical": true,
+      "xDocumentSha256Matched": true
+    },
+    "singleByteCasCorruptionProbe": {
+      "sweepCorruptCount": 1,
+      "httpDownloadStatus": 409,
+      "errorClass": "DocumentIntegrityError"
+    },
+    "postTestDatabaseCleanup": {
+      "restoredDbRemainingInPgDatabase": 0
+    }
+  },
+  "phaseF6GateSessionProof": {
+    "status": "PASS",
+    "sessionLegalEntity": "MAS-CFO-GATE (isolated synthetic entity)",
+    "asOfDate": "2026-12-06",
+    "steps": {
+      "1_standardImportV2": {
+        "previewCommitParity": true,
+        "sheetsLoaded": ["06_BANKA_HESAPLARI", "01_ODEMELER", "02_CEKLER", "08_FATURALAR"],
+        "reviewsOpened": 2,
+        "postImportRecomputeCompleted": true
+      },
+      "2_canonicalKpisAndOverview_F61": {
+        "oracleAvailableCashTry": 500000,
+        "measuredAvailableCashTry": 500000,
+        "oracleOpenReceivablesTry": 180000,
+        "measuredOpenReceivablesTry": 180000,
+        "oracleOpenPayablesTry": 84000,
+        "measuredOpenPayablesTry": 84000,
+        "deviationKurus": 0
+      },
+      "3_reportsAndBriefing_F62": {
+        "cfoBriefingGenerated": true,
+        "dailyReportGenerated": true,
+        "boardPackageGenerated": true,
+        "boardPackXlsxBufferDeterministic": true
+      },
+      "4_assistantAndFacts_F63": {
+        "responseMode": "deterministic",
+        "factCitationsReturned": true,
+        "drillDownLinksReturned": true,
+        "apiFactsStatus": 200,
+        "financialMutations": 0
+      },
+      "5_remindersAndOutbox_F64": {
+        "scheduleRemindersCompleted": true,
+        "testReceiptChannelFailedCount": 0,
+        "abortTimeoutTransitionedTo": "delivery_uncertain",
+        "humanResolutionTransitionedTo": "sent"
+      },
+      "6_searchQualityControlsVault_F66": {
+        "invoiceSearchDrillDown": "/finance/invoices?invoice=<id>",
+        "partySearchDrillDown": "/finance/counterparties?party=<id>",
+        "qualityReviewLinkedToTask": true,
+        "controlAlertLinkedToTask": true,
+        "attachedInvoicePdfSweepIntegrityClean": true,
+        "attachedInvoicePdfDownloadStatus": 200
+      },
+      "7_workerAndIntegrationFailures_F65_F45": {
+        "jobDispatcherTimeoutToDeadLetter": true,
+        "replayJobRecoverySucceeded": true,
+        "integrationHttp429RetryableRecorded": true,
+        "integrationHttpTimeoutRetryableRecorded": true,
+        "neverSyncedFreshnessBlankNotZero": "Henüz senkronize edilmedi",
+        "priorSyncErrorFreshnessTone": "red"
+      }
+    }
+  },
+  "reportAndChartSourceMatrix": {
+    "version": "2026-12-07.f6-gate",
+    "reports": [
+      {
+        "reportType": "daily",
+        "label": "Günlük Nakit & Ödeme Raporu",
+        "sourceTablesOrViews": [
+          "public.payment_instances",
+          "public.payments",
+          "public.checks",
+          "public.loan_installments",
+          "public.treasury_position_summary",
+          "public.receivables_open",
+          "public.payables_open"
+        ],
+        "tsEngine": "src/lib/reports/engine.ts#generateDaily -> src/lib/reports/rules.ts#buildDailyReport",
+        "currencyPolicy": "Saf TRY raporlama (isReportingCurrency); TRY-dışı kalemler foreignCount ve doğal döviz kovalarında ayrı gösterilir, kursuz 1:1 toplanmaz.",
+        "blankNotZeroRule": "G02 BLANK != ZERO & FIN-03: amount IS NULL kalemler missingCount olarak ayrılır; açılışı doğrulanmamış banka hesabı null ('—') kalır.",
+        "drillDownRoutes": ["/payments", "/finance/maturities", "/finance/treasury", "/insights/reports"]
+      },
+      {
+        "reportType": "weekly",
+        "label": "Haftalık Likidite & Vade Raporu",
+        "sourceTablesOrViews": [
+          "public.payment_instances",
+          "public.checks",
+          "public.loan_installments",
+          "public.treasury_position_summary",
+          "public.liquidity_forecast_daily"
+        ],
+        "tsEngine": "src/lib/reports/engine.ts#generateWeekly -> src/lib/reports/rules.ts#buildWeeklyReport",
+        "currencyPolicy": "Saf TRY vade toplamı + ayrı döviz kovaları; konsolide özetlerde yalnız pozitif TCMB spot kuru (fx_rate_snapshots) kullanılır.",
+        "blankNotZeroRule": "G02 BLANK != ZERO: Tutarı bilinmeyen vadeler 0 sayılmaz, veri kalitesi uyarısı ve missingCount ile raporlanır.",
+        "drillDownRoutes": ["/cashflow/13-week", "/payments/calendar", "/finance/maturities", "/insights/reports"]
+      },
+      {
+        "reportType": "monthly",
+        "label": "Aylık Nakit Akışı & Borç Servisi Raporu",
+        "sourceTablesOrViews": [
+          "public.cashflow_months",
+          "public.cashflow_lines",
+          "public.payment_instances",
+          "public.checks",
+          "public.loan_installments",
+          "public.treasury_position_summary"
+        ],
+        "tsEngine": "src/lib/reports/engine.ts#generateMonthly -> src/lib/reports/rules.ts#buildMonthlyReport",
+        "currencyPolicy": "Yarı-açık [ayBaşı, sonrakiAyBaşı) penceresinde saf TRY toplam + foreign_count ayrımı; iptal edilen ve kısmi ödenen kalemler ayrı mutabakat satırlarında tutulur.",
+        "blankNotZeroRule": "G02 BLANK != ZERO: cashflow_months opening/income/expense/closing NULL ise null korunur, 0 TL uydurulmaz.",
+        "drillDownRoutes": ["/cashflow/monthly", "/payments", "/finance/loans", "/insights/reports"]
+      },
+      {
+        "reportType": "cfo_briefing",
+        "label": "Sabah CFO Brifingi",
+        "sourceTablesOrViews": [
+          "public.treasury_position_summary",
+          "public.liquidity_gap_7d_30d",
+          "public.working_capital_metrics",
+          "public.control_registry",
+          "public.control_alerts",
+          "public.promise_to_pay",
+          "public.payment_instances"
+        ],
+        "tsEngine": "src/lib/briefing/engine.ts#generateCfoBriefing -> src/lib/briefing/rules.ts#renderBriefing",
+        "currencyPolicy": "Doğal döviz pozisyonları + fx_rate_snapshots TCMB spot kuru ile konsolide TRY; kur yoksa 1:1 toplanmaz.",
+        "blankNotZeroRule": "G02 BLANK != ZERO: Bilinmeyen bakiye veya DSO/CCC metinde '—' olarak yazılır, sahte 0 TL veya 0 gün üretilmez.",
+        "drillDownRoutes": ["/insights/briefing", "/finance/treasury", "/system/controls", "/finance/promises"]
+      },
+      {
+        "reportType": "strategic",
+        "label": "Yönetim Kurulu Finansal Paketi (Board Pack Markdown & Deterministik .xlsx)",
+        "sourceTablesOrViews": [
+          "public.treasury_position_summary",
+          "public.receivables_open",
+          "public.payables_open",
+          "public.working_capital_metrics",
+          "public.management_trial_balance",
+          "public.budget_vs_actual",
+          "public.credit_facility_utilization",
+          "public.covenant_records"
+        ],
+        "tsEngine": "src/lib/reports/engine.ts#generateBoardPackage -> src/lib/reports/board-pack.ts#loadBoardFinancialPackage & buildBoardPackExcelBuffer",
+        "currencyPolicy": "TRY baz + TCMB spot kur damgalı konsolide özet; kursuz döviz kovaları ayrı listelenir.",
+        "blankNotZeroRule": "G02 BLANK != ZERO: Eksik açılış veya tanımsız rasyolar Markdown'da '—', Excel'de boş hücre (null) olarak yazılır; sabit ZIP zaman damgasıyla deterministik .xlsx üretir.",
+        "drillDownRoutes": ["/insights/reports", "/finance/ledger", "/finance/budgets", "/finance/facilities"]
+      }
+    ],
+    "canonicalKpis": [
+      {
+        "key": "available_cash_now",
+        "label": "Serbest Kullanılabilir Nakit",
+        "sourceTablesOrViews": ["public.treasury_position_summary", "public.cash_accounts", "public.bank_transactions", "public.fx_rate_snapshots"],
+        "tsEngine": "src/lib/metrics/canonical-kpis.ts#loadCanonicalTreasuryCashKpi",
+        "currencyPolicy": "TRY baz + doğal döviz kovaları (USD/EUR/GBP); konsolide modda yalnız pozitif TCMB spot kuruyla çevrilir.",
+        "blankNotZeroRule": "FIN-03 & G02: Aktif TRY hesabında opening_balance IS NULL ise availableNowTry = null ('—').",
+        "drillDownRoute": "/finance/treasury"
+      },
+      {
+        "key": "cash_runway",
+        "label": "Nakit Pisti (Runway)",
+        "sourceTablesOrViews": ["public.cashflow_months", "public.liquidity_forecast_daily"],
+        "tsEngine": "src/lib/facts/engine.ts#computeDualCashRunway",
+        "currencyPolicy": "TRY baz ve pozitif TCMB spot kuruyla çevrilmiş nakit projeksiyonu.",
+        "blankNotZeroRule": "G02: Kapanışı NULL aylar 0 veya negatif sayılmaz; eksik açılış açıkça bildirilir.",
+        "drillDownRoute": "/cashflow/13-week"
+      },
+      {
+        "key": "min_cash_13w",
+        "label": "13 Haftalık Dip Nakit",
+        "sourceTablesOrViews": ["public.liquidity_forecast_daily", "public.treasury_position_summary"],
+        "tsEngine": "src/lib/home/overview-snapshot.ts#loadOverviewPrimary",
+        "currencyPolicy": "Konsolide TRY (pozitif TCMB spot kuruyla); kursuz döviz 1:1 dahil edilmez.",
+        "blankNotZeroRule": "FIN-03 & G02: Serbest kasa açılışı NULL ise dip bakiye null kalır.",
+        "drillDownRoute": "/cashflow/13-week"
+      },
+      {
+        "key": "outflow_7d",
+        "label": "7 Günlük Açık Ödeme Çıkışı",
+        "sourceTablesOrViews": ["public.payment_instances"],
+        "tsEngine": "src/lib/metrics/canonical-kpis.ts#loadCanonicalOutflow7dKpi",
+        "currencyPolicy": "Saf TRY kalan tutar + ayrı foreignBuckets.",
+        "blankNotZeroRule": "G02: amount IS NULL açık kalemler missingAmountCount ile sayılır, 0 sayılmaz.",
+        "drillDownRoute": "/payments"
+      },
+      {
+        "key": "overdue_outflow",
+        "label": "Vadesi Geçmiş Ödeme Yükü",
+        "sourceTablesOrViews": ["public.payment_instances"],
+        "tsEngine": "src/lib/home/overview-snapshot.ts#computeKnownOutflow",
+        "currencyPolicy": "Yalnız TRY açık kalan bakiye; TRY-dışı gecikmişler foreign ile ayrılır.",
+        "blankNotZeroRule": "G02: Tüm gecikmiş kalemler NULL tutarlıysa null / 'TUTAR EKSİK' üretilir.",
+        "drillDownRoute": "/payments?filter=overdue"
+      },
+      {
+        "key": "open_receivables",
+        "label": "Açık Ticari Alacak",
+        "sourceTablesOrViews": ["public.receivables_open", "public.invoices", "public.payment_allocations"],
+        "tsEngine": "src/lib/metrics/canonical-kpis.ts#loadCanonicalReceivablesKpi",
+        "currencyPolicy": "Saf TRY + ayrı döviz kovaları; konsolide görünümde pozitif TCMB spot kuru.",
+        "blankNotZeroRule": "G02: Doğrulanmış boş küme 0,00 ₺; kaynak/şema hatasında null ('—').",
+        "drillDownRoute": "/finance/receivables"
+      },
+      {
+        "key": "open_payables",
+        "label": "Açık Ticari Borç",
+        "sourceTablesOrViews": ["public.payables_open", "public.invoices", "public.payment_allocations"],
+        "tsEngine": "src/lib/metrics/canonical-kpis.ts#loadCanonicalPayablesKpi",
+        "currencyPolicy": "Saf TRY + ayrı döviz kovaları; konsolide görünümde pozitif TCMB spot kuru.",
+        "blankNotZeroRule": "G02: Doğrulanmış boş küme 0,00 ₺; kaynak/kur belirsizliği ayrı işaretlenir.",
+        "drillDownRoute": "/finance/invoices?direction=purchase"
+      },
+      {
+        "key": "net_working_capital",
+        "label": "Net İşletme Sermayesi (Alacak − Borç)",
+        "sourceTablesOrViews": ["public.receivables_open", "public.payables_open", "public.working_capital_metrics"],
+        "tsEngine": "src/lib/home/overview-snapshot.ts#loadOverviewSecondary",
+        "currencyPolicy": "TRY baz ve TCMB spot konsolide TRY; kur çevrimi olmadan farklı dövizler çıkarılmaz.",
+        "blankNotZeroRule": "G02: Kaynaklar tanımsızsa null ('—'), dengeli pozisyonda ölçülmüş 0,00 ₺.",
+        "drillDownRoute": "/finance/receivables"
+      },
+      {
+        "key": "cash_conversion_cycle",
+        "label": "Nakit Dönüşüm Döngüsü (CCC)",
+        "sourceTablesOrViews": ["public.working_capital_metrics", "public.dso_dpo_components", "public.inventory_items"],
+        "tsEngine": "src/lib/costing/engine.ts#loadWorkingCapital",
+        "currencyPolicy": "TRY baz 365G satış/alış ve TDHP 150-157 TRY stok bakiyesi üzerinden gün hesabı.",
+        "blankNotZeroRule": "G02: Satış/alış paydası yetersiz veya stok (DIO) tanımsızsa tam CCC null ('—') döner, 0 gün uydurulmaz.",
+        "drillDownRoute": "/insights/analysis"
+      },
+      {
+        "key": "debt_service_30d",
+        "label": "30 Günlük Borç Servisi (Çek + Kredi)",
+        "sourceTablesOrViews": ["public.checks", "public.loan_installments", "public.debt_maturity_ladder"],
+        "tsEngine": "src/lib/financing/engine.ts#loadMaturityItems & src/lib/analytics/models.ts#debtServiceModel",
+        "currencyPolicy": "Saf TRY modelde yalnız TRY toplanır (foreignCurrencyCount ayrı); konsolide özetlerde TCMB kuru kullanılır.",
+        "blankNotZeroRule": "G02: Penceredeki tüm kalemlerin tutarı NULL ise null ('—') döner.",
+        "drillDownRoute": "/finance/maturities"
+      },
+      {
+        "key": "loan_remaining",
+        "label": "Kalan Kredi Borcu",
+        "sourceTablesOrViews": ["public.loans", "public.loan_installments"],
+        "tsEngine": "src/lib/financing/engine.ts#loadLoans",
+        "currencyPolicy": "Saf TRY anapara/taksit bakiyesi + meta.foreignBuckets ayrımı.",
+        "blankNotZeroRule": "G02: Tüm açık taksit tutarları NULL ise null ('—'); tamamen ödenmişse 0,00 ₺.",
+        "drillDownRoute": "/finance/loans"
+      },
+      {
+        "key": "part_margin",
+        "label": "Parça Kârlılık Marjı",
+        "sourceTablesOrViews": ["public.part_profitability_runs", "public.management_journal_lines"],
+        "tsEngine": "src/lib/production/engine.ts#loadPartProfitability & src/lib/analytics/models.ts#profitabilityModel",
+        "currencyPolicy": "TRY baz; dövizli satış/BOM girdileri yalnız pozitif TCMB spot kuru varsa çevrilir.",
+        "blankNotZeroRule": "G02: Satış fiyatı, süre veya kur NULL ise margin_rate = null kalır, 0% çizilmez.",
+        "drillDownRoute": "/production/profitability"
+      },
+      {
+        "key": "decision_confidence",
+        "label": "Karar Güveni Skoru",
+        "sourceTablesOrViews": ["public.mapping_reviews", "public.payment_instances", "public.cashflow_lines"],
+        "tsEngine": "src/lib/data-quality/rules.ts#decisionConfidenceScore",
+        "currencyPolicy": "Boyutsuz kalite skoru (0–100 puan; high >= 80, medium 55–79, low < 55).",
+        "blankNotZeroRule": "G02: Eksik tutarlar (amount IS NULL) sıfır sayılmaz, skoru düşüren açık kalite sinyali olarak işlenir.",
+        "drillDownRoute": "/data/quality"
+      }
+    ],
+    "chartAndAnalysisModels": [
+      {
+        "modelId": "OverviewCashChart",
+        "label": "Ana Ekran 13 Haftalık / Aylık Bakiye ve Ödeme Baskısı Grafikleri",
+        "sourceTablesOrViews": ["public.liquidity_forecast_daily", "public.cashflow_months", "public.treasury_position_summary", "public.payment_instances", "public.fx_rate_snapshots"],
+        "tsEngine": "src/lib/home/overview-snapshot.ts#buildOverviewChartsByCurrency -> src/components/home/overview-cash-chart.tsx",
+        "currencyPolicy": "CONSOLIDATED (TCMB spot TRY), TRY, USD, EUR, GBP sekmeleri; kursuz döviz asla 1:1 konsolide edilmez.",
+        "blankNotZeroRule": "G02 & FIN-03: Açılışı doğrulanmamış para biriminde bakiye serisi null noktalar üretir, 0 çizgisi çizilmez.",
+        "drillDownRoute": "/cashflow/13-week"
+      },
+      {
+        "modelId": "cashTrendModel",
+        "label": "Kasa Eğilimi (Açılış & Kapanış)",
+        "sourceTablesOrViews": ["public.cashflow_months"],
+        "tsEngine": "src/lib/analytics/models.ts#cashTrendModel",
+        "currencyPolicy": "TRY baz aylık nakit akışı.",
+        "blankNotZeroRule": "G02: opening veya closing NULL olan aylar null nokta olarak kalır ve unknownCount içinde sayılır.",
+        "drillDownRoute": "/cashflow/monthly?month=<YYYY-MM>"
+      },
+      {
+        "modelId": "incomeExpenseModel",
+        "label": "Gelir, Gider ve Net Hareket",
+        "sourceTablesOrViews": ["public.cashflow_months"],
+        "tsEngine": "src/lib/analytics/models.ts#incomeExpenseModel",
+        "currencyPolicy": "TRY baz aylık gelir/gider.",
+        "blankNotZeroRule": "G02: Net hareket yalnız hem income hem expense biliniyorsa (non-null) hesaplanır; aksi halde null döner.",
+        "drillDownRoute": "/cashflow/monthly?month=<YYYY-MM>"
+      },
+      {
+        "modelId": "paymentPressureModel",
+        "label": "Ödeme Baskısı Ufku (Gecikmiş / 0-3 / 4-6 / 7-12 / 13-24 Ay)",
+        "sourceTablesOrViews": ["public.payment_instances", "public.payments"],
+        "tsEngine": "src/lib/analytics/models.ts#paymentPressureModel",
+        "currencyPolicy": "Yalnız isComparableCurrency ('TRY') tutarlar toplanır; yabancı para kalemler foreignCurrencyCount ile ayrı tutulur.",
+        "blankNotZeroRule": "G02: Kovadaki tüm kalemlerin tutarı NULL ise kova değeri null döner (0 değil).",
+        "drillDownRoute": "/payments/items"
+      },
+      {
+        "modelId": "debtServiceModel",
+        "label": "Aylık Borç Servisi (Çek + Kredi Taksiti)",
+        "sourceTablesOrViews": ["public.checks", "public.loan_installments"],
+        "tsEngine": "src/lib/analytics/models.ts#debtServiceModel",
+        "currencyPolicy": "Yalnız TRY çıkışlar toplanır; dövizli çek/taksit meta.foreignCurrencyCount içinde raporlanır.",
+        "blankNotZeroRule": "G02: İlgili aydaki tüm eşleşen kalemler NULL tutarlıysa değer null döner; vadesi gelen kalem yoksa 0 döner.",
+        "drillDownRoute": "/finance/maturities"
+      },
+      {
+        "modelId": "capacityModel",
+        "label": "Makine Kapasite Kullanımı",
+        "sourceTablesOrViews": ["public.capacity_models", "public.production_operations"],
+        "tsEngine": "src/lib/analytics/models.ts#capacityModel",
+        "currencyPolicy": "Oransal dakika kapasite kullanımı (%).",
+        "blankNotZeroRule": "G02: utilization_rate IS NULL olan operasyonlar null kalır ve unknownCount'a eklenir.",
+        "drillDownRoute": "/production/capacity"
+      },
+      {
+        "modelId": "profitabilityModel",
+        "label": "Parça Marj Dağılımı (Fiili 7xx / Tahmini / Senaryo)",
+        "sourceTablesOrViews": ["public.part_profitability_runs", "public.cost_models", "public.management_journal_lines"],
+        "tsEngine": "src/lib/analytics/models.ts#profitabilityModel",
+        "currencyPolicy": "TRY baz birim maliyet ve satış marjı; basis ('actual_7xx' | 'estimated' | 'scenario') grafik ve CSV'de açıkça etiketlenir.",
+        "blankNotZeroRule": "G02: margin_rate IS NULL veya sonlu olmayan parçalar null bırakılır, 0% olarak çizilmez.",
+        "drillDownRoute": "/production/profitability"
+      },
+      {
+        "modelId": "metricHistoryModel",
+        "label": "Günlük Metrik Snapshot Tarihçesi",
+        "sourceTablesOrViews": ["public.metric_snapshots"],
+        "tsEngine": "src/lib/analytics/models.ts#metricHistoryModel",
+        "currencyPolicy": "Saf TRY value_numeric + meta.foreignBuckets ayrımı.",
+        "blankNotZeroRule": "G02: value_numeric IS NULL noktalar boşluk olarak korunur ve unknown_count toplamı gösterilir.",
+        "drillDownRoute": "/system/audit"
+      },
+      {
+        "modelId": "variance_decomposition",
+        "label": "Varyans Ayrıştırma (Waterfall)",
+        "sourceTablesOrViews": ["public.budget_vs_actual", "public.budgets", "public.budget_lines"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.variance_decomposition & src/lib/analytics/decompositions.ts",
+        "currencyPolicy": "Onaylı TRY bütçe vs gerçekleşen sapma.",
+        "blankNotZeroRule": "G02: Gerçekleşeni veya bütçesi bilinmeyen satırlar 0 sapma sayılmaz.",
+        "drillDownRoute": "/finance/budgets"
+      },
+      {
+        "modelId": "pareto_concentration",
+        "label": "Karşı Taraf Alacak Yoğunlaşması (Pareto / Treemap)",
+        "sourceTablesOrViews": ["public.invoices", "public.payment_allocations", "public.parties"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.pareto_concentration & src/lib/analytics/decompositions.ts",
+        "currencyPolicy": "Açık TRY alacak maruziyeti + dövizli fatura uyarısı.",
+        "blankNotZeroRule": "G02: Sıfır toplam maruziyette pay bölmesi yapılmaz (null/boş).",
+        "drillDownRoute": "/finance/counterparties"
+      },
+      {
+        "modelId": "working_capital_decomposition",
+        "label": "İşletme Sermayesi Ayrıştırma (DSO / DIO / DPO Waterfall)",
+        "sourceTablesOrViews": ["public.working_capital_metrics", "public.invoices", "public.payment_allocations", "public.inventory_items"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.working_capital_decomposition",
+        "currencyPolicy": "TRY baz 365G devir hızları.",
+        "blankNotZeroRule": "G02: DIO tanımsızsa sıfır sayılmaz; nakit döngüsü envanter hariç adıyla sunulur.",
+        "drillDownRoute": "/insights/analysis"
+      },
+      {
+        "modelId": "cash_bridge",
+        "label": "Dönemsel Nakit Köprüsü & 11 Adımlı CFO Nakit Köprüsü (Waterfall)",
+        "sourceTablesOrViews": ["public.cashflow_months", "public.cashflow_lines", "public.treasury_position_summary", "public.liquidity_forecast_daily"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.cash_bridge & src/lib/analytics/engine.ts",
+        "currencyPolicy": "TRY baz dönem açılış -> giriş/çıkış adımları -> kapanış.",
+        "blankNotZeroRule": "G02: Bilinmeyen açılış veya adım tutarı null kalır, 0 TL dolgu yapılmaz.",
+        "drillDownRoute": "/cashflow/monthly"
+      },
+      {
+        "modelId": "ageing_distribution",
+        "label": "Alacak & Borç Yaşlandırma Dağılımı (Heatmap)",
+        "sourceTablesOrViews": ["public.invoices", "public.payment_allocations"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.ageing_distribution",
+        "currencyPolicy": "Saf TRY vade kovaları (0-30 / 31-60 / 61-90 / 90+ gün) + döviz ayrımı.",
+        "blankNotZeroRule": "G02: Vadesi veya tutarı eksik kayıtlar 0-30 kovasına sıfır olarak gömülmez.",
+        "drillDownRoute": "/finance/receivables"
+      },
+      {
+        "modelId": "period_over_period",
+        "label": "Dönemsel Karşılaştırma (MoM / QoQ / YoY Bar)",
+        "sourceTablesOrViews": ["public.metric_snapshots", "public.cashflow_months", "public.invoices"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.period_over_period",
+        "currencyPolicy": "Aynı calculationVersion ve aynı para birimindeki seriler karşılaştırılır.",
+        "blankNotZeroRule": "G02: Eksik baz dönem 0 sayılmaz; değişim oranı null ('hesaplanamadı') döner.",
+        "drillDownRoute": "/insights/analysis"
+      },
+      {
+        "modelId": "rolling_trend",
+        "label": "Hareketli Pencere Eğilimi (7 / 30 / 90 / 365 Gün Line)",
+        "sourceTablesOrViews": ["public.metric_snapshots"],
+        "tsEngine": "src/lib/analytics/registry.ts#ANALYSES.rolling_trend",
+        "currencyPolicy": "Aynı calculationVersion ve TRY baz seriler.",
+        "blankNotZeroRule": "G02: Penceresi tam dolmayan noktalar kısmi olarak işaretlenir, sahte 0 ile doldurulmaz.",
+        "drillDownRoute": "/insights/analysis"
+      }
+    ]
+  },
+  "verificationChecks": [
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run tests/data-quality/f66-search-documents-quality-and-f6-gate.test.ts (isolated PG16 127.0.0.1:55466 as mas_radar_app)",
+      "exitCode": 0,
+      "passed": "5/5 test suites (140+ concrete assertions including G12 pg_dump/pg_restore & Phase F6 Gate)"
+    },
+    {
+      "command": "node --import tsx scripts/phase30-verify.ts (isolated PG16)",
+      "exitCode": 0,
+      "passed": "40/40 checks"
+    },
+    {
+      "command": "node --import tsx scripts/phase31-verify.ts (isolated PG16)",
+      "exitCode": 0,
+      "passed": "43/43 checks"
+    },
+    {
+      "command": "node --import tsx scripts/phase32-verify.ts (isolated PG16)",
+      "exitCode": 0,
+      "passed": "44/44 checks"
+    },
+    {
+      "command": "node --import tsx scripts/phase35-verify.ts (isolated PG16)",
+      "exitCode": 0,
+      "passed": "43/43 checks"
+    },
+    {
+      "command": "node --import tsx scripts/phase36-verify.ts (isolated PG16)",
+      "exitCode": 0,
+      "passed": "53/53 checks"
+    },
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run src/lib/search/nl.test.ts src/lib/documents/storage.test.ts src/lib/data-quality/rules.test.ts src/lib/controls/rules.test.ts tests/perf/phase03-readonly-get-pages.test.ts",
+      "exitCode": 0,
+      "passed": "78/78 tests"
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exitCode": 0,
+      "passed": "8/8 boundary checks"
+    },
+    {
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <27 modified/created files>",
+      "exitCode": 0,
+      "passed": "0 errors, 0 warnings"
+    },
+    {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit",
+      "exitCode": 0,
+      "passed": "0 errors"
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exitCode": 0,
+      "passed": "0 secret leaks"
+    }
+  ],
+  "testSprite": {
+    "status": "NOT_RUN",
+    "reason": "docs/production-readiness-plan.md §2.6 gereği yerel RFC1918 çalışma ortamı ve finansal veriler dış TestSprite bulut tüneline açılmaz; tüm API, SSR ve PostgreSQL RLS/CAS doğrulamaları yerel izole PG16 kümesinde icra edilmiştir."
+  }
+}

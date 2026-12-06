@@ -71,7 +71,7 @@ export const SEARCH_ENTITIES: Readonly<Record<SearchEntityKey, SearchEntity>> = 
   loans: {
     key: "loans", label: "Kredi", table: "loans",
     textColumns: ["name", "notes"], titleColumn: "name",
-    dateColumn: "created_at", amountColumn: "principal_amount",
+    dateColumn: "created_at", amountColumn: "principal",
     hrefTemplate: "/finance/loans?loan=:id", accessClass: "operational",
   },
   bank_transactions: {

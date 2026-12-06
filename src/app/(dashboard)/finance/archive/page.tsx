@@ -1,9 +1,11 @@
 import { getPool } from "@/lib/db";
-import { listArchive, type ArchiveEntity } from "@/lib/archive/engine";
+import { archiveRecordsToCsv, listArchive, type ArchiveEntity } from "@/lib/archive/engine";
 import { ArchiveList } from "@/components/archive/archive-list";
 import { Panel } from "@/components/ui/panel";
 import { KeyStat, PageHeader } from "@/components/ui/shell";
+import { getRequestUser } from "@/lib/auth";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
+import { buildCsvDownloadDataUri } from "@/lib/data-quality/filtered-exports";
 import Link from "@/components/ui/app-link";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +26,8 @@ export default async function FinanceArchive({
 }) {
   const denied = await requireRouteAccess("/finance/archive");
   if (denied) return denied;
+  const session = await getRequestUser();
+  const canRestore = session?.role === "admin" || session?.role === "finance_manager";
   const sp = searchParams ? await searchParams : {};
   const selectedEntity = FINANCE_ENTITIES.find((e) => e.key === sp.entity)?.key;
   const query = sp.q?.trim() ?? "";
@@ -34,13 +38,26 @@ export default async function FinanceArchive({
       listArchive(pool, entity, query),
     ),
   );
-  const rows = lists.flat().sort((a, b) => b.archivedAt.localeCompare(a.archivedAt));
+  const rows = lists
+    .flat()
+    .sort((a, b) => b.archivedAt.localeCompare(a.archivedAt) || b.id.localeCompare(a.id));
+  const csvHref = buildCsvDownloadDataUri(archiveRecordsToCsv(rows));
 
   return (
     <>
       <PageHeader
         title="Finansman & Cari Arşivi"
         subtitle="Arşivlenen çek, kredi, fatura, kredi limiti, cari ve banka hesapları; tüm denetim izi ve kaynak bağları korunur."
+        action={
+          <a
+            href={csvHref}
+            download="finans-arsivi.csv"
+            data-no-nav-skeleton="true"
+            className="button-ghost px-3 py-1.5 text-xs"
+          >
+            CSV
+          </a>
+        }
       />
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -92,7 +109,7 @@ export default async function FinanceArchive({
             <button className="button-ghost px-2.5 py-1">Ara</button>
           </form>
         </div>
-        <ArchiveList rows={rows} backTo="/finance/archive" />
+        <ArchiveList rows={rows} backTo="/finance/archive" canRestore={canRestore} />
       </Panel>
     </>
   );

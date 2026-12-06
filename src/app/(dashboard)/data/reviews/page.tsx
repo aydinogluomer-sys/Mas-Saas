@@ -1,5 +1,5 @@
 import { getPool } from "@/lib/db";
-import { ReviewsTriageDesk, type Review } from "@/components/imports/reviews-triage-desk";
+import { ReviewsTriageDesk } from "@/components/imports/reviews-triage-desk";
 import { Badge } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
 import { PageHeader } from "@/components/ui/shell";
@@ -8,29 +8,31 @@ import { Input, Select } from "@/components/ui/primitives/input";
 import { requireSession } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
+import {
+  buildCsvDownloadDataUri,
+  loadFilteredReviews,
+  reviewsToCsv,
+} from "@/lib/data-quality/filtered-exports";
 
 export const dynamic = "force-dynamic";
 
 export default async function ReviewsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string; severity?: string; q?: string }>;
+  searchParams?: Promise<{ status?: string; severity?: string; q?: string }>;
 }) {
   const denied = await requireRouteAccess("/data/reviews");
   if (denied) return denied;
   const session = await requireSession();
   const canMutate = can(session.role, "mapping_reviews", "update");
-  const sp = await searchParams;
+  const sp = (await searchParams) ?? {};
   const status = sp.status ?? "open";
   const severity = sp.severity ?? "all";
   const q = (sp.q ?? "").trim();
-  const rows = (
-    await getPool().query<Review>(
-      `select m.id::text,m.workbook_id::text,w.original_filename workbook_name,s.sheet_name,r.row_index,m.issue_type,m.severity,m.message,m.status from mapping_reviews m join source_workbooks w on w.id=m.workbook_id left join source_sheets s on s.id=m.sheet_id left join import_rows r on r.id=m.import_row_id where ($1='all' or m.status=$1) and ($2='all' or m.severity=$2) and ($3='' or m.message ilike '%'||$3||'%' or m.issue_type ilike '%'||$3||'%') order by case m.severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end,m.created_at`,
-      [status, severity, q],
-    )
-  ).rows;
-  const back = `/data/reviews?status=${status}&severity=${severity}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+  const rows = await loadFilteredReviews(getPool(), { status, severity, q });
+  const csvHref = buildCsvDownloadDataUri(reviewsToCsv(rows));
+  const back = `/data/reviews?status=${encodeURIComponent(status)}&severity=${encodeURIComponent(severity)}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+
   return (
     <>
       <PageHeader
@@ -40,6 +42,16 @@ export default async function ReviewsPage({
           <Badge tone={rows.length > 0 ? "amber" : "green"} dot>
             {rows.length} inceleme
           </Badge>
+        }
+        action={
+          <a
+            href={csvHref}
+            download="inceleme-kuyrugu.csv"
+            data-no-nav-skeleton="true"
+            className="button-ghost px-3 py-1.5 text-xs"
+          >
+            CSV
+          </a>
         }
       />
       <Panel title="Filtreler">

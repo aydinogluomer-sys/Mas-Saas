@@ -16,7 +16,15 @@ const LABEL: Record<string, string> = {
   action_items: "Görev",
 };
 
-export function ArchiveList({ rows, backTo }: { rows: ArchiveRecord[]; backTo: string }) {
+export function ArchiveList({
+  rows,
+  backTo,
+  canRestore = true,
+}: {
+  rows: ArchiveRecord[];
+  backTo: string;
+  canRestore?: boolean;
+}) {
   if (!rows.length) {
     return (
       <div className="rounded border border-dashed border-line p-8 text-center text-sm text-tone-3">
@@ -42,12 +50,14 @@ export function ArchiveList({ rows, backTo }: { rows: ArchiveRecord[]; backTo: s
               {row.reason ? ` · ${row.reason}` : ""}
             </p>
           </div>
-          <form action={restoreRecordAction}>
-            <input type="hidden" name="entity" value={row.entityTable} />
-            <input type="hidden" name="id" value={row.id} />
-            <input type="hidden" name="backTo" value={backTo} />
-            <button className="button-accent px-3 py-1.5 text-xs">Geri yükle</button>
-          </form>
+          {canRestore ? (
+            <form action={restoreRecordAction}>
+              <input type="hidden" name="entity" value={row.entityTable} />
+              <input type="hidden" name="id" value={row.id} />
+              <input type="hidden" name="backTo" value={backTo} />
+              <button className="button-accent px-3 py-1.5 text-xs">Geri yükle</button>
+            </form>
+          ) : null}
         </article>
       ))}
     </div>

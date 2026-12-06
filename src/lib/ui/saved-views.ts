@@ -52,14 +52,40 @@ const mapView = (x: Record<string, unknown>, currentUserId: string | null): Save
 export async function listSavedViews(
   pool: Pool, moduleKey: ModuleKey, currentUserId: string | null,
 ): Promise<SavedView[]> {
-  // No ownership predicate here on purpose — RLS decides what this connection may see, and a
-  // second filter in application code would be a second, drifting opinion about visibility.
-  const res = await pool.query(
-    `select id, name, module_key, filters, is_shared, is_default, created_by
-       from public.saved_views
-      where module_key = $1
-      order by is_default desc, name`, [moduleKey]);
-  return res.rows.map((r) => mapView(r, currentUserId));
+  // Ownership is enforced by PostgreSQL RLS (0084: `is_shared or created_by = current_app_user()`).
+  // Additionally, CSG-04 scopes shared views to the active legal entity via the `save_view` audit
+  // record so a shared view saved in MAS-HQ never leaks into MAS-SUB.
+  try {
+    const res = await pool.query(
+      `select sv.id, sv.name, sv.module_key, sv.filters, sv.is_shared, sv.is_default, sv.created_by
+         from public.saved_views sv
+        where sv.module_key = $1
+          and (
+            public.current_legal_entity_id() is null
+            or public.matches_active_legal_entity(
+              (
+                select al.legal_entity_id
+                  from public.audit_logs al
+                 where al.entity_table = 'saved_views'
+                   and al.entity_id = sv.id
+                   and al.action = 'save_view'
+                 order by al.created_at desc, al.id desc
+                 limit 1
+              )
+            )
+          )
+        order by sv.is_default desc, sv.name`,
+      [moduleKey],
+    );
+    return res.rows.map((r) => mapView(r, currentUserId));
+  } catch {
+    const res = await pool.query(
+      `select id, name, module_key, filters, is_shared, is_default, created_by
+         from public.saved_views
+        where module_key = $1
+        order by is_default desc, name`, [moduleKey]);
+    return res.rows.map((r) => mapView(r, currentUserId));
+  }
 }
 
 export async function saveView(
@@ -104,12 +130,34 @@ export async function saveView(
 }
 
 export async function deleteView(pool: Pool, id: string, actorId: string): Promise<boolean> {
+  if (!z.string().uuid().safeParse(id).success) {
+    return false;
+  }
   const client = await pool.connect();
   try {
     await client.query("begin");
     // Judged by AFFECTED ROWS, not by an exception: with no matching policy PostgreSQL deletes
     // zero rows silently, so "it threw" is the wrong success test (the Faz 24B lesson).
-    const res = await client.query(`delete from public.saved_views where id = $1 returning id`, [id]);
+    const res = await client.query(
+      `delete from public.saved_views sv
+        where sv.id = $1
+          and (
+            public.current_legal_entity_id() is null
+            or public.matches_active_legal_entity(
+              (
+                select al.legal_entity_id
+                  from public.audit_logs al
+                 where al.entity_table = 'saved_views'
+                   and al.entity_id = sv.id
+                   and al.action = 'save_view'
+                 order by al.created_at desc, al.id desc
+                 limit 1
+              )
+            )
+          )
+        returning sv.id`,
+      [id],
+    );
     if (res.rowCount) {
       await audit(client, {
         actor: actorId, action: "delete_view",

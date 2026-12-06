@@ -15,12 +15,14 @@ export interface Review {
   id: string;
   workbook_id: string;
   workbook_name: string;
+  sheet_id?: string | null;
   sheet_name: string | null;
   row_index: number | null;
   issue_type: string;
   severity: string;
   message: string;
   status: string;
+  source_href?: string;
 }
 
 interface ReviewGroup {
@@ -530,14 +532,19 @@ export function ReviewsTriageDesk({
                       <p className="mt-1 text-xs text-tone-3">
                         Etkilenen kaynak: {r.workbook_name} ·{" "}
                         {r.sheet_name ?? "sekme yok"}
-                        {r.row_index ? ` · satır ${r.row_index}` : ""}
+                        {r.row_index != null ? ` · satır ${r.row_index}` : ""}
                       </p>
                     </div>
 
                     <div className="flex flex-wrap items-start gap-1 lg:justify-end">
                       <Link
                         className="button-ghost px-2 py-1 text-xs"
-                        href={`/data/imports/${r.workbook_id}/reviews`}
+                        href={
+                          r.source_href ??
+                          (r.sheet_id
+                            ? `/data/imports/${r.workbook_id}/sheets/${r.sheet_id}`
+                            : `/data/imports/${r.workbook_id}/reviews`)
+                        }
                       >
                         Kaynağı aç
                       </Link>

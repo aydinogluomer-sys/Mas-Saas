@@ -2,12 +2,16 @@ import { StackedRibbonSvg } from "@/components/charts/folio-visuals";
 import { getRequestUser } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
+import Link from "@/components/ui/app-link";
 import { Badge, type Tone } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
 import { EmptyState, KeyStat, PageHeader, TableShell } from "@/components/ui/shell";
+import { buildCsvDownloadDataUri } from "@/lib/data-quality/filtered-exports";
 import { getPool } from "@/lib/db";
 import {
   DOC_TYPES,
+  documentsToCsv,
+  filterDocuments,
   LINK_KINDS,
   listDocuments,
   listRecentDocumentLinks,
@@ -121,7 +125,14 @@ function readNormalizedExtraction(
 export default async function DocumentsPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ error?: string; result?: string }>;
+  searchParams?: Promise<{
+    error?: string;
+    result?: string;
+    document?: string;
+    docType?: string;
+    status?: string;
+    q?: string;
+  }>;
 }) {
   const denied = await requireRouteAccess("/data/documents");
   if (denied) return denied;
@@ -134,7 +145,7 @@ export default async function DocumentsPage({
   const canCreatePayment = session ? can(session.role, "payments", "insert") : false;
 
   const pool = getPool();
-  const [docs, links, integrity, invoices, payments, checks, bordros, facilities] = await Promise.all([
+  const [allDocs, links, integrity, invoices, payments, checks, bordros, facilities] = await Promise.all([
     listDocuments(pool, 200),
     listRecentDocumentLinks(pool, 40),
     sweepIntegrity(pool, 100),
@@ -144,6 +155,21 @@ export default async function DocumentsPage({
     pool.query(`select id, bordro_no from public.check_bordros order by created_at desc limit 50`).catch(() => ({ rows: [] })),
     pool.query(`select id, name from public.credit_facilities order by created_at desc limit 30`).catch(() => ({ rows: [] })),
   ]);
+
+  const filterDocumentId = (sp.document ?? "").trim();
+  const filterDocType = (sp.docType ?? "all").trim() || "all";
+  const filterStatus = (sp.status ?? "all").trim() || "all";
+  const filterQuery = (sp.q ?? "").trim();
+  const docs = filterDocuments(allDocs, {
+    document: filterDocumentId,
+    docType: filterDocType,
+    status: filterStatus,
+    q: filterQuery,
+  });
+  const csvHref = buildCsvDownloadDataUri(documentsToCsv(docs));
+  const hasDocFilter = Boolean(
+    filterDocumentId || filterDocType !== "all" || filterStatus !== "all" || filterQuery,
+  );
 
   const entityChoices = [
     ...invoices.rows.map((r) => ({
@@ -235,6 +261,16 @@ export default async function DocumentsPage({
           <Badge tone={broken > 0 ? "red" : "green"} dot>
             {broken > 0 ? `${broken} dosya sorunlu` : "bütünlük tamam"}
           </Badge>
+        }
+        action={
+          <a
+            href={csvHref}
+            download="dokuman-kasasi.csv"
+            data-no-nav-skeleton="true"
+            className="button-ghost px-3 py-1.5 text-xs"
+          >
+            CSV
+          </a>
         }
       />
 
@@ -431,6 +467,42 @@ export default async function DocumentsPage({
       ) : null}
 
       <Panel title="DOKÜMANLAR" right={<span className="font-mono text-[10px] uppercase text-tone-4">{docs.length} kayıt</span>}>
+        <form method="get" action="/data/documents" className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          {filterDocumentId ? <input type="hidden" name="document" value={filterDocumentId} /> : null}
+          <input
+            name="q"
+            defaultValue={filterQuery}
+            placeholder="Başlık, dosya adı, etiket veya SHA-256 ara..."
+            className="field-control min-w-52 flex-1 px-2.5 py-1.5"
+          />
+          <select
+            name="docType"
+            defaultValue={filterDocType}
+            className="field-control px-2.5 py-1.5"
+          >
+            <option value="all">Tüm Belge Türleri</option>
+            {DOC_TYPES.map((t) => (
+              <option key={t} value={t}>{TYPE_LABEL[t] ?? t}</option>
+            ))}
+          </select>
+          <select
+            name="status"
+            defaultValue={filterStatus}
+            className="field-control px-2.5 py-1.5"
+          >
+            <option value="all">Tüm Durumlar</option>
+            <option value="active">Aktif</option>
+            <option value="superseded">Yenisi Yüklendi</option>
+          </select>
+          <button type="submit" className="button-accent px-3 py-1.5 font-medium">
+            Filtrele
+          </button>
+          {hasDocFilter ? (
+            <Link href="/data/documents" className="button-ghost px-2.5 py-1.5">
+              Filtreyi Temizle
+            </Link>
+          ) : null}
+        </form>
         {docs.length === 0 ? (
           <EmptyState>Henüz doküman yok.</EmptyState>
         ) : (

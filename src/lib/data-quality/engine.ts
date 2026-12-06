@@ -16,6 +16,9 @@ import { moneyOrNull } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import { safeRedirectPath } from "@/lib/security/redirect";
+import { workbookEntityAllowedSql } from "./filtered-exports";
+
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Faz 41 (B3-04): Exact mirror of the SQL `source_cells.normalized_value` parser used in
@@ -97,15 +100,17 @@ export async function loadSystemQualityHeader(pool: Pool | PoolClient) {
                where issue_type in ('cashflow_identity_mismatch','continuity_break','month_gap')
                  and status in ('open','rejected')
              )::int as reconciliation_signal_count
-           from public.mapping_reviews
+           from public.mapping_reviews m
+           where ${workbookEntityAllowedSql("m.workbook_id")}
          ),
          wb as (
-           select id::text as wb_id,
-                  original_filename as wb_filename,
-                  to_char(imported_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as wb_imported_at,
-                  status as wb_status
-           from public.source_workbooks
-           order by imported_at desc
+           select w.id::text as wb_id,
+                  w.original_filename as wb_filename,
+                  to_char(w.imported_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as wb_imported_at,
+                  w.status as wb_status
+           from public.source_workbooks w
+           where ${workbookEntityAllowedSql("w.id")}
+           order by w.imported_at desc
            limit 1
          )
          select
@@ -169,13 +174,17 @@ export async function loadDataQualityCenter(pool: Pool | PoolClient) {
 async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
   const [reviewCounts, issueCounts, openReviews, actions, specialSheets, scalarSignals, workbookVersions, workbookStats, changedSheets, cashflowReconciliation, auditTrail, capacityModels] = await gather(pool, [
     () => pool.query<{ status: string; severity: DqSeverity; n: number }>(
-      `select status, severity, count(*)::int n
-       from public.mapping_reviews group by status, severity`,
+      `select m.status, m.severity, count(*)::int n
+       from public.mapping_reviews m
+       where ${workbookEntityAllowedSql("m.workbook_id")}
+       group by m.status, m.severity`,
     ),
     () => pool.query<{ issue_type: string; n: number; open_n: number }>(
-      `select issue_type, count(*)::int n,
-              count(*) filter (where status in ('open','rejected'))::int open_n
-       from public.mapping_reviews group by issue_type order by open_n desc, n desc, issue_type limit 12`,
+      `select m.issue_type, count(*)::int n,
+              count(*) filter (where m.status in ('open','rejected'))::int open_n
+       from public.mapping_reviews m
+       where ${workbookEntityAllowedSql("m.workbook_id")}
+       group by m.issue_type order by open_n desc, n desc, m.issue_type limit 12`,
     ),
     () => pool.query<DataQualityBlocker>(
       `select m.id, m.workbook_id, w.original_filename as workbook_name, m.sheet_id,
@@ -188,6 +197,7 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
        left join public.source_sheets s on s.id=m.sheet_id
        left join public.import_rows r on r.id=m.import_row_id
        where m.status in ('open','rejected')
+         and ${workbookEntityAllowedSql("m.workbook_id")}
        order by case m.severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 else 3 end,
                 m.created_at asc
        limit 50`,
@@ -207,11 +217,12 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
     () => pool.query<{ workbook_name: string; sheet_name: string; detected_type: string | null; parse_confidence: string }>(
       `select w.original_filename as workbook_name, s.sheet_name, s.detected_type, s.parse_confidence
        from public.source_sheets s join public.source_workbooks w on w.id=s.workbook_id
-       where lower(s.sheet_name) in ('01_dashboard','02_aylik ozet','02_aylik özet','00_rehber')
+       where ${workbookEntityAllowedSql("w.id")}
+         and (lower(s.sheet_name) in ('01_dashboard','02_aylik ozet','02_aylik özet','00_rehber')
           or lower(s.sheet_name) like '%dashboard%'
           or lower(s.sheet_name) like '%rehber%'
           or lower(s.sheet_name) like '%aylik%ozet%'
-          or lower(s.sheet_name) like '%aylık%özet%'
+          or lower(s.sheet_name) like '%aylık%özet%')
        order by w.imported_at desc, s.sheet_index`,
     ),
     () => pool.query<{
@@ -223,9 +234,10 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
          (select count(*)::int from public.external_assumptions where review_status='pending_review') as external_pending,
          (
            select count(*)::int
-           from public.mapping_reviews
-           where issue_type in ('cashflow_identity_mismatch','continuity_break','month_gap')
-             and status in ('open','rejected')
+           from public.mapping_reviews m
+           where m.issue_type in ('cashflow_identity_mismatch','continuity_break','month_gap')
+             and m.status in ('open','rejected')
+             and ${workbookEntityAllowedSql("m.workbook_id")}
          ) as reconciliation_signals,
          (
            (select count(*)::int from public.payment_instances where amount is null and status in ('unpaid','partial','planned','late')) +
@@ -233,11 +245,12 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
          )::int as missing_amounts`,
     ),
     () => pool.query<{ id: string; original_filename: string; imported_at: string; status: string }>(
-      `select id::text, original_filename,
-              to_char(imported_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as imported_at,
-              status
-       from public.source_workbooks
-       order by imported_at desc
+      `select w.id::text as id, w.original_filename,
+              to_char(w.imported_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as imported_at,
+              w.status
+       from public.source_workbooks w
+       where ${workbookEntityAllowedSql("w.id")}
+       order by w.imported_at desc
        limit 6`,
     ),
     () => pool.query<{
@@ -251,10 +264,11 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
       monthly_sheet_count: number;
     }>(
       `with last2 as (
-         select id, original_filename,
-                to_char(imported_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as imported_at
-         from public.source_workbooks
-         order by imported_at desc
+         select w.id, w.original_filename,
+                to_char(w.imported_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as imported_at
+         from public.source_workbooks w
+         where ${workbookEntityAllowedSql("w.id")}
+         order by w.imported_at desc
          limit 2
        )
        select l.id::text as workbook_id, l.original_filename, l.imported_at,
@@ -280,9 +294,10 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
     ),
     () => pool.query<{ sheet_name: string; side: string }>(
       `with last2 as (
-         select id, row_number() over(order by imported_at desc) as rn
-         from public.source_workbooks
-         order by imported_at desc
+         select w.id, row_number() over(order by w.imported_at desc) as rn
+         from public.source_workbooks w
+         where ${workbookEntityAllowedSql("w.id")}
+         order by w.imported_at desc
          limit 2
        ),
        a as (select lower(sheet_name) as sheet_name from public.source_sheets where workbook_id=(select id from last2 where rn=1)),
@@ -359,6 +374,7 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
               to_char(created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at
        from public.audit_logs
        where entity_table in ('source_workbooks','mapping_reviews','action_items','ai_response_snapshots','reports','scenario_runs')
+         and public.matches_active_legal_entity(legal_entity_id)
        order by created_at desc
        limit 8`,
     ),
@@ -402,6 +418,7 @@ async function loadDataQualityCenterInner(pool: Pool | PoolClient) {
     reviewCounts: reviewCounts.rows,
     issueCounts: issueCounts.rows,
     blockers,
+    allOpenReviews: openReviews.rows,
     actions: actions.rows.map((a) => ({
       ...a,
       source_href: a.source_href ? safeRedirectPath(a.source_href, "/data/quality") : null,
@@ -434,6 +451,9 @@ function dueIn(days: number): string {
 }
 
 export async function createActionFromReview(pool: Pool, reviewId: string, actorId: string): Promise<string | null> {
+  if (!STRICT_UUID_RE.test(String(reviewId ?? "").trim())) {
+    throw new DomainError("VALIDATION", "Geçersiz inceleme kimliği.");
+  }
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -455,12 +475,15 @@ export async function createActionFromReview(pool: Pool, reviewId: string, actor
       `select m.id, m.workbook_id, w.original_filename as workbook_name, m.sheet_id,
               m.issue_type, m.severity, m.message, m.status, m.created_at,
               s.sheet_name, r.row_index,
-              '/data/imports/' || m.workbook_id::text || '/reviews?status=' || m.status as source_href
+              case when m.sheet_id is null then '/data/imports/' || m.workbook_id::text || '/reviews?status=' || m.status
+                   else '/data/imports/' || m.workbook_id::text || '/sheets/' || m.sheet_id::text end as source_href
        from public.mapping_reviews m
        join public.source_workbooks w on w.id=m.workbook_id
        left join public.source_sheets s on s.id=m.sheet_id
        left join public.import_rows r on r.id=m.import_row_id
-       where m.id=$1 for update of m`,
+       where m.id=$1
+         and ${workbookEntityAllowedSql("m.workbook_id")}
+       for update of m`,
       [reviewId],
     );
     const r = review.rows[0];

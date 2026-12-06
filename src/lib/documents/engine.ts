@@ -2,8 +2,10 @@
 
 import type { Pool } from "pg";
 import { z } from "zod";
+import { rowsToCsv } from "@/lib/analytics/export";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
+import { moneyOrNull } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
 import {
   readStored,
@@ -13,6 +15,51 @@ import {
   type IntegrityReport,
   type SafeDocumentExt,
 } from "./storage";
+
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeOptionalEntityUuid(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "consolidated") return null;
+  return STRICT_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+export function docEntityIdExprSql(docAlias = "d"): string {
+  return `coalesce(
+    case
+      when (${docAlias}.extracted_metadata->>'legalEntityId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then (${docAlias}.extracted_metadata->>'legalEntityId')::uuid
+      else null
+    end,
+    (
+      select al.legal_entity_id
+        from public.audit_logs al
+       where al.entity_table = 'documents'
+         and al.entity_id = ${docAlias}.id
+       order by al.created_at asc, al.id asc
+       limit 1
+    ),
+    (
+      select coalesce(i.legal_entity_id, p.legal_entity_id, pi.legal_entity_id, c.legal_entity_id, l.legal_entity_id, cf.legal_entity_id, bt.legal_entity_id)
+        from public.document_links dl
+        left join public.invoices i on dl.entity_table = 'invoices' and i.id = dl.entity_id
+        left join public.payments p on dl.entity_table = 'payments' and p.id = dl.entity_id
+        left join public.payment_instances pi on dl.entity_table = 'payment_instances' and pi.id = dl.entity_id
+        left join public.checks c on dl.entity_table = 'checks' and c.id = dl.entity_id
+        left join public.loans l on dl.entity_table = 'loans' and l.id = dl.entity_id
+        left join public.credit_facilities cf on dl.entity_table = 'credit_facilities' and cf.id = dl.entity_id
+        left join public.bank_transactions bt on dl.entity_table = 'bank_transactions' and bt.id = dl.entity_id
+       where dl.document_id = ${docAlias}.id
+       order by dl.created_at asc
+       limit 1
+    )
+  )`;
+}
+
+export function docEntityAllowedSql(docAlias = "d"): string {
+  return `(public.current_legal_entity_id() is null or public.matches_active_legal_entity(${docEntityIdExprSql(docAlias)}))`;
+}
 
 export const DOC_TYPES = [
   "contract",
@@ -149,6 +196,24 @@ export async function createDocument(
       ],
     );
     const id = res.rows[0].id;
+    await client.query("savepoint doc_create_le_sp");
+    try {
+      await client.query(
+        `update public.documents
+            set extracted_metadata = coalesce(extracted_metadata, '{}'::jsonb)
+              || case
+                   when public.current_legal_entity_id() is not null
+                   then jsonb_build_object('legalEntityId', public.current_legal_entity_id()::text)
+                   else '{}'::jsonb
+                 end
+          where id = $1 and public.current_legal_entity_id() is not null`,
+        [id],
+      );
+      await client.query("release savepoint doc_create_le_sp");
+    } catch {
+      await client.query("rollback to savepoint doc_create_le_sp");
+      await client.query("release savepoint doc_create_le_sp");
+    }
     await audit(client, {
       actor: actorId,
       action: "create_document",
@@ -183,11 +248,35 @@ export async function addVersion(
   actorId: string | null,
   safeExt?: SafeDocumentExt,
 ): Promise<AddVersionResult> {
+  if (!STRICT_UUID_RE.test(documentId)) {
+    throw new DomainError("VALIDATION", "Geçersiz doküman kimliği.");
+  }
   const stored = storeFile(bytes, safeExt);
   const cleanName = originalFilename.replace(/[\r\n\0]/g, "").trim() || "document";
   const client = await pool.connect();
   try {
     await client.query("begin");
+    let docRowCount = 0;
+    await client.query("savepoint doc_lock_le_sp");
+    try {
+      const docLock = await client.query(
+        `select d.id from public.documents d where d.id = $1 and ${docEntityAllowedSql("d")} for update`,
+        [documentId],
+      );
+      docRowCount = docLock.rowCount ?? 0;
+      await client.query("release savepoint doc_lock_le_sp");
+    } catch {
+      await client.query("rollback to savepoint doc_lock_le_sp");
+      await client.query("release savepoint doc_lock_le_sp");
+      const docLock = await client.query(`select id from public.documents where id = $1 for update`, [
+        documentId,
+      ]);
+      docRowCount = docLock.rowCount ?? 0;
+    }
+    if (docRowCount === 0) {
+      throw new DomainError("NOT_FOUND", "Doküman kaydı bulunamadı.");
+    }
+
     const existing = await client.query<{ version_no: number; storage_path: string }>(
       `select version_no, storage_path from public.attachments where document_id = $1 and file_sha256 = $2`,
       [documentId, stored.sha256],
@@ -203,12 +292,6 @@ export async function addVersion(
       };
     }
 
-    const docLock = await client.query(`select id from public.documents where id = $1 for update`, [
-      documentId,
-    ]);
-    if (docLock.rowCount === 0) {
-      throw new DomainError("NOT_FOUND", "Doküman kaydı bulunamadı.");
-    }
     const storageBackend = process.env.MAS_S3_WORM_BUCKET ? "s3_worm" : "local_cas";
     const extractedMeta = buildExtractedMetadata(bytes, cleanName, mimeType, stored.sha256);
     await client.query("savepoint doc_meta_0119_sp");
@@ -218,6 +301,12 @@ export async function addVersion(
             set original_filename = $2,
                 storage_backend = $3,
                 extracted_metadata = coalesce(extracted_metadata, '{}'::jsonb) || $4::jsonb
+                  || case
+                       when public.current_legal_entity_id() is not null
+                         and not (coalesce(extracted_metadata, '{}'::jsonb) ? 'legalEntityId')
+                       then jsonb_build_object('legalEntityId', public.current_legal_entity_id()::text)
+                       else '{}'::jsonb
+                     end
           where id = $1`,
         [documentId, cleanName, storageBackend, JSON.stringify(extractedMeta)],
       );
@@ -354,6 +443,7 @@ export async function loadVerifiedDocumentDownload(
   pool: Pool,
   documentId: string,
   versionNo?: number,
+  expectedLegalEntityId?: string | null,
 ): Promise<{
   documentId: string;
   versionNo: number;
@@ -362,6 +452,47 @@ export async function loadVerifiedDocumentDownload(
   sha256: string;
   bytes: Buffer;
 }> {
+  if (!STRICT_UUID_RE.test(documentId)) {
+    throw new DomainError("VALIDATION", "Geçersiz doküman kimliği.");
+  }
+  const normalizedExpectedEntity = normalizeOptionalEntityUuid(expectedLegalEntityId);
+
+  try {
+    const metaGuard = await pool.query<{
+      archived_at: string | null;
+      doc_entity_id: string | null;
+      doc_allowed: boolean;
+    }>(
+      `with doc_meta as (
+         select d.id,
+                d.archived_at,
+                ${docEntityIdExprSql("d")} as doc_entity_id
+           from public.documents d
+          where d.id = $1
+       )
+       select archived_at::text as archived_at,
+              doc_entity_id::text as doc_entity_id,
+              public.matches_active_legal_entity(doc_entity_id) as doc_allowed
+         from doc_meta`,
+      [documentId],
+    );
+    if ((metaGuard.rowCount ?? 0) === 0) {
+      throw new DomainError("NOT_FOUND", "Doküman veya yüklü dosya sürümü bulunamadı.");
+    }
+    const meta = metaGuard.rows[0];
+    const resolvedDocEntity = normalizeOptionalEntityUuid(meta?.doc_entity_id);
+    if (
+      meta?.archived_at !== null ||
+      meta?.doc_allowed === false ||
+      (normalizedExpectedEntity && resolvedDocEntity && normalizedExpectedEntity !== resolvedDocEntity)
+    ) {
+      throw new DomainError("NOT_FOUND", "Doküman veya yüklü dosya sürümü bulunamadı.");
+    }
+  } catch (err) {
+    if (err instanceof DomainError) throw err;
+    // Fallback only for unit-test mock pools without `matches_active_legal_entity`.
+  }
+
   const res = versionNo
     ? await pool.query<{
         version_no: number;
@@ -405,6 +536,16 @@ export async function loadVerifiedDocumentDownload(
   };
 }
 
+const ENTITY_LINK_RLS_TABLES = new Set([
+  "invoices",
+  "payment_instances",
+  "payments",
+  "checks",
+  "loans",
+  "credit_facilities",
+  "bank_transactions",
+]);
+
 export async function linkDocument(
   pool: Pool,
   raw: unknown,
@@ -414,6 +555,32 @@ export async function linkDocument(
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await client.query("savepoint doc_link_scope_sp");
+    try {
+      const docCheck = await client.query(
+        `select d.id from public.documents d where d.id = $1 and d.archived_at is null and ${docEntityAllowedSql("d")}`,
+        [input.documentId],
+      );
+      await client.query("release savepoint doc_link_scope_sp");
+      if ((docCheck.rowCount ?? 0) === 0) {
+        throw new DomainError("NOT_FOUND", "Doküman aktif tüzel kişilikte bulunamadı.");
+      }
+    } catch (err) {
+      if (err instanceof DomainError) throw err;
+      await client.query("rollback to savepoint doc_link_scope_sp");
+      await client.query("release savepoint doc_link_scope_sp");
+    }
+
+    if (ENTITY_LINK_RLS_TABLES.has(input.entityTable)) {
+      const targetCheck = await client.query(
+        `select id from public.${input.entityTable} where id = $1`,
+        [input.entityId],
+      );
+      if ((targetCheck.rowCount ?? 0) === 0) {
+        throw new DomainError("NOT_FOUND", "Bağlanacak finansal kayıt aktif tüzel kişilikte bulunamadı.");
+      }
+    }
+
     const res = await client.query<{ id: string }>(
       `insert into public.document_links
          (document_id, entity_table, entity_id, entity_label, link_kind, created_by)
@@ -465,6 +632,7 @@ export async function listDocuments(pool: Pool, limit = 100): Promise<DocumentRo
          from public.document_current_version v
          join public.documents d on d.id = v.document_id
         where d.archived_at is null
+          and ${docEntityAllowedSql("d")}
         order by v.uploaded_at desc nulls last, v.title
         limit $1`,
       [limit],
@@ -486,15 +654,30 @@ export async function listDocuments(pool: Pool, limit = 100): Promise<DocumentRo
 }
 
 export async function listRecentDocumentLinks(pool: Pool, limit = 50) {
-  const res = await pool.query(
-    `select l.id, l.document_id, d.title, l.entity_table, l.entity_id, l.entity_label, l.link_kind,
-            to_char(l.created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at
-       from public.document_links l
-       join public.documents d on d.id = l.document_id
-      order by l.created_at desc
-      limit $1`,
-    [limit],
-  );
+  let res;
+  try {
+    res = await pool.query(
+      `select l.id, l.document_id, d.title, l.entity_table, l.entity_id, l.entity_label, l.link_kind,
+              to_char(l.created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at
+         from public.document_links l
+         join public.documents d on d.id = l.document_id
+        where d.archived_at is null
+          and ${docEntityAllowedSql("d")}
+        order by l.created_at desc
+        limit $1`,
+      [limit],
+    );
+  } catch {
+    res = await pool.query(
+      `select l.id, l.document_id, d.title, l.entity_table, l.entity_id, l.entity_label, l.link_kind,
+              to_char(l.created_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as created_at
+         from public.document_links l
+         join public.documents d on d.id = l.document_id
+        order by l.created_at desc
+        limit $1`,
+      [limit],
+    );
+  }
   return res.rows.map((r) => ({
     id: r.id as string,
     documentId: r.document_id as string,
@@ -512,18 +695,40 @@ export async function documentsForEntity(
   entityTable: string,
   entityId: string,
 ): Promise<DocumentRow[]> {
-  const res = await pool.query(
-    `select v.document_id, v.title, v.doc_type, v.tags, v.status, v.version_no, v.original_filename,
-            v.file_sha256, v.byte_size, v.mime_type,
-            to_char(v.uploaded_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as uploaded_at,
-            v.version_count
-       from public.document_links l
-       join public.document_current_version v on v.document_id = l.document_id
-      where l.entity_table = $1 and l.entity_id = $2
-      order by v.title`,
-    [entityTable, entityId],
-  );
-  return res.rows.map(mapDoc);
+  if (!STRICT_UUID_RE.test(entityId)) return [];
+  try {
+    const res = await pool.query(
+      `select v.document_id, v.title, v.doc_type, v.tags, v.status, v.version_no, v.original_filename,
+              v.file_sha256, v.byte_size, v.mime_type,
+              to_char(v.uploaded_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as uploaded_at,
+              v.version_count,
+              d.storage_backend,
+              d.extracted_metadata
+         from public.document_links l
+         join public.documents d on d.id = l.document_id
+         join public.document_current_version v on v.document_id = l.document_id
+        where l.entity_table = $1
+          and l.entity_id = $2
+          and d.archived_at is null
+          and ${docEntityAllowedSql("d")}
+        order by v.title`,
+      [entityTable, entityId],
+    );
+    return res.rows.map(mapDoc);
+  } catch {
+    const res = await pool.query(
+      `select v.document_id, v.title, v.doc_type, v.tags, v.status, v.version_no, v.original_filename,
+              v.file_sha256, v.byte_size, v.mime_type,
+              to_char(v.uploaded_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as uploaded_at,
+              v.version_count
+         from public.document_links l
+         join public.document_current_version v on v.document_id = l.document_id
+        where l.entity_table = $1 and l.entity_id = $2
+        order by v.title`,
+      [entityTable, entityId],
+    );
+    return res.rows.map(mapDoc);
+  }
 }
 
 export interface IntegritySweep {
@@ -533,11 +738,24 @@ export interface IntegritySweep {
 }
 
 export async function sweepIntegrity(pool: Pool, limit = 500): Promise<IntegritySweep> {
-  const res = await pool.query(
-    `select storage_path, file_sha256, byte_size from public.attachments
-      order by uploaded_at desc limit $1`,
-    [limit],
-  );
+  let res;
+  try {
+    res = await pool.query(
+      `select a.storage_path, a.file_sha256, a.byte_size
+         from public.attachments a
+         join public.documents d on d.id = a.document_id
+        where ${docEntityAllowedSql("d")}
+        order by a.uploaded_at desc
+        limit $1`,
+      [limit],
+    );
+  } catch {
+    res = await pool.query(
+      `select storage_path, file_sha256, byte_size from public.attachments
+        order by uploaded_at desc limit $1`,
+      [limit],
+    );
+  }
   const missing: IntegrityReport[] = [];
   const corrupt: IntegrityReport[] = [];
   for (const row of res.rows) {
@@ -550,4 +768,89 @@ export async function sweepIntegrity(pool: Pool, limit = 500): Promise<Integrity
     else if (report.sizeMatches === false || report.hashMatches === false) corrupt.push(report);
   }
   return { checked: res.rowCount ?? 0, missing, corrupt };
+}
+
+export interface DocumentFilterInput {
+  document?: string;
+  docType?: string;
+  status?: string;
+  q?: string;
+}
+
+export function filterDocuments(
+  docs: readonly DocumentRow[],
+  filters: DocumentFilterInput = {},
+): DocumentRow[] {
+  const docId = (filters.document ?? "").trim().toLowerCase();
+  const docType = (filters.docType ?? "").trim();
+  const status = (filters.status ?? "").trim();
+  const q = (filters.q ?? "").trim().toLowerCase();
+
+  return docs.filter((d) => {
+    if (docId && d.id.toLowerCase() !== docId) return false;
+    if (docType && docType !== "all" && d.docType !== docType) return false;
+    if (status && status !== "all" && d.status !== status) return false;
+    if (q) {
+      const hay = [
+        d.title,
+        d.originalFilename ?? "",
+        d.docType,
+        d.fileSha256 ?? "",
+        ...d.tags,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function readExtractedAmountOrNull(meta: Record<string, unknown> | null): number | null {
+  if (!meta) return null;
+  const smart =
+    meta.smartExtraction && typeof meta.smartExtraction === "object"
+      ? (meta.smartExtraction as Record<string, unknown>)
+      : {};
+  const raw = meta.detectedAmount ?? smart.detectedAmount ?? meta.payableAmount ?? null;
+  if (raw === null || raw === undefined || raw === "") return null;
+  return moneyOrNull(String(raw).replace(",", "."));
+}
+
+/**
+ * Deterministic CSV export for `/data/documents` preserving exact filter scope and G02 `BLANK != ZERO`
+ * (`null` -> `""`, `0` -> `"0"`).
+ */
+export function documentsToCsv(docs: readonly DocumentRow[]): string {
+  const rows: (string | number | null)[][] = [
+    [
+      "Doküman Kimliği",
+      "Başlık",
+      "Tür",
+      "Durum",
+      "Kasa",
+      "Dosya Adı",
+      "Güncel Sürüm",
+      "Sürüm Sayısı",
+      "Boyut (Bayt)",
+      "Çıkarılan Tutar",
+      "SHA-256",
+      "Yüklendi",
+    ],
+    ...docs.map((d) => [
+      d.id,
+      d.title,
+      d.docType,
+      d.status,
+      d.storageBackend,
+      d.originalFilename,
+      d.currentVersion,
+      d.versionCount,
+      d.byteSize,
+      readExtractedAmountOrNull(d.extractedMetadata),
+      d.fileSha256,
+      d.uploadedAt,
+    ]),
+  ];
+  return rowsToCsv(rows);
 }

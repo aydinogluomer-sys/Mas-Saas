@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireActionPermission, requireSession } from "@/lib/auth";
+import { canSeeRoute, type AppRole } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
 import { parseFilters } from "@/lib/ui/filters";
 import {
@@ -18,9 +19,14 @@ import {
 } from "@/lib/ui/saved-views";
 import { formObject, parseOrThrow } from "@/lib/validation";
 
-function safeReturnPath(raw: FormDataEntryValue | string | null | undefined): string {
+function safeReturnPath(
+  raw: FormDataEntryValue | string | null | undefined,
+  role?: AppRole,
+): string {
   const s = String(raw ?? "/").trim();
   if (!s.startsWith("/") || s.startsWith("//")) return "/";
+  const pathname = (s.includes("?") ? s.slice(0, s.indexOf("?")) : s) || "/";
+  if (role && !canSeeRoute(role, pathname)) return "/";
   return s;
 }
 
@@ -56,7 +62,7 @@ const ApplyDefaultSavedViewSchema = z.object({
 
 export async function saveCurrentViewAction(formData: FormData) {
   const user = await requireActionPermission("saved_views", "insert");
-  const returnPath = safeReturnPath(formData.get("return_path"));
+  const returnPath = safeReturnPath(formData.get("return_path"), user.role);
   const moduleKeyRaw = String(formData.get("module_key") ?? "payments");
   const moduleKey: ModuleKey = (MODULE_KEYS as readonly string[]).includes(moduleKeyRaw)
     ? (moduleKeyRaw as ModuleKey)
@@ -92,9 +98,9 @@ export async function saveCurrentViewAction(formData: FormData) {
 
 export async function deleteSavedViewAction(formData: FormData) {
   const user = await requireActionPermission("saved_views", "delete");
-  const returnPath = safeReturnPath(formData.get("return_path"));
+  const returnPath = safeReturnPath(formData.get("return_path"), user.role);
   const id = String(formData.get("view_id") ?? "").trim();
-  if (id) {
+  if (z.string().uuid().safeParse(id).success) {
     await deleteView(getPool(), id, user.id);
   }
   revalidatePath(returnPath.split("?")[0]);
@@ -104,7 +110,7 @@ export async function deleteSavedViewAction(formData: FormData) {
 export async function applySavedViewAction(formData: FormData): Promise<void> {
   const user = await requireSession();
   const parsed = parseOrThrow(ApplySavedViewSchema, formObject(formData), "Kayıtlı görünüm seçimi");
-  const basePath = safeReturnPath(parsed.base_path);
+  const basePath = safeReturnPath(parsed.base_path, user.role);
   const contextParams = parseContextJson(parsed.context_json);
   const pool = getPool();
 
@@ -121,7 +127,7 @@ export async function applySavedViewAction(formData: FormData): Promise<void> {
 export async function applyDefaultSavedViewAction(formData: FormData): Promise<void> {
   const user = await requireSession();
   const parsed = parseOrThrow(ApplyDefaultSavedViewSchema, formObject(formData), "Varsayılan görünüm seçimi");
-  const basePath = safeReturnPath(parsed.base_path);
+  const basePath = safeReturnPath(parsed.base_path, user.role);
   const contextParams = parseContextJson(parsed.context_json);
   const pool = getPool();
 

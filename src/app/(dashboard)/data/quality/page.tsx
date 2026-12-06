@@ -9,11 +9,19 @@ import Link from "@/components/ui/app-link";
 import { Badge } from "@/components/ui/badge";
 import { Panel, fmtTL } from "@/components/ui/panel";
 import { KpiCard, PageHeader, TableShell } from "@/components/ui/shell";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { loadDataQualityCenter } from "@/lib/data-quality/engine";
+import {
+  buildCsvDownloadDataUri,
+  filterQualityBlockers,
+  qualityFindingsToCsv,
+} from "@/lib/data-quality/filtered-exports";
 import { getPool } from "@/lib/db";
 import { decimal, money } from "@/lib/money";
 import { loadFourWaySubledgerHealth } from "@/lib/reconciliation/four-way-health";
+import { createActionFromHomeAction, createActionFromReviewAction } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -24,15 +32,53 @@ const PILLAR_SHORT_LABEL: Record<string, string> = {
   loans_300_400: "300/400 Kredi",
 };
 
-export default async function QualityPage() {
+const PILLAR_SOURCE_HREF: Record<string, string> = {
+  bank_102: "/finance/bank",
+  ar_ap_120_320: "/finance/invoices",
+  checks_101_103: "/finance/checks",
+  loans_300_400: "/finance/loans",
+};
+
+export default async function QualityPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ severity?: string; q?: string }>;
+}) {
   const denied = await requireRouteAccess("/data/quality");
   if (denied) return denied;
+  const sp = (await searchParams) ?? {};
+  const session = await getRequestUser();
+  const canCreateTask = session ? can(session.role, "action_items", "insert") : false;
+  const severityFilter = (sp.severity ?? "all").trim() || "all";
+  const queryFilter = (sp.q ?? "").trim();
 
   const pool = getPool();
   const [d, fourWay] = await Promise.all([
     loadDataQualityCenter(pool),
     loadFourWaySubledgerHealth(pool),
   ]);
+
+  const filteredOpenReviews = filterQualityBlockers(d.allOpenReviews ?? d.blockers, {
+    severity: severityFilter,
+    q: queryFilter,
+  });
+  const displayedBlockers =
+    severityFilter !== "all" || queryFilter ? filteredOpenReviews : d.blockers;
+  const csvHref = buildCsvDownloadDataUri(
+    qualityFindingsToCsv(
+      filteredOpenReviews,
+      fourWay.pillars.map((p) => ({
+        key: p.key,
+        title: p.title,
+        tdhpCodes: p.tdhpCodes,
+        subledgerTry: p.subledgerTry,
+        glLedgerTry: p.glLedgerTry,
+        deltaTry: p.deltaTry,
+        aligned: p.aligned,
+        sourceHref: PILLAR_SOURCE_HREF[p.key] ?? "/data/reconciliation",
+      })),
+    ),
+  );
 
   const totalIssueCount = d.issueCounts.reduce((acc, r) => acc + r.n, 0);
   const resolvedIssueCount = Math.max(0, totalIssueCount - d.openReviewCount);
@@ -130,6 +176,14 @@ export default async function QualityPage() {
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={csvHref}
+              download="veri-kalitesi.csv"
+              data-no-nav-skeleton="true"
+              className="button-ghost px-3 py-1.5 text-xs"
+            >
+              CSV
+            </a>
             <Link className="button-ghost px-3 py-1.5 text-xs" href="/payments/missing">
               Eksik Tutarlar ({d.missingAmountCount})
             </Link>
@@ -285,13 +339,41 @@ export default async function QualityPage() {
                     {p.deltaTry == null ? "—" : fmtTL(p.deltaTry)}
                   </td>
                   <td className="py-2">
-                    <Badge tone={p.aligned ? "green" : "amber"}>
-                      {p.aligned
-                        ? "Mutabık"
-                        : p.subledgerTry == null || p.glLedgerTry == null
-                          ? "Bilinmiyor"
-                          : "Fark İncele"}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone={p.aligned ? "green" : "amber"}>
+                        {p.aligned
+                          ? "Mutabık"
+                          : p.subledgerTry == null || p.glLedgerTry == null
+                            ? "Bilinmiyor"
+                            : "Fark İncele"}
+                      </Badge>
+                      <Link
+                        href={PILLAR_SOURCE_HREF[p.key] ?? "/data/reconciliation"}
+                        className="text-[11px] text-info hover:underline"
+                      >
+                        Kaynak →
+                      </Link>
+                      {!p.aligned && canCreateTask ? (
+                        <form action={createActionFromHomeAction} className="inline">
+                          <input
+                            type="hidden"
+                            name="title"
+                            value={`TDHP Mutabakat Farkı: ${p.title} (${p.tdhpCodes})`}
+                          />
+                          <input type="hidden" name="severity" value="high" />
+                          <input type="hidden" name="sourceFactKey" value={`four_way:${p.key}`} />
+                          <input
+                            type="hidden"
+                            name="sourceHref"
+                            value={PILLAR_SOURCE_HREF[p.key] ?? "/data/reconciliation"}
+                          />
+                          <input type="hidden" name="backTo" value="/data/quality" />
+                          <button type="submit" className="button-ghost px-2 py-0.5 text-[11px]">
+                            Görev oluştur
+                          </button>
+                        </form>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -309,16 +391,63 @@ export default async function QualityPage() {
             </Link>
           }
         >
-          {d.blockers.map((r) => (
-            <div key={r.id} className="border-b border-line-faint py-2">
-              <Link href={r.source_href} className="text-sm">
-                <b>
-                  {r.severity} · {r.issue_type}
-                </b>
-                <p className="text-tone-3">{r.message}</p>
-              </Link>
-            </div>
-          ))}
+          <form method="get" action="/data/quality" className="mb-2.5 flex flex-wrap gap-1.5 text-xs">
+            <input
+              name="q"
+              defaultValue={queryFilter}
+              placeholder="Sorun veya çalışma kitabı ara..."
+              className="field-control min-w-44 flex-1 px-2 py-1"
+            />
+            <select name="severity" defaultValue={severityFilter} className="field-control px-2 py-1">
+              <option value="all">Tüm önemler</option>
+              <option value="critical">Kritik</option>
+              <option value="high">Yüksek</option>
+              <option value="medium">Orta</option>
+              <option value="low">Düşük</option>
+            </select>
+            <button type="submit" className="button-accent px-2.5 py-1 font-medium">
+              Filtrele
+            </button>
+          </form>
+          {displayedBlockers.length === 0 ? (
+            <p className="text-sm text-tone-3">Seçili kapsama uygun açık veri kalite sorunu bulunmadı.</p>
+          ) : (
+            displayedBlockers.map((r) => (
+              <div
+                key={r.id}
+                className="flex flex-wrap items-start justify-between gap-2 border-b border-line-faint py-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <Link href={r.source_href} className="text-sm hover:underline">
+                    <b>
+                      {r.severity} · {r.issue_type}
+                    </b>
+                    <p className="text-tone-3">{r.message}</p>
+                  </Link>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <Link href={r.source_href} className="button-ghost px-2 py-0.5 text-[11px]">
+                    Kaynağı aç →
+                  </Link>
+                  <Link
+                    href={`/data/reviews?q=${encodeURIComponent(r.issue_type)}`}
+                    className="button-ghost px-2 py-0.5 text-[11px]"
+                  >
+                    İncele →
+                  </Link>
+                  {canCreateTask ? (
+                    <form action={createActionFromReviewAction}>
+                      <input type="hidden" name="reviewId" value={r.id} />
+                      <input type="hidden" name="backTo" value="/data/quality" />
+                      <button type="submit" className="button-accent px-2 py-0.5 text-[11px]">
+                        Görev oluştur
+                      </button>
+                    </form>
+                  ) : null}
+                </div>
+              </div>
+            ))
+          )}
         </Panel>
 
         <Panel title="Sorun dağılımı">

@@ -14,6 +14,7 @@ import { getPool } from "@/lib/db";
 import { DomainError } from "@/lib/domain-error";
 import {
   DOC_TYPES,
+  docEntityAllowedSql,
   LINK_ENTITIES,
   LINK_KINDS,
   linkDocument,
@@ -193,9 +194,11 @@ export async function createDraftPaymentFromDocumentAction(formData: FormData): 
       original_filename: string | null;
       extracted_metadata: Record<string, unknown> | null;
     }>(
-      `select id::text, title, original_filename, extracted_metadata
-         from public.documents
-        where id = $1`,
+      `select d.id::text as id, d.title, d.original_filename, d.extracted_metadata
+         from public.documents d
+        where d.id = $1
+          and d.archived_at is null
+          and ${docEntityAllowedSql("d")}`,
       [parsed.documentId],
     );
 

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getPool } from "@/lib/db";
 import { requireActionPermission } from "@/lib/auth";
 import { audit } from "@/lib/audit";
+import { workbookEntityAllowedSql } from "@/lib/data-quality/filtered-exports";
 import { DomainError } from "@/lib/domain-error";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,10 +69,11 @@ export async function bulkUpdateReviewStatusAction(input: {
       await client.query("begin");
 
       const before = await client.query<{ id: string; status: string }>(
-        `select id::text as id, status
-           from public.mapping_reviews
-          where id = any($1::uuid[])
-          for update`,
+        `select m.id::text as id, m.status
+           from public.mapping_reviews m
+          where m.id = any($1::uuid[])
+            and ${workbookEntityAllowedSql("m.workbook_id")}
+          for update of m`,
         [uniqueIds],
       );
 
@@ -82,6 +84,7 @@ export async function bulkUpdateReviewStatusAction(input: {
         );
       }
 
+      const allowedIds = before.rows.map((r) => r.id);
       const upd = await client.query<{ id: string }>(
         `update public.mapping_reviews
             set status = $1,
@@ -89,7 +92,7 @@ export async function bulkUpdateReviewStatusAction(input: {
                 reviewed_by = $2
           where id = any($3::uuid[])
           returning id::text as id`,
-        [status, session.id, uniqueIds],
+        [status, session.id, allowedIds],
       );
 
       if ((upd.rowCount ?? 0) === 0) {

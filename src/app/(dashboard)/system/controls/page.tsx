@@ -7,6 +7,8 @@ import { listEntityComments } from "@/lib/collaboration/comments";
 import { getPool } from "@/lib/db";
 import { getActiveEntityScope } from "@/lib/entities/engine";
 import {
+  controlAlertsToCsv,
+  filterControlAlerts,
   loadAlerts,
   loadAnomalies,
   loadControlDashboard,
@@ -20,11 +22,13 @@ import {
   CONTROL_EVIDENCE_LABEL,
   IBAN_CHANGE_TYPE_LABEL,
   PAYMENT_RECURRENCE_LABEL,
+  resolveControlSourceHref,
   SEVERITY_LABEL,
   type AlertStatus,
   type AnomalyRule,
   type Severity,
 } from "@/lib/controls/rules";
+import { buildCsvDownloadDataUri } from "@/lib/data-quality/filtered-exports";
 import { intOrNull, moneyOrNull, rateOrNull } from "@/lib/money";
 import { formatMoney } from "@/lib/money-format";
 import { Badge, type Tone } from "@/components/ui/badge";
@@ -98,12 +102,18 @@ interface UnusualRecordHourRow {
 export default async function ControlsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; result?: string }>;
+  searchParams?: Promise<{
+    error?: string;
+    result?: string;
+    status?: string;
+    severity?: string;
+    q?: string;
+  }>;
 }) {
   // Faz 17-38 denetimi — sayfa seviyesi rol kapısı (canSeeRoute ile tek kaynak).
   const denied = await requireRouteAccess("/system/controls");
   if (denied) return denied;
-  const sp = await searchParams;
+  const sp = (await searchParams) ?? {};
   const session = await getRequestUser();
   const pool = getPool();
 
@@ -188,6 +198,16 @@ export default async function ControlsPage({
   const attentionControls = dashboard.filter((d) => d.state !== "PASS");
   const passCount = dashboard.filter((d) => d.state === "PASS").length;
   const openAlerts = alerts.filter((a) => a.status === "open");
+  const statusFilter = (sp.status ?? "all").trim() || "all";
+  const severityFilter = (sp.severity ?? "all").trim() || "all";
+  const queryFilter = (sp.q ?? "").trim();
+  const filteredAlerts = filterControlAlerts(alerts, {
+    status: statusFilter,
+    severity: severityFilter,
+    q: queryFilter,
+  });
+  const csvHref = buildCsvDownloadDataUri(controlAlertsToCsv(filteredAlerts));
+  const hasAlertFilter = Boolean(statusFilter !== "all" || severityFilter !== "all" || queryFilter);
 
   const splitPayments = (anomalies.splitPayments ?? []) as SplitPaymentRow[];
   const roundNumbers = (anomalies.roundNumber ?? []) as RoundNumberRow[];
@@ -223,6 +243,16 @@ export default async function ControlsPage({
           <Badge tone={critical.length > 0 ? "red" : "green"} dot>
             {critical.length > 0 ? `${critical.length} kritik kontrol` : "kritik bulgu yok"}
           </Badge>
+        }
+        action={
+          <a
+            href={csvHref}
+            download="finansal-kontroller.csv"
+            data-no-nav-skeleton="true"
+            className="button-ghost px-3 py-1.5 text-xs"
+          >
+            CSV
+          </a>
         }
       />
 
@@ -332,11 +362,41 @@ export default async function ControlsPage({
 
       {/* Primary Actionable Surface: Alert Triage Queue */}
       <Panel
-        title={`UYARILAR (${alerts.length})`}
+        title={`UYARILAR (${filteredAlerts.length})`}
         subtitle="görüldü / ertelendi / çözüldü / yanlış alarm triyajı"
         accent={openAlerts.length > 0 ? "warn" : "pos"}
       >
-        {alerts.length === 0 ? (
+        <form method="get" action="/system/controls" className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <input
+            name="q"
+            defaultValue={queryFilter}
+            placeholder="Bulgu, kural kodu veya açıklama ara..."
+            className="field-control min-w-48 flex-1 px-2.5 py-1.5"
+          />
+          <select name="status" defaultValue={statusFilter} className="field-control px-2.5 py-1.5">
+            <option value="all">Tüm Durumlar</option>
+            <option value="open">Açık</option>
+            <option value="acknowledged">Görüldü</option>
+            <option value="snoozed">Ertelendi</option>
+            <option value="resolved">Çözüldü</option>
+            <option value="false_positive">Yanlış Alarm</option>
+          </select>
+          <select name="severity" defaultValue={severityFilter} className="field-control px-2.5 py-1.5">
+            <option value="all">Tüm Ciddiyetler</option>
+            <option value="critical">Kritik</option>
+            <option value="warning">Uyarı</option>
+            <option value="info">Bilgi</option>
+          </select>
+          <button type="submit" className="button-accent px-3 py-1.5 font-medium">
+            Filtrele
+          </button>
+          {hasAlertFilter ? (
+            <Link href="/system/controls" className="button-ghost px-2.5 py-1.5">
+              Filtreyi Temizle
+            </Link>
+          ) : null}
+        </form>
+        {filteredAlerts.length === 0 ? (
           <EmptyState>Uyarı yok — tüm kontrol kuralları temiz.</EmptyState>
         ) : (
           <TableShell>
@@ -352,7 +412,7 @@ export default async function ControlsPage({
                 </tr>
               </thead>
               <tbody>
-                {alerts.map((a) => {
+                {filteredAlerts.map((a) => {
                   const alertCurrency = a.currency || "TRY";
                   return (
                     <tr key={a.id} className="border-t border-line-faint align-top">
@@ -367,6 +427,16 @@ export default async function ControlsPage({
                             {formatMoney(a.amount, alertCurrency)}
                           </span>
                         ) : null}
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                          <Link href={a.sourceHref} className="text-info hover:underline">
+                            Kaynağa git →
+                          </Link>
+                          {a.actionItemId != null ? (
+                            <Link href="/insights/tasks" className="text-tone-2 hover:underline">
+                              Görev takibi →
+                            </Link>
+                          ) : null}
+                        </div>
                       </td>
                       <td>
                         <Badge
@@ -736,7 +806,15 @@ export default async function ControlsPage({
                   <tr key={d.checkCode} className="border-t border-line-faint align-top">
                     <td className="py-2">
                       <span className="font-medium text-tone-1">{d.title}</span>
-                      <span className="block font-mono text-xs text-tone-3">{d.checkCode}</span>
+                      <span className="block font-mono text-xs text-tone-3">
+                        {d.checkCode} ·{" "}
+                        <Link
+                          href={resolveControlSourceHref(d.checkCode)}
+                          className="text-info hover:underline"
+                        >
+                          Kaynak →
+                        </Link>
+                      </span>
                     </td>
                     <td>
                       <Badge tone={STATE_TONE[d.state] ?? "neutral"}>{d.state}</Badge>

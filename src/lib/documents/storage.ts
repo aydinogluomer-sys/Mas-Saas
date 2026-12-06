@@ -27,6 +27,7 @@ export const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024; // 25 MB
 export function documentRoot(): string {
   return (
     process.env.MAS_DOCUMENT_STORAGE_DIR ??
+    process.env.MAS_DOCUMENT_STORAGE_ROOT ??
     process.env.MAS_DOCUMENT_ROOT ??
     path.join(process.cwd(), "data", "documents")
   );

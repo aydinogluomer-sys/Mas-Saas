@@ -14,12 +14,14 @@
 
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { rowsToCsv } from "@/lib/analytics/export";
 import { audit } from "@/lib/audit";
 import { DomainError } from "@/lib/domain-error";
 import { intOrNull, moneyOrNull, rateOrNull } from "@/lib/money";
 import { parseOrThrow } from "@/lib/validation";
 import {
   ANOMALY_RULES, assessAnomaly, canTransition, controlState, falsePositiveRate, isEscalationDue,
+  resolveControlSourceHref,
   type AlertStatus, type AnomalyRule, type Severity,
 } from "./rules";
 
@@ -218,35 +220,41 @@ export async function setAlertStatus(pool: Pool, raw: unknown, actorId: string):
 export async function raiseActionItemForAlert(
   pool: Pool, alertId: string, actorId: string,
 ): Promise<string | null> {
+  const parsedAlertId = parseOrThrow(z.uuid(), alertId, "Uyarı kimliği");
   const client = await pool.connect();
   try {
     await client.query("begin");
     const a = await client.query(
       `select id, check_code, severity, title, subject_table, subject_id, action_item_id
-       from public.control_alerts where id=$1 for update`, [alertId]);
-    if (a.rowCount === 0) throw new DomainError("Uyarı bulunamadı.");
+       from public.control_alerts where id=$1 for update`, [parsedAlertId]);
+    if (a.rowCount === 0) throw new DomainError("NOT_FOUND", "Uyarı bulunamadı.");
     if (a.rows[0].action_item_id) {
       await client.query("commit");
       return a.rows[0].action_item_id;
     }
 
     const severity = a.rows[0].severity as Severity;
+    const sourceHref = resolveControlSourceHref(
+      a.rows[0].check_code as string,
+      a.rows[0].subject_table as string | null,
+      a.rows[0].subject_id as string | null,
+    );
     const item = await client.query(
       `insert into public.action_items
-         (title, severity, status, source_type, related_entity_table, related_entity_id, note, created_by)
-       values ($1,$2,'open','control','control_alerts',$3,$4,$5)
+         (title, severity, status, source_type, source_href, related_entity_table, related_entity_id, note, created_by)
+       values ($1,$2,'open','control',$3,'control_alerts',$4,$5,$6)
        on conflict do nothing
        returning id`,
       [a.rows[0].title, severity === "critical" ? "critical" : severity === "warning" ? "high" : "medium",
-       alertId, `Kontrol bulgusu: ${a.rows[0].check_code}`, actorId]);
+       sourceHref, parsedAlertId, `Kontrol bulgusu: ${a.rows[0].check_code}`, actorId]);
     const itemId = item.rows[0]?.id ?? null;
     if (itemId) {
       await client.query(
-        `update public.control_alerts set action_item_id=$2 where id=$1`, [alertId, itemId]);
+        `update public.control_alerts set action_item_id=$2 where id=$1`, [parsedAlertId, itemId]);
       await audit(client, {
         actor: actorId, action: "raise_control_action_item",
-        entityTable: "control_alerts", entityId: alertId,
-        after: { actionItemId: itemId, checkCode: a.rows[0].check_code, automated: false },
+        entityTable: "control_alerts", entityId: parsedAlertId,
+        after: { actionItemId: itemId, checkCode: a.rows[0].check_code, sourceHref, automated: false },
       });
     }
     await client.query("commit");
@@ -290,25 +298,105 @@ export async function loadAlerts(pool: Pool, limit = 100) {
               case severity when 'critical' then 0 when 'warning' then 1 else 2 end,
               last_seen_at desc
      limit $1`, [limit]);
-  return r.rows.map((x) => ({
-    id: x.id,
-    checkCode: x.check_code,
-    severity: x.severity as Severity,
-    subjectTable: x.subject_table as string | null,
-    subjectLabel: x.subject_label as string | null,
-    title: x.title as string,
-    detail: x.detail as string | null,
-    ruleCodes: (x.rule_codes ?? []) as string[],
-    anomalyScore: rateOrNull(x.anomaly_score),
-    amount: moneyOrNull(x.amount),
-    currency: x.currency as string,
-    status: x.status as AlertStatus,
-    snoozeUntil: x.snooze_until as string | null,
-    firstSeenAt: x.first_seen_at as string,
-    occurrenceCount: Number(x.occurrence_count),
-    actionItemId: x.action_item_id as string | null,
-    resolutionNote: x.resolution_note as string | null,
-  }));
+  return r.rows.map((x) => {
+    const checkCode = x.check_code as string;
+    const subjectTable = (x.subject_table as string | null) ?? null;
+    const subjectId = (x.subject_id as string | null) ?? null;
+    return {
+      id: x.id as string,
+      checkCode,
+      severity: x.severity as Severity,
+      subjectTable,
+      subjectId,
+      subjectLabel: (x.subject_label as string | null) ?? null,
+      sourceHref: resolveControlSourceHref(checkCode, subjectTable, subjectId),
+      title: x.title as string,
+      detail: (x.detail as string | null) ?? null,
+      ruleCodes: (x.rule_codes ?? []) as string[],
+      anomalyScore: rateOrNull(x.anomaly_score),
+      amount: moneyOrNull(x.amount),
+      currency: x.currency as string,
+      status: x.status as AlertStatus,
+      snoozeUntil: (x.snooze_until as string | null) ?? null,
+      firstSeenAt: x.first_seen_at as string,
+      occurrenceCount: Number(x.occurrence_count),
+      actionItemId: (x.action_item_id as string | null) ?? null,
+      resolutionNote: (x.resolution_note as string | null) ?? null,
+    };
+  });
+}
+
+export type LoadedControlAlert = Awaited<ReturnType<typeof loadAlerts>>[number];
+
+export interface ControlAlertFilterInput {
+  status?: string;
+  severity?: string;
+  q?: string;
+}
+
+export function filterControlAlerts(
+  alerts: readonly LoadedControlAlert[],
+  filters: ControlAlertFilterInput = {},
+): LoadedControlAlert[] {
+  const status = (filters.status ?? "").trim();
+  const severity = (filters.severity ?? "").trim();
+  const q = (filters.q ?? "").trim().toLowerCase();
+
+  return alerts.filter((a) => {
+    if (status && status !== "all" && a.status !== status) return false;
+    if (severity && severity !== "all" && a.severity !== severity) return false;
+    if (q) {
+      const hay = [
+        a.title,
+        a.checkCode,
+        a.detail ?? "",
+        a.subjectLabel ?? "",
+        a.subjectTable ?? "",
+        ...a.ruleCodes,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Deterministic CSV export for `/system/controls` preserving exact filter scope and G02 `BLANK != ZERO`
+ * (`null` -> `""`, `0` -> `"0"`).
+ */
+export function controlAlertsToCsv(alerts: readonly LoadedControlAlert[]): string {
+  return rowsToCsv([
+    [
+      "Uyarı Kimliği",
+      "Kontrol Kodu",
+      "Başlık",
+      "Ciddiyet",
+      "Durum",
+      "Anomali Skoru",
+      "Tutar",
+      "Para Birimi",
+      "Tekrar Sayısı",
+      "Kaynak Rota",
+      "Aksiyon Görev Kimliği",
+      "Çözüm Notu",
+    ],
+    ...alerts.map((a) => [
+      a.id,
+      a.checkCode,
+      a.title,
+      a.severity,
+      a.status,
+      a.anomalyScore,
+      a.amount,
+      a.amount == null ? null : (a.currency || "TRY"),
+      a.occurrenceCount,
+      a.sourceHref,
+      a.actionItemId,
+      a.resolutionNote,
+    ]),
+  ]);
 }
 
 /** Alerts past their escalation window, computed through the pure rule. */
