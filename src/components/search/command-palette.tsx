@@ -61,17 +61,46 @@ export function CommandPalette({
   const [refused, setRefused] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogPanelRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const seq = useRef(0);
+
+  const closePalette = useCallback((restoreFocus = true) => {
+    setOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        const returnEl = previousFocusRef.current ?? triggerBtnRef.current;
+        if (returnEl && document.contains(returnEl)) {
+          returnEl.focus();
+        }
+      });
+    }
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((v) => !v);
+        setOpen((v) => {
+          if (!v && document.activeElement instanceof HTMLElement) {
+            previousFocusRef.current = document.activeElement;
+          }
+          return !v;
+        });
       }
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape" && wasOpenRef.current) {
+        e.preventDefault();
+        closePalette(true);
+      }
     };
-    const onOpenEvent = () => setOpen(true);
+    const onOpenEvent = () => {
+      if (document.activeElement instanceof HTMLElement) {
+        previousFocusRef.current = document.activeElement;
+      }
+      setOpen(true);
+    };
     const onNavStart = () => setOpen(false);
     window.addEventListener("keydown", onKey);
     window.addEventListener("mas:open-command-palette", onOpenEvent);
@@ -81,10 +110,14 @@ export function CommandPalette({
       window.removeEventListener("mas:open-command-palette", onOpenEvent);
       window.removeEventListener("mas:navigation-start", onNavStart);
     };
-  }, []);
+  }, [closePalette]);
 
   useEffect(() => {
+    wasOpenRef.current = open;
     if (!open) return;
+    if (!previousFocusRef.current && document.activeElement instanceof HTMLElement) {
+      previousFocusRef.current = document.activeElement;
+    }
     const raf = requestAnimationFrame(() => {
       inputRef.current?.focus({ preventScroll: true });
     });
@@ -222,6 +255,28 @@ export function CommandPalette({
   }, [query, search]);
 
   const handleDialogKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Tab" && dialogPanelRef.current) {
+      const focusables = Array.from(
+        dialogPanelRef.current.querySelectorAll<HTMLElement>(
+          'input:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden");
+      if (focusables.length > 0) {
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey) {
+          if (!active || active === first || !dialogPanelRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !dialogPanelRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
     if (navigableTargets.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -229,7 +284,7 @@ export function CommandPalette({
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex((prev) => (prev - 1 + navigableTargets.length) % navigableTargets.length);
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && e.target === inputRef.current) {
       const target = navigableTargets[selectedIndex];
       if (target) {
         e.preventDefault();
@@ -249,9 +304,13 @@ export function CommandPalette({
   return (
     <>
       <button
+        ref={triggerBtnRef}
         type="button"
-        onClick={() => setOpen(true)}
-        className="inline-flex min-w-[190px] sm:min-w-[260px] items-center justify-between gap-3 border border-line-strong bg-surface-1 px-3 py-1.5 text-xs text-tone-3 shadow-xs transition-colors hover:border-[var(--info)] hover:text-tone-1"
+        onClick={() => {
+          previousFocusRef.current = triggerBtnRef.current;
+          setOpen(true);
+        }}
+        className="inline-flex max-w-full min-w-[112px] sm:min-w-[164px] 2xl:min-w-[236px] items-center justify-between gap-2 border border-line-strong bg-surface-1 px-2.5 py-1.5 text-xs text-tone-3 shadow-xs transition-colors hover:border-[var(--info)] hover:text-tone-1"
         style={{ borderRadius: "var(--radius-control)" }}
         aria-label="Ara (Ctrl+K)"
       >
@@ -271,15 +330,16 @@ export function CommandPalette({
       </button>
       <div
         hidden={!open}
-        className={open ? "fixed inset-0 z-50 flex items-start justify-center p-4 pt-[8vh]" : "hidden"}
+        className={open ? "fixed inset-0 z-50 flex items-start justify-center p-3 sm:p-4 pt-[8vh]" : "hidden"}
         style={{ background: "var(--scrim)" }}
-        onClick={() => setOpen(false)}
+        onClick={() => closePalette(true)}
         onKeyDown={handleDialogKeyDown}
         role="dialog"
         aria-modal={open ? "true" : undefined}
         aria-label="Evrensel arama"
       >
       <div
+        ref={dialogPanelRef}
         className="w-full max-w-2xl overflow-hidden border border-line-strong"
         style={{
           background: "var(--surface-overlay)",

@@ -20,11 +20,11 @@ export function SheetContent({
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay
         className="fixed inset-0 z-40 data-[state=open]:animate-fade"
-        style={{ background: "var(--scrim)", backdropFilter: "blur(2px)" }}
+        style={{ background: "var(--scrim)" }}
       />
       <DialogPrimitive.Content
         className={cn(
-          "fixed right-0 top-0 z-50 flex h-full w-[min(580px,94vw)] flex-col overflow-y-auto p-5",
+          "fixed right-0 top-0 z-50 flex h-full w-[min(580px,94vw)] flex-col overflow-y-auto p-4 sm:p-5",
           "outline-none data-[state=open]:animate-drawer-in",
           className,
         )}

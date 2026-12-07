@@ -70,7 +70,7 @@ export function HeaderCollabBar({ mentions, locale }: HeaderCollabBarProps) {
           </span>
         </summary>
 
-        <div className="absolute right-0 top-full z-50 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface-1)] p-3 shadow-[var(--shadow-lg)]">
+        <div className="max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:top-24 max-sm:w-auto sm:absolute sm:right-0 sm:top-full z-50 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface-1)] p-3 shadow-[var(--shadow-lg)]">
           <div className="mb-2 flex items-center justify-between border-b border-[var(--border)] pb-2">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink)]">

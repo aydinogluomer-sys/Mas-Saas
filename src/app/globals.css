@@ -110,9 +110,10 @@ html[data-theme="washi"] {
   --sidebar-bg-2: #342E28;
   --sidebar-border: #4E463E;
   --sidebar-text: #F7F3EC;
-  --sidebar-muted: #C4B9AC;
-  --sidebar-dim: #9E9283;
+  --sidebar-muted: #D0C5B8;
+  --sidebar-dim: #B3A697;
   --sidebar-brass: #DEB068;
+  --sidebar-focus: #DEB068;
   --sidebar-active-bg: linear-gradient(90deg, rgba(222, 176, 104, 0.20) 0%, rgba(222, 176, 104, 0.06) 100%);
   --sidebar-active-border: rgba(222, 176, 104, 0.40);
   --sidebar-hover-bg: rgba(255, 248, 236, 0.08);
@@ -134,11 +135,11 @@ html[data-theme="washi"] {
   --line-strong: #C8C0B1;
   --line-faint: #EAE5DA;
 
-  /* 4-tier warm alabaster ink ramp (WCAG AA/AAA calibrated on #F4F1EA & #FDFBF8) */
+  /* 4-tier warm alabaster ink ramp (WCAG 2.1 AA/AAA >= 4.80:1 calibrated across #F4F1EA..#E3DED3) */
   --text-1: #292521;
-  --text-2: #4B453E;
-  --text-3: #665E55;
-  --text-4: #7A7167;
+  --text-2: #47413A;
+  --text-3: #5A524A;
+  --text-4: #665D54;
 
   /* masthead, panel & table header surface tokens */
   --masthead-bg: linear-gradient(108deg, #FEFDFA 0%, #F7F3EA 58%, #EDE6D8 100%);
@@ -155,8 +156,8 @@ html[data-theme="washi"] {
   --pos: #11694E;         /* Archival Banknote Emerald */
   --green: #11694E;
   --pos-dim: color-mix(in srgb, var(--pos) 9%, var(--surface-1));
-  --warn: #A84608;        /* Burnt Raw Ochre */
-  --amber: #A84608;
+  --warn: #9E4106;        /* Burnt Raw Ochre (WCAG AA >= 4.87:1 on all surfaces) */
+  --amber: #9E4106;
   --neg: #A92419;         /* Vermilion Wax Seal */
   --red: #A92419;
 
@@ -229,18 +230,19 @@ html[data-theme="eink"] {
   --line-faint: #E4E7DF;
 
   --text-1: #242925;
-  --text-2: #464E47;
-  --text-3: #5E675F;
-  --text-4: #727B73;
+  --text-2: #434B44;
+  --text-3: #505951;
+  --text-4: #5A635B;
 
   /* Same-polarity light architectural stone sidebar (1.1x luminance ratio — zero pupil shock) */
   --sidebar-bg: #E7E9E3;
   --sidebar-bg-2: #E0E3DC;
   --sidebar-border: #D0D5C9;
   --sidebar-text: #1F2420;
-  --sidebar-muted: #505851;
-  --sidebar-dim: #687169;
+  --sidebar-muted: #464E47;
+  --sidebar-dim: #576058;
   --sidebar-brass: #1E5641;
+  --sidebar-focus: #1E478A;
   --sidebar-active-bg: linear-gradient(90deg, rgba(30, 86, 65, 0.12) 0%, rgba(30, 86, 65, 0.04) 100%);
   --sidebar-active-border: rgba(30, 86, 65, 0.32);
   --sidebar-hover-bg: rgba(31, 36, 32, 0.05);
@@ -352,6 +354,8 @@ p {
 /* ── Controls & Buttons (Concentric 6px control radius, <= 120ms transitions) ── */
 .field-control {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--surface-1);
@@ -485,10 +489,75 @@ p {
 }
 
 /* ── Browser Surface Theming & Accessibility Base ── */
-*:focus-visible {
+/* Keep screen-reader-only nodes (especially multi-column <table class="sr-only"> where CSS
+   display:table ignores width:1px/overflow:hidden) out of documentElement.scrollWidth
+   while preserving full CDP Accessibility Tree (table / row / columnheader / cell) semantics. */
+.sr-only {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}
+table.sr-only {
+  white-space: normal;
+}
+
+.skip-to-main {
+  position: fixed;
+  top: 8px;
+  left: 12px;
+  z-index: 120;
+  display: inline-flex;
+  align-items: center;
+  border: 2px solid var(--focus);
+  border-radius: var(--radius-control);
+  background: var(--surface-1);
+  padding: 7px 14px;
+  color: var(--text-1);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  box-shadow: var(--shadow-overlay);
+  transform: translateY(-200%);
+  opacity: 0;
+  pointer-events: none;
+}
+.skip-to-main:focus,
+.skip-to-main:focus-visible {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+*:focus-visible,
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[role="button"]:focus-visible,
+[role="option"]:focus-visible,
+[tabindex="0"]:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 3px;
+}
+.app-sidebar *:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: 2px;
 }
 :focus:not(:focus-visible) { outline: none; }
 
@@ -691,6 +760,8 @@ p {
 
 .workspace-shell {
   min-height: 100vh;
+  min-width: 0;
+  max-width: 100%;
   padding-left: 244px;
   transition: padding-left .04s ease;
   background-color: transparent;
@@ -703,37 +774,46 @@ p {
   z-index: 30;
   display: flex;
   min-height: 46px;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 6px 12px;
   border-bottom: 1px solid var(--line-strong);
-  padding: 4px 20px;
+  padding: 4px 16px;
   background: var(--workspace-bar-bg);
 }
-@media (min-width: 1024px) {
+@media (min-width: 1280px) {
+  .workspace-bar {
+    padding: 4px 20px;
+  }
+}
+@media (min-width: 1536px) {
   .workspace-bar {
     flex-wrap: nowrap;
-    min-height: 46px;
-    padding: 4px 16px;
+    padding: 4px 24px;
   }
   .workspace-status {
     flex-wrap: nowrap;
     flex-shrink: 0;
   }
 }
-@media (min-width: 1280px) {
+@media (max-height: 500px) {
   .workspace-bar {
-    padding: 4px 24px;
+    position: relative;
   }
 }
 .workspace-product { color: var(--text-1); font-size: 12.5px; font-weight: 650; letter-spacing: -0.01em; }
 .workspace-separator { margin: 0 8px; color: var(--line-strong); }
 .workspace-context, .workspace-date { color: var(--text-4); font-size: 11.5px; }
-.workspace-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-3); font-size: 11.5px; }
+.workspace-status { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-3); font-size: 11.5px; }
 .status-dot { height: 6px; width: 6px; border-radius: 999px; background: var(--pos); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pos) 15%, transparent); }
 .workspace-date { margin-left: 4px; border-left: 1px solid var(--line); padding-left: 10px; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
 .workspace-content { width: 100%; max-width: 1580px; margin: 0 auto; padding: 14px clamp(16px, 2.4vw, 34px) 52px; min-width: 0; }
+.workspace-content > *,
+.workspace-content .grid > *,
+.workspace-content form .grid > * { min-width: 0; max-width: 100%; }
 .workspace-content > * + * { margin-top: 12px; }
 html[data-density="executive"] [data-analyst-only="true"] { display: none !important; }
 html[data-density="executive"] .workspace-content > * + * { margin-top: 14px; }
@@ -751,8 +831,9 @@ html[data-density="executive"] .module-content > * + * { margin-top: 14px; }
 }
 
 @media (max-width: 1023px) {
-  .app-sidebar { width: 264px; transform: translateX(-102%); box-shadow: 24px 0 80px rgba(38, 27, 14, 0.22); }
-  .app-sidebar.is-mobile-open { transform: translateX(0); }
+  .app-sidebar { width: min(264px, calc(100vw - 20px)); transform: translateX(-102%); box-shadow: 24px 0 80px rgba(38, 27, 14, 0.22); }
+  .app-sidebar:not(.is-mobile-open) { visibility: hidden; pointer-events: none; }
+  .app-sidebar.is-mobile-open { transform: translateX(0); visibility: visible; pointer-events: auto; }
   .workspace-shell, .app-sidebar.is-collapsed + .workspace-shell { padding-left: 0; }
   .mobile-menu-button { position: fixed; top: 9px; left: 12px; z-index: 35; display: grid; height: 34px; width: 36px; place-items: center; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-1); color: var(--text-2); }
   .sidebar-scrim { position: fixed; inset: 0; z-index: 38; background: var(--scrim); }
@@ -761,7 +842,8 @@ html[data-density="executive"] .module-content > * + * { margin-top: 14px; }
 }
 
 @media (max-width: 639px) {
-  .workspace-bar { min-height: 48px; padding-top: 6px; padding-bottom: 6px; }
+  .workspace-bar { min-height: 48px; padding: 6px 10px 6px 52px; }
+  .workspace-status { width: 100%; }
   .workspace-product, .workspace-separator, .workspace-date { display: none; }
   .workspace-content { padding: 14px 12px 44px; }
   .workspace-context { display: none; }

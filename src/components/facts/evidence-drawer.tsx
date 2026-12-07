@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileSearch } from "lucide-react";
 import type { ProofItem } from "./source-proof";
 
@@ -32,6 +32,7 @@ export function EvidenceDrawer({
 }) {
   const [activated, setActivated] = useState(false);
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [SheetComp, setSheetComp] = useState<EvidenceDrawerSheetComponent | null>(
     () => cachedEvidenceDrawerSheet,
   );
@@ -49,7 +50,10 @@ export function EvidenceDrawer({
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
         onPointerEnter={() => void preloadEvidenceDrawerSheet()}
         onPointerDown={() => void preloadEvidenceDrawerSheet()}
         onFocus={() => void preloadEvidenceDrawerSheet()}
@@ -71,7 +75,18 @@ export function EvidenceDrawer({
         <span>{label}</span>
       </button>
       {activated && ResolvedSheet && (
-        <ResolvedSheet open={open} onOpenChange={setOpen} items={items} />
+        <ResolvedSheet
+          open={open}
+          onOpenChange={(nextOpen) => {
+            setOpen(nextOpen);
+            if (!nextOpen) {
+              requestAnimationFrame(() => {
+                triggerRef.current?.focus();
+              });
+            }
+          }}
+          items={items}
+        />
       )}
     </>
   );

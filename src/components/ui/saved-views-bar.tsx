@@ -3,6 +3,7 @@
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
+import { fmtDateTR } from "@/components/ui/panel";
 import {
   activeFilterCount,
   DATE_PRESET_LABEL,
@@ -83,6 +84,13 @@ function SavedViewsBarInner({
           {totalRows != null && (
             <span className="font-mono text-[11px] text-tone-3">· {scopeLabel}</span>
           )}
+          <span
+            className="tnum font-mono text-[11px] text-tone-3"
+            data-testid="saved-views-tr-date"
+            data-volatile
+          >
+            · {fmtDateTR(todayISO)}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

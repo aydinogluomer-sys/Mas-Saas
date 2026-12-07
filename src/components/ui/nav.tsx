@@ -2,7 +2,7 @@
 
 import Link from "@/components/ui/app-link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -76,12 +76,61 @@ export function AppSidebar({
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const mobileTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const wasMobileOpenRef = useRef(false);
   const { pendingHref } = useNavigationFeedback();
   const activePathname = pendingHref ? new URL(pendingHref, "http://local").pathname : pathname;
 
+  const closeMobileDrawer = useCallback((restoreTriggerFocus: boolean) => {
+    setMobileOpen(false);
+    if (restoreTriggerFocus) {
+      requestAnimationFrame(() => {
+        mobileTriggerRef.current?.focus();
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (mobileOpen && !wasMobileOpenRef.current) {
+      requestAnimationFrame(() => {
+        const firstInteractive = sidebarRef.current?.querySelector<HTMLElement>(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        firstInteractive?.focus();
+      });
+    }
+    wasMobileOpenRef.current = mobileOpen;
+  }, [mobileOpen]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileOpen(false);
+      if (!mobileOpen) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMobileDrawer(true);
+        return;
+      }
+      if (event.key === "Tab" && sidebarRef.current) {
+        const focusables = Array.from(
+          sidebarRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden");
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!active || active === first || !sidebarRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !sidebarRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     const closeForNavigation = () => setMobileOpen(false);
     window.addEventListener("keydown", onKey);
@@ -90,7 +139,7 @@ export function AppSidebar({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mas:navigation-start", closeForNavigation);
     };
-  }, []);
+  }, [mobileOpen, closeMobileDrawer]);
 
   const isKioskOnly =
     items.length > 0 && items.every((item) => item.href === "/production/kiosk");
@@ -109,11 +158,32 @@ export function AppSidebar({
 
   return (
     <>
-      <button className="mobile-menu-button" onClick={() => setMobileOpen(true)} aria-label="Ana menüyü aç">
+      <button
+        ref={mobileTriggerRef}
+        type="button"
+        className="mobile-menu-button"
+        onClick={() => setMobileOpen((prev) => !prev)}
+        aria-label="Ana menüyü aç"
+        aria-expanded={mobileOpen}
+        aria-controls="mas-app-sidebar"
+      >
         <Menu size={16} strokeWidth={1.75} aria-hidden />
       </button>
-      {mobileOpen && <button className="sidebar-scrim" aria-label="Menüyü kapat" onClick={() => setMobileOpen(false)} />}
-      <aside className={`app-sidebar ${collapsed ? "is-collapsed" : ""} ${mobileOpen ? "is-mobile-open" : ""}`}>
+      {mobileOpen && (
+        <button
+          type="button"
+          className="sidebar-scrim"
+          tabIndex={-1}
+          aria-label="Menüyü kapat"
+          onClick={() => closeMobileDrawer(true)}
+        />
+      )}
+      <aside
+        id="mas-app-sidebar"
+        ref={sidebarRef}
+        aria-label="Yan gezinme paneli"
+        className={`app-sidebar ${collapsed ? "is-collapsed" : ""} ${mobileOpen ? "is-mobile-open" : ""}`}
+      >
         <div className="sidebar-brand">
           <div className="brand-mark" aria-hidden>
             MR

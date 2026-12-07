@@ -70,7 +70,7 @@ export function SlideOverDrawer({
           }}
         >
           <header
-            className="flex shrink-0 items-start justify-between gap-3 border-b px-5 py-4"
+            className="flex shrink-0 items-start justify-between gap-3 border-b px-4 py-4 sm:px-5"
             style={{
               background: "var(--panel-head-bg)",
               borderColor: "var(--line)",
@@ -111,11 +111,11 @@ export function SlideOverDrawer({
             </DialogPrimitive.Close>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">{children}</div>
 
           {footer && (
             <footer
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-5 py-3"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-3 sm:px-5"
               style={{
                 background: "var(--surface-2)",
                 borderColor: "var(--line)",

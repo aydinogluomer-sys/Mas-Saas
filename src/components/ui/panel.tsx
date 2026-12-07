@@ -38,7 +38,7 @@ export function Panel({
       aria-labelledby={headingId}
       data-analyst-only={analystOnly ? "true" : undefined}
       data-density={density}
-      className={`card-hover command-surface overflow-hidden border ${className}`}
+      className={`card-hover command-surface min-w-0 max-w-full overflow-hidden border ${className}`}
       style={{
         borderColor: "var(--line-card)",
         borderRadius: "var(--radius-md)",
@@ -72,9 +72,9 @@ export function Panel({
             </div>
           )}
         </div>
-        {right && <div className="shrink-0">{right}</div>}
+        {right && <div className="min-w-0 max-w-full shrink-0">{right}</div>}
       </header>
-      <div className={bodyPadding}>{children}</div>
+      <div className={`${bodyPadding} min-w-0 overflow-x-auto`}>{children}</div>
     </section>
   );
 }

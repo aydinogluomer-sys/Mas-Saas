@@ -2,15 +2,18 @@ import type { ReactNode } from "react";
 import { cookies } from "next/headers";
 import { logoutAction } from "@/app/login/actions";
 import { CommandPaletteTrigger } from "@/components/search/command-palette-trigger";
+import { A11yWorkspaceBridge } from "@/components/ui/a11y-workspace-bridge";
 import { EntitySwitcher } from "@/components/ui/entity-switcher";
 import { HeaderCollabBar, type ExecutiveLocale } from "@/components/ui/header-collab-bar";
 import { NavigationFeedbackProvider } from "@/components/ui/navigation-feedback";
 import { AppSidebar, type NavItem } from "@/components/ui/nav";
+import { fmtDateTR } from "@/components/ui/panel";
 import { AppToaster, FlashToaster } from "@/components/ui/primitives/toast";
 import { ViewComfortBar } from "@/components/ui/view-comfort-bar";
 import Link from "@/components/ui/app-link";
 import { requireSession } from "@/lib/auth";
 import { isKioskRole, isKnownAppRole, roleLabelFor } from "@/lib/authz/matrix";
+import { istanbulDateISO } from "@/lib/time/istanbul";
 import {
   listRecentMentionNotifications,
   resolveCommentTargetHref,
@@ -92,6 +95,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   return (
     <NavigationFeedbackProvider>
       <div className="app-shell">
+        <a href="#main-content" className="skip-to-main">
+          Ana içeriğe geç
+        </a>
+        <A11yWorkspaceBridge />
         <AppSidebar
           items={nav}
           gate={true}
@@ -100,7 +107,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         />
         <div className="workspace-shell">
           <header className="workspace-bar">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               {!kioskOnly && entityScope && (
                 <>
                   <EntitySwitcher scope={entityScope} />
@@ -128,6 +135,13 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               <ViewComfortBar />
               {!kioskOnly && <HeaderCollabBar mentions={mentions} locale={locale} />}
               <span
+                className="workspace-date"
+                data-testid="workspace-tr-date"
+                data-volatile
+              >
+                {fmtDateTR(istanbulDateISO())}
+              </span>
+              <span
                 className="hidden 2xl:inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-1 px-2.5 py-1 font-mono text-[10.5px] font-medium text-tone-2"
               >
                 <span className="status-dot" />
@@ -135,7 +149,9 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               </span>
             </div>
           </header>
-          <main className="workspace-content animate-rise">{children}</main>
+          <main id="main-content" tabIndex={-1} className="workspace-content animate-rise">
+            {children}
+          </main>
         </div>
         <AppToaster />
         <FlashToaster />

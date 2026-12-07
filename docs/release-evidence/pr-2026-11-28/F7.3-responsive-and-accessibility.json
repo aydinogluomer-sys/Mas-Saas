@@ -1,0 +1,409 @@
+{
+  "schema_version": "mas-f7.3-responsive-and-accessibility-evidence-v1",
+  "owner": "UX-01",
+  "metadata": {
+    "phase": "F7",
+    "feature": "F7.3",
+    "owner": "UX-01",
+    "specialist": "UX-01 (F9 operasyon sorumlusu OPS-02'den bağımsız UX & Erişilebilirlik Sorumlusu — Uygulama Emri #5)",
+    "title": "Responsive ve Erişilebilirlik: WCAG 2.1 AA Editoryal Kontrast Kalibrasyonu (Washi & E-Ink), 360/768/1280/1440px Akışlar, Klavye & Görünür Fokus, %200 Zoom, Reduced Motion, tr-TR Tarih/Ondalık (BLANK != ZERO), CDP AXTree Ekran Okuyucu Denetimi ve Çapraz Tarayıcı (Playwright Chromium + Windows Microsoft Edge) Kabulü",
+    "executed_at": "2026-12-07T21:22:16+03:00",
+    "base_sha": "e289bae94a87de2c885770e858d35d22db2896c2",
+    "branch": "release/production-readiness-2026-11-28",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_port_3000_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#2.6-testsprite",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-f7.3-responsive-ve-erisilebilirlik",
+      "docs/release-evidence/pr-2026-11-28/F7.1-workflows-and-ia.json",
+      "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.json",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/app/globals.css",
+      "src/app/(dashboard)/layout.tsx",
+      "src/components/ui/a11y-workspace-bridge.tsx",
+      "src/components/ui/nav.tsx",
+      "src/components/ui/panel.tsx",
+      "src/components/ui/header-collab-bar.tsx",
+      "src/components/ui/saved-views-bar.tsx",
+      "src/components/ui/slide-over-drawer.tsx",
+      "src/components/ui/primitives/sheet.tsx",
+      "src/components/search/command-palette-trigger.tsx",
+      "src/components/search/command-palette.tsx",
+      "src/components/facts/evidence-drawer.tsx",
+      "tests/ux/f73-responsive-and-accessibility.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F7.3-responsive-and-accessibility.json",
+      "docs/release-evidence/pr-2026-11-28/F7.3-responsive-and-accessibility.md"
+    ]
+  },
+  "status": "PASS",
+  "isolated_runtime_and_teardown": {
+    "pg_cluster": "127.0.0.1:55473 / mas_radar_f73_verify (PostgreSQL 16.14 scratch initdb + local-bootstrap.sql)",
+    "migrations_applied": "125/125",
+    "nextjs_server": "http://127.0.0.1:3473 (.next-f73-verify)",
+    "zero_preseed_verified": {
+      "workbooks": 0,
+      "payments": 0,
+      "invoices": 0
+    },
+    "v2_xlsx_session_bootstrap": {
+      "workbook": "MAS_Golden_F73_V2.xlsx (17_sheets_200_cols)",
+      "dry_run_preview_workbooks_in_db": 0,
+      "commit_parity_badge": "0 SESSİZ SATIR KAYBI · ÖNİZLEME ↔ COMMIT EŞLEŞTİ",
+      "blank_vs_zero_records_created": [
+        "F73 Tutar Eksik Test Kalemi (default_amount = NULL, amount_confidence = unknown)",
+        "F73 Kuruslu Test Odemesi (default_amount = 1234.56 TRY)"
+      ]
+    },
+    "teardown_receipt": {
+      "drop_database_with_force": true,
+      "pg_database_remaining_count": 0,
+      "pg_ctl_stopped_immediate": true,
+      "scratch_and_dist_deleted": true
+    }
+  },
+  "wcag_21_aa_contrast_calibration": {
+    "standard": "WCAG 2.1 AA (Normal/Küçük Metin >= 4.5:1, Birincil Mürekkep >= 11.0:1 AAA, Etkileşimli Fokus Halkası SC 1.4.11 >= 3.0:1)",
+    "global_minimum_text_and_badge_contrast_after": 4.65,
+    "global_minimum_focus_ring_contrast_after": 5.77,
+    "calibrated_tokens_before_after": [
+      {
+        "theme": "washi",
+        "token": "--text-4 (ve ::placeholder)",
+        "surface": "--surface-0 (#F4F1EA) / --surface-2 (#EDE9E0) / --surface-3 (#E3DED3)",
+        "before_hex": "#7A7167",
+        "before_contrast": "4.25:1 / 3.95:1 / 3.57:1 (FAIL < 4.5:1)",
+        "after_hex": "#665D54",
+        "after_contrast": "5.71:1 / 5.32:1 / 4.80:1 (PASS)"
+      },
+      {
+        "theme": "washi",
+        "token": "--text-3",
+        "surface": "--surface-0 (#F4F1EA) / --surface-1 (#FDFBF8) / --surface-3 (#E3DED3)",
+        "before_hex": "#665E55",
+        "before_contrast": "5.65:1 / 6.17:1 / 4.75:1",
+        "after_hex": "#5A524A",
+        "after_contrast": "6.79:1 / 7.42:1 / 5.71:1 (PASS)"
+      },
+      {
+        "theme": "washi",
+        "token": "--text-2",
+        "surface": "--surface-0 (#F4F1EA) / --surface-1 (#FDFBF8) / --surface-3 (#E3DED3)",
+        "before_hex": "#4B453E",
+        "before_contrast": "8.39:1 / 9.16:1 / 7.05:1",
+        "after_hex": "#47413A",
+        "after_contrast": "8.93:1 / 9.75:1 / 7.51:1 (PASS)"
+      },
+      {
+        "theme": "washi",
+        "token": "--warn / --amber",
+        "surface": "--surface-0 (#F4F1EA) / --surface-3 (#E3DED3) / %10 badge tint",
+        "before_hex": "#A84608",
+        "before_contrast": "5.25:1 / 4.42:1 (FAIL on surface-3) / 4.97:1",
+        "after_hex": "#9E4106",
+        "after_contrast": "5.80:1 / 4.87:1 / 5.44:1 (PASS)"
+      },
+      {
+        "theme": "washi",
+        "token": "--sidebar-dim (.brand-subtitle 11px, .sidebar-link small 10.5px)",
+        "surface": "--sidebar-bg (#3F3831) / --sidebar-bg-2 (#342E28)",
+        "before_hex": "#9E9283",
+        "before_contrast": "3.78:1 / 4.40:1 (FAIL < 4.5:1)",
+        "after_hex": "#B3A697",
+        "after_contrast": "4.84:1 / 5.63:1 (PASS)"
+      },
+      {
+        "theme": "washi",
+        "token": "--sidebar-muted",
+        "surface": "--sidebar-bg (#3F3831) / --sidebar-bg-2 (#342E28)",
+        "before_hex": "#C4B9AC",
+        "before_contrast": "5.97:1 / 6.94:1",
+        "after_hex": "#D0C5B8",
+        "after_contrast": "6.79:1 / 7.89:1 (PASS)"
+      },
+      {
+        "theme": "washi",
+        "token": "--sidebar-focus (.app-sidebar *:focus-visible)",
+        "surface": "--sidebar-bg (#3F3831) / --sidebar-bg-2 (#342E28)",
+        "before_hex": "#1E478A (--focus)",
+        "before_contrast": "1.28:1 / 1.49:1 (FAIL < 3.0:1)",
+        "after_hex": "#DEB068",
+        "after_contrast": "5.77:1 / 6.71:1 (PASS)"
+      },
+      {
+        "theme": "eink",
+        "token": "--text-4 (ve ::placeholder)",
+        "surface": "--surface-0 (#EFF0EB) / --surface-1 (#F9FAF7) / --surface-2 (#E6E8E1) / --surface-3 (#DCE0D6)",
+        "before_hex": "#727B73",
+        "before_contrast": "3.82:1 / 4.18:1 / 3.54:1 / 3.27:1 (FAIL < 4.5:1)",
+        "after_hex": "#5A635B",
+        "after_contrast": "5.44:1 / 5.95:1 / 5.04:1 / 4.65:1 (PASS)"
+      },
+      {
+        "theme": "eink",
+        "token": "--text-3",
+        "surface": "--surface-0 (#EFF0EB) / --surface-1 (#F9FAF7) / --surface-3 (#DCE0D6)",
+        "before_hex": "#5E675F",
+        "before_contrast": "5.12:1 / 5.60:1 / 4.38:1 (FAIL on surface-3)",
+        "after_hex": "#505951",
+        "after_contrast": "6.35:1 / 6.94:1 / 5.43:1 (PASS)"
+      },
+      {
+        "theme": "eink",
+        "token": "--text-2",
+        "surface": "--surface-0 (#EFF0EB) / --surface-1 (#F9FAF7) / --surface-3 (#DCE0D6)",
+        "before_hex": "#464E47",
+        "before_contrast": "7.51:1 / 8.21:1 / 6.42:1",
+        "after_hex": "#434B44",
+        "after_contrast": "7.87:1 / 8.61:1 / 6.73:1 (PASS)"
+      },
+      {
+        "theme": "eink",
+        "token": "--sidebar-dim",
+        "surface": "--sidebar-bg (#E7E9E3) / --sidebar-bg-2 (#E0E3DC)",
+        "before_hex": "#687169",
+        "before_contrast": "4.13:1 / 3.90:1 (FAIL < 4.5:1)",
+        "after_hex": "#576058",
+        "after_contrast": "5.33:1 / 5.03:1 (PASS)"
+      },
+      {
+        "theme": "eink",
+        "token": "--sidebar-muted",
+        "surface": "--sidebar-bg (#E7E9E3) / --sidebar-bg-2 (#E0E3DC)",
+        "before_hex": "#505851",
+        "before_contrast": "6.01:1 / 5.67:1",
+        "after_hex": "#464E47",
+        "after_contrast": "7.03:1 / 6.63:1 (PASS)"
+      },
+      {
+        "theme": "eink",
+        "token": "--sidebar-focus (.app-sidebar *:focus-visible)",
+        "surface": "--sidebar-bg (#E7E9E3) / --sidebar-bg-2 (#E0E3DC)",
+        "before_hex": "#1E478A",
+        "before_contrast": "7.39:1 / 6.97:1",
+        "after_hex": "#1E478A",
+        "after_contrast": "7.39:1 / 6.97:1 (PASS)"
+      }
+    ],
+    "preserved_aaa_and_semantic_tokens": {
+      "washi_text_1_#292521": "13.48:1 (surface-0) / 14.72:1 (surface-1)",
+      "eink_text_1_#242925": "12.92:1 (surface-0) / 14.13:1 (surface-1)",
+      "info_#1E478A": "8.01:1 (washi) / 7.89:1 (eink) / 7.46:1+ (badge)",
+      "pos_#11694E": "5.90:1 (washi) / 5.81:1 (eink) / 5.51:1+ (badge)",
+      "neg_#A92419": "6.30:1 (washi) / 6.21:1 (eink) / 5.77:1+ (badge)"
+    }
+  },
+  "responsive_and_overflow_fixes": [
+    "Çok sütunlu grafik `<table class=\"sr-only\">` öğelerinde CSS `display: table` kurallarının `width: 1px` ve `overflow: hidden` kısıtlarını yok sayarak `position: relative` kapsayıcılar içinde `1741px` (`+1381px` yatay taşma) sayfa genişliği üretmesi hatası kök nedeninden yakalandı ve `.sr-only` (`position: fixed; top: 0; left: -10000px;`) + `table.sr-only { white-space: normal; }` ile CDP AXTree semantiği %100 korunarak `0px` taşmaya indirildi.",
+    "`.workspace-bar` üst çubuğunun `1024px–1535px` aralığında (`1280×800` ve `1440×900`) `flex-wrap: nowrap` nedeniyle `EntitySwitcher` + `CommandPalette` + `ViewComfortBar` + `HeaderCollabBar` toplam genişliğinde yatay taşma üretmesi giderildi; `1536px` altında sarma (`flex-wrap: wrap`), `max-height: 500px` (%200 zoom `640×400` reflow) görünümünde `position: relative` ve `CommandPalette` tetikleyici genişlik uyumu sağlandı.",
+    "`Panel` (`src/components/ui/panel.tsx`) gövdesine `min-w-0 max-w-full` ve `overflow-x-auto`, `.field-control` ile `.workspace-content .grid > *` kurallarına `min-width: 0; max-width: 100%` eklenerek `360×800` ve `768×1024` boyutlarında yalın tabloların (`/data/imports/v2`) ve çok sütunlu tarih/sayı formlarının (`/finance/invoices`, `/payments/new`) sayfa düzeyinde sıfır taşmayla çalışması sağlandı.",
+    "`HeaderCollabBar` `@mention` açılır penceresi `360px` mobil ekranda `max-sm:fixed max-sm:left-3 max-sm:right-3` ile ekran sınırları içine alındı; kapalı mobil kenar çubuğuna (`@media (max-width: 1023px)`) `visibility: hidden; pointer-events: none;` eklenerek ekran dışı gizli linklerin klavye `Tab` odağını yutması önlendi."
+  ],
+  "cross_browser_matrix": {
+    "viewports_verified_per_engine": [
+      "360x800",
+      "768x1024",
+      "1280x800",
+      "1440x900"
+    ],
+    "routes_verified_per_viewport": [
+      "/",
+      "/data",
+      "/payments/items",
+      "/finance/invoices",
+      "/cashflow/13-week",
+      "/data/reconciliation",
+      "/payments/new",
+      "/data/imports/v2"
+    ],
+    "engines": [
+      {
+        "engine_id": "chromium",
+        "display_name": "Playwright Bundled Chromium",
+        "browser_version": "149.0.7827.55",
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+        "status": "PASS",
+        "viewport_route_combinations_passed": 32,
+        "max_horizontal_overflow_px": 0,
+        "console_and_page_errors": 0,
+        "keyboard_and_focus": {
+          "skip_link_first_tab_and_enter_to_main": true,
+          "skip_link_outline_px": 2,
+          "skip_link_focus_contrast": 8.75,
+          "mobile_drawer_360_enter_trap_escape_restore": true,
+          "mobile_drawer_768_space_trap_escape_restore": true,
+          "washi_sidebar_focus_contrast": 5.77,
+          "command_palette_ctrl_k_arrows_tab_escape_restore": true,
+          "evidence_drawer_360_and_1280_tab_escape_restore": true
+        },
+        "zoom_200_percent": {
+          "1280x800_css_zoom_2_no_kpi_overlap": true,
+          "640x400_wcag_reflow_no_kpi_overlap": true,
+          "kpi_tiles_checked": 4,
+          "payment_form_submit_button_unobstructed": true
+        },
+        "reduced_motion_and_tr_locale": {
+          "prefers_reduced_motion_max_duration_ms": 0.001,
+          "tr_date_samples": [
+            "07.12.2026"
+          ],
+          "tr_money_samples": [
+            "1.234,56 TRY",
+            "70.000,00",
+            "188.469,12"
+          ],
+          "tabular_nums_verified": true,
+          "blank_not_zero_verified": true,
+          "negative_sign_verified": true
+        }
+      },
+      {
+        "engine_id": "msedge",
+        "display_name": "Windows Target Browser — Microsoft Edge (channel: msedge)",
+        "binary_path": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "browser_version": "158.0.4370.61",
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+        "status": "PASS",
+        "viewport_route_combinations_passed": 32,
+        "max_horizontal_overflow_px": 0,
+        "console_and_page_errors": 0,
+        "keyboard_and_focus": {
+          "skip_link_first_tab_and_enter_to_main": true,
+          "skip_link_outline_px": 2,
+          "skip_link_focus_contrast": 8.75,
+          "mobile_drawer_360_enter_trap_escape_restore": true,
+          "mobile_drawer_768_space_trap_escape_restore": true,
+          "washi_sidebar_focus_contrast": 5.77,
+          "command_palette_ctrl_k_arrows_tab_escape_restore": true,
+          "evidence_drawer_360_and_1280_tab_escape_restore": true
+        },
+        "zoom_200_percent": {
+          "1280x800_css_zoom_2_no_kpi_overlap": true,
+          "640x400_wcag_reflow_no_kpi_overlap": true,
+          "kpi_tiles_checked": 4,
+          "payment_form_submit_button_unobstructed": true
+        },
+        "reduced_motion_and_tr_locale": {
+          "prefers_reduced_motion_max_duration_ms": 0.001,
+          "tr_date_samples": [
+            "07.12.2026"
+          ],
+          "tr_money_samples": [
+            "1.234,56 TRY",
+            "70.000,00",
+            "188.469,12"
+          ],
+          "tabular_nums_verified": true,
+          "blank_not_zero_verified": true,
+          "negative_sign_verified": true
+        }
+      }
+    ]
+  },
+  "screen_reader_cdp_axtree_audit": [
+    {
+      "route": "/",
+      "landmarks": [
+        "navigation(\"Ana çalışma alanları\")",
+        "main"
+      ],
+      "h1_announcement": "heading level 1: \"Ana Ekran\"",
+      "announcements_verified": [
+        "regions(9): Notifications alt+T | Ortak finansal bağlam şeridi | Ana finansal göstergeler",
+        "sr-only equivalent data tables: 1, AX tables: 1",
+        "AX columnheaders(4): DÖNEM, KESİNLEŞMİŞ ÇIKIŞ (FATURA / ÇEK / KREDİ), ŞABLON PROJEKSİYONU (PLANLANAN), BEKLENEN TAHSİLAT & ÇEK GİRİŞİ"
+      ]
+    },
+    {
+      "route": "/payments/items",
+      "landmarks": [
+        "navigation(\"Ana çalışma alanları\")",
+        "navigation(\"Ödemeler bölümleri\")",
+        "main"
+      ],
+      "h1_announcement": "heading level 1: \"Ödemeler\"",
+      "announcements_verified": [
+        "AX tables: 1",
+        "AX columnheaders(10): Filtrelenen tüm ödeme kalemlerini seç, ÖDEME, VADE / SIKLIK, DÖVİZ, VARSAYILAN TUTAR, ESNEKLİK",
+        "BLANK != ZERO row: \"F73 Tutar Eksik Test Kalemi\" -> \"Tutar eksik\" rozeti (0,00 TRY olarak okunmaz)"
+      ]
+    },
+    {
+      "route": "/cashflow/13-week",
+      "landmarks": [
+        "navigation(\"Ana çalışma alanları\")",
+        "navigation(\"Nakit Akışı bölümleri\")",
+        "main"
+      ],
+      "h1_announcement": "heading level 1: \"Nakit Akışı\"",
+      "announcements_verified": [
+        "regions(7): 13 Haftalık Nakit Köprüsü Şelalesi (Waterfall) | 13 Haftalık Tahmin Kontrolleri | Vergi/SGK Tahakkuku, POS Valör ve Kurumsal Kart Ekstresi Girişi",
+        "FIN-03 polite status announcements (role=\"status\"): 3, AX tables: 1",
+        "AX columnheaders(10): HAFTA, TARİH ARALIĞI, AÇILIŞ, ALACAK & POS, BORÇ, PLANLI & KART, ÇEK & KREDİ"
+      ]
+    },
+    {
+      "route": "/payments/new?error=...",
+      "landmarks": [
+        "navigation(\"Ana çalışma alanları\")",
+        "navigation(\"Ödemeler bölümleri\")",
+        "main"
+      ],
+      "h1_announcement": "heading level 1: \"Ödemeler\"",
+      "announcements_verified": [
+        "role=\"alert\" announcement: \"Ödeme adı zorunludur; lütfen alanı kontrol edin.\"",
+        "AX labeled controls(23): textbox(\"ÖDEME ADI *\", invalid=true), combobox(\"TEKRAR\", invalid=false), textbox(\"SON ÖDEME GÜNÜ (AYLIKTA ZORUNLU, 1-31)\", invalid=false), textbox(\"VARSAYILAN TUTAR — BOŞ BIRAKILABİLİR, 0 SAYILMAZ\", invalid=false), combobox(\"DÖVİZ CİNSİ\", invalid=false), combobox(\"TUTAR GÜVENİ\", invalid=false)",
+        "aria-invalid recovery on input(\"Geçerli Ödeme Taslağı\"): true -> cleared (girdi kaybı yok)"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run tests/ux/f73-responsive-and-accessibility.test.ts",
+      "exit": 0,
+      "tests_passed": 4,
+      "assertions": 490,
+      "detail": "Playwright Chromium (149.0.7827.55) + Windows Microsoft Edge (158.0.4370.61), 64 (4×8×2) görünüm-rota kontrolü, 0px taşma, WCAG AA kontrast, klavye/fokus, %200 zoom, reduced-motion, tr-TR ve CDP AXTree; pg_database(mas_radar_f73_verify)=0"
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run tests/ui/f72-shared-primitives-a11y.test.tsx src/components/ui/navigation-feedback.test.tsx tests/perf/phase03-readonly-get-pages.test.ts tests/interaction-gate-rules.test.ts tests/interaction-manifest-keep.test.ts",
+      "exit": 0,
+      "test_files": 5,
+      "tests_passed": 39,
+      "assertions": 135
+    },
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 \"src/app/(dashboard)/layout.tsx\" src/components/ui/a11y-workspace-bridge.tsx src/components/ui/nav.tsx src/components/ui/panel.tsx src/components/ui/header-collab-bar.tsx src/components/ui/saved-views-bar.tsx src/components/ui/slide-over-drawer.tsx src/components/ui/primitives/sheet.tsx src/components/search/command-palette-trigger.tsx src/components/search/command-palette.tsx src/components/facts/evidence-drawer.tsx tests/ux/f73-responsive-and-accessibility.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F7.3 değişiklikleri yalnızca yerel RFC1918 loopback ortamında (127.0.0.1:3473 / 127.0.0.1:55473) doğrulanmıştır ve kamuya açık bir staging URL'sine deploy edilmemiştir; docs/production-readiness-plan.md §2.6 gereği yerel host dış test tünellerine açılmaz.",
+    "downstream_handoff": [
+      "F7.4: Tüm modül ekran paketinde grafikten filtreli tabloya iniş (drill-down) mutabakatı ve ekran bazlı son kontrol.",
+      "F7.5: Çalışan sunucuda tam `interaction:crawl` ve `interaction:gate:strict` regresyon kapısı."
+    ]
+  }
+}

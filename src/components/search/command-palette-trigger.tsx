@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { NavItem } from "@/components/ui/nav";
 
 const TRIGGER_CLASS =
-  "inline-flex min-w-[136px] sm:min-w-[180px] xl:min-w-[240px] items-center justify-between gap-2.5 border border-line-strong bg-surface-1 px-2.5 py-1.5 text-xs text-tone-3 shadow-xs transition-colors hover:border-[var(--info)] hover:text-tone-1";
+  "inline-flex max-w-full min-w-[112px] sm:min-w-[164px] 2xl:min-w-[236px] items-center justify-between gap-2 border border-line-strong bg-surface-1 px-2.5 py-1.5 text-xs text-tone-3 shadow-xs transition-colors hover:border-[var(--info)] hover:text-tone-1";
 
 type CommandPaletteComponent = typeof import("./command-palette").CommandPalette;
 
