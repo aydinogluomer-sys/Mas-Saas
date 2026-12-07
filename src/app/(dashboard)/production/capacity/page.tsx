@@ -28,11 +28,12 @@ type ShiftMode = "work_centers" | "normal" | "overtime";
 export default async function CapacityPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ mode?: string; modelId?: string }>;
-}) {
+  searchParams?: Promise<{ mode?: string; modelId?: string; op?: string }>;
+} = {}) {
   const denied = await requireRouteAccess("/production/capacity");
   if (denied) return denied;
   const sp = searchParams ? await searchParams : {};
+  const opFilter = sp.op?.trim() || null;
 
   const pool = getPool();
   const [models, demand, allocations, actualIncome, workCenters, woOverview] = await Promise.all([
@@ -338,6 +339,30 @@ export default async function CapacityPage({
 
       <AnalyticsChart model={capacityModel(chartAllocations, istanbulDateISO())} kind="bar" defaultPeriod="all" />
 
+      {opFilter && (
+        <div
+          role="status"
+          data-testid="chart-drilldown-filter"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+          style={{
+            borderColor: "color-mix(in srgb, var(--info) 38%, var(--line))",
+            background: "color-mix(in srgb, var(--info) 8%, var(--surface-1))",
+            color: "var(--text-1)",
+          }}
+        >
+          <span>
+            <b>Aktif grafik filtresi:</b> Operasyon <span className="font-mono font-semibold">{opFilter}</span>
+          </span>
+          <Link
+            href={activeMode ? `/production/capacity?mode=${encodeURIComponent(activeMode)}` : "/production/capacity"}
+            className="font-semibold underline underline-offset-2"
+            style={{ color: "var(--info)" }}
+          >
+            Tümünü göster ({chartAllocations.length} operasyon)
+          </Link>
+        </div>
+      )}
+
       <Panel
         title="Kapasite Modeli Makine-Dakika Tahsisi (Seçili Vardiya Modeli)"
         subtitle={`Çalışma kitabından veya manuel modelden türetilen ${horizonLabel.toLowerCase()} talep, boş kapasite ve darboğaz karşılaştırması`}
@@ -361,64 +386,99 @@ export default async function CapacityPage({
         }
       >
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left text-xs" style={{ color: "var(--text-3)" }}>
-                <th>Model</th>
-                <th>Operasyon</th>
-                <th className="text-right">Makine</th>
-                <th className="text-right">{horizonLabel} Talep (Dk)</th>
-                <th className="text-right">{horizonLabel} Mevcut (Dk)</th>
-                <th className="text-right">Boş Kapasite (Dk)</th>
-                <th className="text-right">Kullanım</th>
-                <th className="text-right">Darboğaz / Durum</th>
-              </tr>
-            </thead>
-            <tbody>
-              {chartAllocations.map((row, index) => {
-                const overloaded =
-                  (row.utilization_rate != null && row.utilization_rate > 1) ||
-                  (row.over_capacity_minutes != null && row.over_capacity_minutes > 0);
-                return (
-                  <tr
-                    key={`${row.capacity_model_name}-${row.operation_type}-${index}`}
-                    className="border-t"
-                    style={{ borderColor: "var(--line-faint)" }}
-                  >
-                    <td className="py-2">{row.capacity_model_name}</td>
-                    <td>{row.operation_type}</td>
-                    <td className="text-right font-mono tabular-nums">{row.machine_count ?? "—"}</td>
-                    <td className="text-right font-mono tabular-nums">
-                      {row.demand_minutes?.toLocaleString("tr-TR") ?? "—"}
-                    </td>
-                    <td className="text-right font-mono tabular-nums">
-                      {row.available_minutes?.toLocaleString("tr-TR") ?? "—"}
-                    </td>
-                    <td className="text-right font-mono tabular-nums">
-                      {row.idle_minutes?.toLocaleString("tr-TR") ?? "—"}
-                    </td>
-                    <td
-                      className="text-right font-mono tabular-nums"
-                      style={{ color: overloaded ? "var(--neg)" : "var(--text-1)" }}
-                    >
-                      {row.utilization_rate == null ? "—" : `%${(row.utilization_rate * 100).toFixed(1)}`}
-                    </td>
-                    <td className="text-right">
-                      {overloaded ? (
-                        <Badge tone="red">
-                          Aşırı Yük (+{(row.over_capacity_minutes ?? 0).toLocaleString("tr-TR")} dk)
-                        </Badge>
-                      ) : row.utilization_rate == null ? (
-                        <Badge tone="neutral">Bilinmiyor</Badge>
-                      ) : (
-                        <Badge tone="green">Kapasite İçi</Badge>
-                      )}
-                    </td>
+          {(() => {
+            const visibleAllocations = opFilter
+              ? chartAllocations.filter((r) => r.operation_type.toLowerCase() === opFilter.toLowerCase())
+              : chartAllocations;
+            const totalDemandMin = visibleAllocations.reduce((acc, r) => acc + (r.demand_minutes ?? 0), 0);
+            const totalAvailMin = visibleAllocations.reduce((acc, r) => acc + (r.available_minutes ?? 0), 0);
+            const avgOrSingleRate =
+              visibleAllocations.length === 1
+                ? visibleAllocations[0]?.utilization_rate ?? null
+                : totalAvailMin > 0
+                  ? totalDemandMin / totalAvailMin
+                  : null;
+            return (
+              <table className="w-full text-sm" data-testid="drilldown-filtered-table">
+                <thead>
+                  <tr className="text-left text-xs" style={{ color: "var(--text-3)" }}>
+                    <th>Model</th>
+                    <th>Operasyon</th>
+                    <th className="text-right">Makine</th>
+                    <th className="text-right">{horizonLabel} Talep (Dk)</th>
+                    <th className="text-right">{horizonLabel} Mevcut (Dk)</th>
+                    <th className="text-right">Boş Kapasite (Dk)</th>
+                    <th className="text-right">Kullanım</th>
+                    <th className="text-right">Darboğaz / Durum</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {visibleAllocations.map((row, index) => {
+                    const overloaded =
+                      (row.utilization_rate != null && row.utilization_rate > 1) ||
+                      (row.over_capacity_minutes != null && row.over_capacity_minutes > 0);
+                    return (
+                      <tr
+                        key={`${row.capacity_model_name}-${row.operation_type}-${index}`}
+                        className="border-t"
+                        style={{ borderColor: "var(--line-faint)" }}
+                      >
+                        <td className="py-2">{row.capacity_model_name}</td>
+                        <td>{row.operation_type}</td>
+                        <td className="text-right font-mono tabular-nums">{row.machine_count ?? "—"}</td>
+                        <td className="text-right font-mono tabular-nums">
+                          {row.demand_minutes?.toLocaleString("tr-TR") ?? "—"}
+                        </td>
+                        <td className="text-right font-mono tabular-nums">
+                          {row.available_minutes?.toLocaleString("tr-TR") ?? "—"}
+                        </td>
+                        <td className="text-right font-mono tabular-nums">
+                          {row.idle_minutes?.toLocaleString("tr-TR") ?? "—"}
+                        </td>
+                        <td
+                          className="text-right font-mono tabular-nums"
+                          style={{ color: overloaded ? "var(--neg)" : "var(--text-1)" }}
+                        >
+                          {row.utilization_rate == null ? "—" : `%${(row.utilization_rate * 100).toFixed(1).replace(".", ",")}`}
+                        </td>
+                        <td className="text-right">
+                          {overloaded ? (
+                            <Badge tone="red">
+                              Aşırı Yük (+{(row.over_capacity_minutes ?? 0).toLocaleString("tr-TR")} dk)
+                            </Badge>
+                          ) : row.utilization_rate == null ? (
+                            <Badge tone="neutral">Bilinmiyor</Badge>
+                          ) : (
+                            <Badge tone="green">Kapasite İçi</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                {visibleAllocations.length > 0 && (
+                  <tfoot data-testid="drilldown-filtered-total">
+                    <tr className="border-t font-semibold" style={{ borderColor: "var(--line-strong)" }}>
+                      <th scope="row" colSpan={3} className="py-2 text-left">
+                        {opFilter ? `Filtreli Operasyon Özeti (${opFilter})` : `Toplam (${visibleAllocations.length} operasyon)`}
+                      </th>
+                      <td className="py-2 text-right font-mono tabular-nums">
+                        {totalDemandMin.toLocaleString("tr-TR")}
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums">
+                        {totalAvailMin.toLocaleString("tr-TR")}
+                      </td>
+                      <td className="py-2 text-right font-mono tabular-nums">—</td>
+                      <td className="py-2 text-right font-mono tabular-nums">
+                        {avgOrSingleRate == null ? "TUTAR EKSİK" : `%${(avgOrSingleRate * 100).toFixed(1).replace(".", ",")}`}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            );
+          })()}
         </div>
       </Panel>
     </>

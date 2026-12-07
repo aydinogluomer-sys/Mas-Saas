@@ -1440,3 +1440,88 @@ html[data-theme="eink"] .parchment-folio-art img {
 .surface-2 {
   background-color: var(--surface-2);
 }
+
+/* ── F7.4 Archival Print Stylesheet (@media print — zero impact on screen WCAG AA / responsive rules) ── */
+@media print {
+  body,
+  .editorial-shell-bg,
+  .folio-ruled-canvas {
+    background-color: #FFFFFF !important;
+    background-image: none !important;
+    color: #141210 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .app-sidebar,
+  .mobile-menu-button,
+  .sidebar-scrim,
+  .workspace-bar,
+  .navigation-progress,
+  .instant-navigation-skeleton,
+  .skip-to-main,
+  .chart-toolbar {
+    display: none !important;
+  }
+
+  .workspace-shell,
+  .app-sidebar.is-collapsed + .workspace-shell {
+    padding-left: 0 !important;
+  }
+
+  .workspace-content {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .analytics-chart,
+  [data-print-chart="true"] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    overflow: visible !important;
+    border: 1px solid #C8C0B1 !important;
+    border-radius: 6px !important;
+    background: #FFFFFF !important;
+    padding: 12px !important;
+    box-shadow: none !important;
+  }
+
+  .analytics-chart svg,
+  [data-print-chart="true"] svg {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  [data-chart-print-summary="true"],
+  [data-chart-context="true"] {
+    display: flex !important;
+    color: #141210 !important;
+    border-color: #C8C0B1 !important;
+  }
+
+  .workspace-content table:not(.sr-only),
+  .data-table:not(.sr-only) {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .workspace-content thead,
+  .data-table thead {
+    display: table-header-group;
+  }
+
+  .workspace-content tfoot,
+  .data-table tfoot {
+    display: table-footer-group;
+  }
+
+  .workspace-content tr,
+  .data-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

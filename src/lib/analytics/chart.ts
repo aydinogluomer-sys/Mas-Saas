@@ -1,3 +1,6 @@
+import type { CanonicalKpiKey } from "@/lib/metrics/kpi-dictionary";
+import { decimal, sumMoney } from "@/lib/money";
+
 export type ChartValue = number | null;
 export type ChartTone = "positive" | "negative" | "warning" | "info" | "neutral" | "scenario";
 export type ChartFormat = "currency" | "percent" | "minutes" | "count" | "decimal";
@@ -81,6 +84,10 @@ export interface ChartModel {
   scopeLabel?: string;
   currencyPolicyLabel?: string;
   periodHorizonLabel?: string;
+  kpiKey?: CanonicalKpiKey;
+  formulaNote?: string;
+  foreignCurrencyCount?: number;
+  unconvertibleCount?: number;
 }
 
 export type AnalyticsPeriod = "3m" | "6m" | "12m" | "24m" | "all";
@@ -125,6 +132,14 @@ function detectTemporalKeyType(model: ChartModel): "month" | "day" | null {
   return null;
 }
 
+export function sumSeriesValues(values: readonly number[], format: ChartFormat): number {
+  if (values.length === 0) return 0;
+  if (format === "currency" || format === "decimal") {
+    return sumMoney(values);
+  }
+  return Number(values.reduce((acc, v) => acc.plus(v), decimal(0)).toString());
+}
+
 /**
  * Extracts past-due obligations into a structured summary so `AnalyticsChart` can display
  * a dedicated "Vadesi Geçmiş Yük" callout pill/bar without freezing forward Y-axis scales.
@@ -136,7 +151,7 @@ export function extractOverdueSummary(model: ChartModel): ChartOverdueSummary | 
   const temporalKeyType = detectTemporalKeyType(model);
   const anchorKey = temporalKeyType === "month" ? model.asOf.slice(0, 7) : model.asOf;
 
-  let total = 0;
+  const positiveValues: number[] = [];
   let count = 0;
   let firstHref: string | null = null;
   const keySet = new Set<string>();
@@ -149,18 +164,19 @@ export function extractOverdueSummary(model: ChartModel): ChartOverdueSummary | 
       const val = point.value ?? 0;
       const metaCount = Number(point.meta?.overdueCount ?? 0);
       if (val <= 0 && metaCount <= 0) continue;
-      if (val > 0) total += val;
+      if (val > 0) positiveValues.push(val);
       count += metaCount > 0 ? metaCount : val > 0 ? 1 : 0;
       keySet.add(point.key);
       if (!firstHref && point.href) firstHref = point.href;
     }
   }
 
+  const total = sumMoney(positiveValues);
   if (total <= 0 && count <= 0) return null;
   return {
     total,
     count,
-    href: firstHref ?? "/payments/list?status=overdue",
+    href: firstHref ?? "/payments/items?status=overdue",
     pointKeys: [...keySet].sort(),
   };
 }
@@ -312,7 +328,10 @@ export function aggregateChartGranularity(model: ChartModel, granularity: ChartG
                 ? null
                 : isEndpoint
                   ? knownPoints[knownPoints.length - 1].value
-                  : knownPoints.reduce((sum, p) => sum + p.value, 0);
+                  : sumSeriesValues(
+                      knownPoints.map((p) => p.value),
+                      series.format,
+                    );
 
             const meta: Record<string, string | number | boolean | null> = {};
             for (const point of points) {
@@ -330,18 +349,29 @@ export function aggregateChartGranularity(model: ChartModel, granularity: ChartG
               points.every((p) => (p.projectionKind ?? series.projectionKind) === "projected");
             const anyProjected = points.some((p) => (p.projectionKind ?? series.projectionKind) === "projected");
             if (anyProjected && !isEndpoint) {
-              const projectedSum = knownPoints
-                .filter((p) => (p.projectionKind ?? series.projectionKind) === "projected")
-                .reduce((sum, p) => sum + p.value, 0);
+              const projectedSum = sumSeriesValues(
+                knownPoints
+                  .filter((p) => (p.projectionKind ?? series.projectionKind) === "projected")
+                  .map((p) => p.value),
+                series.format,
+              );
               meta.projectedAmount = projectedSum;
             }
 
             const lastPoint = points[points.length - 1];
-            const defaultHref = isForward
-              ? granularity === "month"
-                ? `/payments/calendar?month=${key}`
-                : `/payments/calendar?from=${key}`
-              : lastPoint?.href;
+            const lastHref = lastPoint?.href;
+            let defaultHref: string | undefined;
+            if (lastHref?.startsWith("/cashflow/monthly")) {
+              defaultHref = `/cashflow/monthly?month=${key.slice(0, 7)}`;
+            } else if (isForward && (!lastHref || lastHref.startsWith("/payments/calendar"))) {
+              const ccySuffix = model.currencyCode ? `&currency=${encodeURIComponent(model.currencyCode)}` : "";
+              defaultHref =
+                granularity === "month"
+                  ? `/payments/calendar?month=${key}${ccySuffix}`
+                  : `/payments/calendar?from=${key}${ccySuffix}`;
+            } else {
+              defaultHref = lastHref;
+            }
 
             const defaultStatusReason = isForward
               ? isEndpoint
@@ -406,9 +436,10 @@ function computeRawBounds(target: ChartModel, excludeOverdue: boolean): { min: n
       ? Math.max(
           0,
           ...allKeys.map((key) =>
-            filteredSeries.reduce(
-              (sum, series) => sum + Math.max(0, series.points.find((point) => point.key === key)?.value ?? 0),
-              0,
+            sumMoney(
+              filteredSeries.map((series) =>
+                Math.max(0, series.points.find((point) => point.key === key)?.value ?? 0),
+              ),
             ),
           ),
         )
@@ -454,11 +485,113 @@ export function formatChartValue(value: ChartValue, format: ChartFormat, currenc
           : currencyCode === "GBP"
             ? " GBP"
             : " TL";
-    return new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 }).format(value) + suffix;
+    const hasFraction = Math.abs(value - Math.round(value)) > 1e-6;
+    return (
+      new Intl.NumberFormat("tr-TR", {
+        minimumFractionDigits: hasFraction ? 2 : 0,
+        maximumFractionDigits: hasFraction ? 2 : 0,
+      }).format(value) + suffix
+    );
   }
   if (format === "percent") return "%" + new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 1 }).format(value * 100);
   if (format === "minutes") return new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 }).format(value) + " dk";
   return new Intl.NumberFormat("tr-TR", { maximumFractionDigits: format === "count" ? 0 : 2 }).format(value);
+}
+
+export function inferChartKpiKey(model: ChartModel): CanonicalKpiKey | null {
+  if (model.kpiKey) return model.kpiKey;
+  const hay = `${model.title} ${model.sourceHref ?? ""}`.toLocaleLowerCase("tr-TR");
+  if (hay.includes("kümülatif kasa") || hay.includes("13h") || hay.includes("dip nakit")) return "min_cash_13w";
+  if (
+    hay.includes("nakit projeksiyon") ||
+    hay.includes("kasa eğilimi") ||
+    hay.includes("gelir, gider") ||
+    hay.includes("/cashflow")
+  ) {
+    return "cash_runway";
+  }
+  if (hay.includes("ödeme baskısı") || hay.includes("ödeme & vade") || hay.includes("ödeme yükü")) {
+    return "outflow_7d";
+  }
+  if (hay.includes("borç servisi") || hay.includes("borç vade merdiveni") || hay.includes("/finance/maturities")) {
+    return "debt_service_30d";
+  }
+  if (hay.includes("parça marj") || hay.includes("kârlılık") || hay.includes("/production/profitability")) {
+    return "part_margin";
+  }
+  if (hay.includes("karar güveni")) return "decision_confidence";
+  if (hay.includes("alacak")) return "open_receivables";
+  if (hay.includes("borç")) return "open_payables";
+  return null;
+}
+
+export function resolvePointDrillDownHref(
+  model: ChartModel,
+  series: ChartSeries,
+  point: ChartPoint,
+  options?: { includeSeriesFilter?: boolean },
+): string | undefined {
+  if (!point.href) return undefined;
+  if (!point.href.startsWith("/")) return point.href;
+
+  const parsed = new URL(point.href, "http://mas.local");
+  const includeSeries = options?.includeSeriesFilter ?? false;
+
+  if (parsed.pathname === "/cashflow/monthly") {
+    if (/^\d{4}-\d{2}/.test(point.key) && !parsed.searchParams.has("month")) {
+      parsed.searchParams.set("month", point.key.slice(0, 7));
+    }
+  } else if (parsed.pathname === "/payments/calendar") {
+    if (model.currencyCode && !parsed.searchParams.has("currency")) {
+      parsed.searchParams.set("currency", model.currencyCode);
+    }
+    if (
+      includeSeries &&
+      (series.id === "overdue" || series.id === "partial" || series.id === "planned") &&
+      !parsed.searchParams.has("status")
+    ) {
+      parsed.searchParams.set("status", series.id);
+    }
+  } else if (parsed.pathname === "/payments/items") {
+    if (
+      model.currencyCode &&
+      model.currencyCode !== "CONSOLIDATED" &&
+      !parsed.searchParams.has("currency")
+    ) {
+      parsed.searchParams.set("currency", model.currencyCode);
+    }
+  } else if (parsed.pathname === "/finance/maturities") {
+    if (/^\d{4}-\d{2}$/.test(point.key)) {
+      if (!parsed.searchParams.has("month")) {
+        parsed.searchParams.set("month", point.key);
+      }
+      if (
+        includeSeries &&
+        (series.id === "check" || series.id === "loan_installment") &&
+        !parsed.searchParams.has("kind")
+      ) {
+        parsed.searchParams.set("kind", series.id);
+      }
+    } else if (point.key) {
+      if (!parsed.searchParams.has("bucket")) {
+        parsed.searchParams.set("bucket", point.key);
+      }
+      if (includeSeries && /^(TRY|USD|EUR|GBP)$/.test(series.id) && !parsed.searchParams.has("currency")) {
+        parsed.searchParams.set("currency", series.id);
+      }
+    }
+  } else if (parsed.pathname === "/production/capacity") {
+    const op = point.key.includes(":") ? point.key.split(":").slice(1).join(":") : point.key;
+    if (op && !parsed.searchParams.has("op")) {
+      parsed.searchParams.set("op", op);
+    }
+  } else if (parsed.pathname === "/production/profitability") {
+    if (point.key && !parsed.searchParams.has("part")) {
+      parsed.searchParams.set("part", point.key);
+    }
+  }
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 export function chartSummary(model: ChartModel): string {

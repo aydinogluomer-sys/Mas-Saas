@@ -1,0 +1,283 @@
+{
+  "schema_version": "mas-f7.4-charts-and-data-labels-evidence-v1",
+  "owner": "UX-01",
+  "metadata": {
+    "phase": "F7",
+    "feature": "F7.4",
+    "owner": "UX-01",
+    "specialist": "UX-01 (F9 operasyon sorumlusu OPS-02'den bağımsız UX & Veri Görselleştirme Sorumlusu — Uygulama Emri #5)",
+    "title": "Grafik ve Veri Etiketi: Grafiğe Tıklayınca Filtreli Tabloya İniş (7 Hedef Ekran), Kanonik Sözlük Bağlantısı, GBP Dahil 5 Döviz Kovası (DEC-F04-01), Tooltip/Legend/Dönem Filtre Senkronu, Büyük Veri (365+ Gün / 220+ Parça, sumMoney 0 Kuruş Kayma), BLANK != ZERO vs Ölçülmüş 0, Negatif Tutar Bölgesi, 5 Yüzey (Grafik == Veri Tablosu == @media print == CSV == XLSX) Birebir Toplam Mutabakatı ve Yükleme / Hatalı Kaynak Görsel Kanıtları",
+    "executed_at": "2026-12-07T23:42:00+03:00",
+    "base_sha": "c8faaf1a6297c1358626e9b29116fa518d949017",
+    "branch": "release/production-readiness-2026-11-28",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_port_3000_touched": false,
+    "pnpm_install_executed": false,
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#2.6-testsprite",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-f7.4-grafik-ve-veri-etiketi",
+      "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decisions.json",
+      "docs/release-evidence/pr-2026-11-28/F6.1-cockpit-kpi-and-analytics.json",
+      "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.json",
+      "docs/release-evidence/pr-2026-11-28/F7.3-responsive-and-accessibility.json",
+      "src/lib/metrics/kpi-dictionary.ts",
+      "tests/interaction/manifest.ts"
+    ],
+    "authorized_write_paths": [
+      "src/lib/analytics/chart.ts",
+      "src/lib/analytics/chart-types.ts",
+      "src/lib/analytics/models.ts",
+      "src/lib/radar/payment-dashboard-chart.ts",
+      "src/components/charts/analytics-chart.tsx",
+      "src/components/charts/payments-chart-lazy.tsx",
+      "src/components/charts/advanced-charts.tsx",
+      "src/components/home/overview-cash-chart.tsx",
+      "src/app/globals.css",
+      "src/app/(dashboard)/cashflow/monthly/page.tsx",
+      "src/app/(dashboard)/payments/calendar/page.tsx",
+      "src/app/(dashboard)/payments/items/page.tsx",
+      "src/app/(dashboard)/finance/maturities/page.tsx",
+      "src/app/(dashboard)/production/capacity/page.tsx",
+      "src/app/(dashboard)/production/profitability/page.tsx",
+      "src/app/(dashboard)/insights/analysis/page.tsx",
+      "tests/ux/f74-charts-and-data-labels.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F7.4-charts-and-data-labels.json",
+      "docs/release-evidence/pr-2026-11-28/F7.4-charts-and-data-labels.md",
+      "docs/release-evidence/pr-2026-11-28/screenshots/f74-loading-state.png",
+      "docs/release-evidence/pr-2026-11-28/screenshots/f74-error-source-state.png",
+      "docs/release-evidence/pr-2026-11-28/screenshots/f74-negative-null-fx-tooltip.png",
+      "docs/release-evidence/pr-2026-11-28/screenshots/f74-drilldown-filtered-table.png"
+    ]
+  },
+  "status": "PASS",
+  "isolated_runtime_and_teardown": {
+    "pg_cluster": "127.0.0.1:55474 / mas_radar_f74_verify (PostgreSQL 16.14 scratch initdb + local-bootstrap.sql)",
+    "migrations_applied": "125/125",
+    "nextjs_server": "http://127.0.0.1:3474 (.next-f74-verify)",
+    "browser_engine": "Playwright Bundled Chromium (HeadlessChrome/149.0.7827.55)",
+    "zero_preseed_verified": {
+      "workbooks": 0,
+      "payments": 0,
+      "invoices": 0
+    },
+    "v2_xlsx_session_bootstrap": {
+      "workbook": "MAS_Golden_F74_V2.xlsx (17_sheets_200_cols)",
+      "dry_run_preview_workbooks_in_db": 0,
+      "commit_parity_badge": "0 SESSİZ SATIR KAYBI · ÖNİZLEME ↔ COMMIT EŞLEŞTİ",
+      "ui_created_fx_and_payment_records": [
+        "GBP/TRY TCMB kur kaydı (/finance/fx UI formu: 44.20 TRY)",
+        "F74 Londra Kalip Tedariki GBP (/payments/new UI formu: one_off, 1450.50 GBP)",
+        "F74 Tutar Eksik Enerji Faturasi (/payments/new UI formu: one_off, default_amount = NULL, amount_confidence = unknown)",
+        "F74 Hassas Kuruslu Odeme (/payments/new UI formu: one_off, 18425.75 TRY, due_date = 2026-12-23)"
+      ]
+    },
+    "teardown_receipt": {
+      "drop_database_with_force": true,
+      "pg_database_remaining_count": 0,
+      "pg_ctl_stopped_immediate": true,
+      "scratch_and_dist_deleted": true
+    }
+  },
+  "acceptance_evidence": {
+    "chart_to_filtered_table_drilldowns": {
+      "resolver": "resolvePointDrillDownHref (src/lib/analytics/chart.ts) + useRouter client navigation across AnalyticsChart, OverviewCashChart, PaymentsChartLazy, WaterfallChart, HeatmapChart, TreemapChart",
+      "readonly_get_compliance": "tests/perf/phase03-readonly-get-pages.test.ts PASS (0 DB mutations on GET render)",
+      "verified_targets": [
+        {
+          "target_route": "/payments/calendar",
+          "query_params": ["date", "from", "month", "currency", "status"],
+          "verified_browser_example": "/payments/calendar?date=2026-12-23&currency=TRY",
+          "chart_point_formatted": "18.425,75 TL",
+          "filtered_table_total_formatted": "18.425,75 TL",
+          "difference_kurus": 0,
+          "active_filter_chip": "Aktif grafik filtresi: 2026-12-23 · Kur: TRY · Durum: planned (1 kayıt) · Tümünü göster"
+        },
+        {
+          "target_route": "/cashflow/monthly",
+          "query_params": ["month"],
+          "verified_browser_example": "/cashflow/monthly?month=2026-12",
+          "filtered_row_count": 1,
+          "active_filter_chip": "Aktif grafik filtresi: Dönem 2026-12 · Tümünü göster"
+        },
+        {
+          "target_route": "/payments/items",
+          "query_params": ["status", "currency"],
+          "verified_contract": "extractOverdueSummary fallback düzeltildi (/payments/list -> /payments/items?status=overdue); overdue/unknown ve TRY/USD/EUR/GBP filtreleri aktif çiple çalışır"
+        },
+        {
+          "target_route": "/finance/maturities",
+          "query_params": ["month", "kind", "bucket", "currency"],
+          "verified_contract": "Çek/senet ve kredi taksit vade satırları seçili ay/tür veya yaşlandırma kovası/para birimi ile filtrelenir ve tfoot toplamı üretir"
+        },
+        {
+          "target_route": "/production/capacity",
+          "query_params": ["op"],
+          "verified_browser_click": true,
+          "active_filter_chip": "Aktif grafik filtresi: Operasyon <op> · Tümünü göster"
+        },
+        {
+          "target_route": "/production/profitability",
+          "query_params": ["part"],
+          "verified_browser_click": true,
+          "active_filter_chip": "Aktif grafik filtresi: Parça / SKU <part> · Tümünü göster"
+        },
+        {
+          "target_route": "/insights/analysis",
+          "query_params": ["step"],
+          "verified_keyboard_enter_drilldown": true,
+          "filtered_row_count": 1,
+          "active_filter_chip": "Aktif grafik filtresi: Nakit Köprüsü Adımı <step> · Tümünü göster"
+        }
+      ]
+    },
+    "five_surface_exact_total_parity": {
+      "tested_route": "/cashflow/monthly (6A dönem filtresi + Legend üzerinde 'Gider' serisi gizli, yalnız 'Gelir' ve 'Net hareket' aktif)",
+      "reconciled_series": {
+        "Gelir": {
+          "numeric_try": 70000,
+          "formatted": "70.000 TL",
+          "chart_period_summary": "70.000 TL",
+          "accessible_data_table_tfoot": "70.000 TL",
+          "print_media_summary": "70.000 TL",
+          "csv_export_sum_money": 70000,
+          "xlsx_export_sum_money": 70000,
+          "max_difference_kurus": 0
+        },
+        "Net hareket": {
+          "numeric_try": -284425.75,
+          "formatted": "-284.425,75 TL",
+          "chart_period_summary": "-284.425,75 TL",
+          "accessible_data_table_tfoot": "-284.425,75 TL",
+          "print_media_summary": "-284.425,75 TL",
+          "csv_export_sum_money": -284425.75,
+          "xlsx_export_sum_money": -284425.75,
+          "max_difference_kurus": 0
+        }
+      },
+      "hidden_series_excluded_from_exports": true,
+      "null_values_coerced_to_zero": false,
+      "print_media_audit": {
+        "sidebar_display": "none",
+        "workspace_topbar_display": "none",
+        "chart_toolbar_display": "none",
+        "chart_overflow": "visible",
+        "svg_rendered_width_gt_300px": true
+      }
+    },
+    "currency_dictionary_large_data_and_semantics": {
+      "gbp_five_currency_modes_dec_f04_01": {
+        "modes_verified": ["CONSOLIDATED", "TRY", "USD", "EUR", "GBP"],
+        "gbp_isolated_bucket_summary": "1.450,50 GBP",
+        "gbp_never_mixed_1_to_1_into_try": true,
+        "interaction_manifest_compatibility": "100% PASS across all 9 chart routes (0 unmatched controls)"
+      },
+      "canonical_kpi_dictionary_integration": {
+        "source": "CANONICAL_KPI_DICTIONARY (src/lib/metrics/kpi-dictionary.ts)",
+        "connected_models": ["cashTrendModel", "incomeExpenseModel", "paymentPressureModel", "debtServiceModel", "capacityModel", "profitabilityModel", "paymentDashboardChart", "OverviewCashChart"],
+        "ui_surfaces": [
+          "data-chart-dictionary=\"true\" klavye odaklanabilir başlık rozeti + data-chart-dictionary-card=\"true\" popover (Formül, Kur Kuralı, G02 Boş != Sıfır)",
+          "data-chart-dictionary-disclosure=\"true\" erişilebilir veri tablosu & @media print baskı açıklaması"
+        ]
+      },
+      "blank_not_zero_and_negative_territory": {
+        "null_marker": "data-null-gap (taralı/kesikli SVG işaretçisi, LineSeries boşluk üzerinde çizgiyi keser, tabloda 'tutar eksik', tooltip'te 'TUTAR EKSİK — hesaba 0 olarak katılmaz')",
+        "measured_zero_marker": "data-zero-point (0 ekseni üzerinde içi dolu halka, tabloda '0 TL')",
+        "negative_territory": "data-negative-zone=\"true\" gölgeli negatif bölge + data-zero-axis=\"true\" vurgulu '0' ekseni + tooltip'te '0 ekseni altı — negatif tutar / nakit açığı'"
+      },
+      "large_dataset_precision_and_responsive_ticks": {
+        "daily_365_points_aggregation": "Günlük -> Haftalık -> Aylık sumMoney (big.js) kuruş sapması = 0,00 (saf IEEE-754 float toplamındaki kayma elendi)",
+        "categorical_220_parts_profitability": "Sessiz 40 satır kesmesi kaldırıldı (220/220 parça korundu)",
+        "x_axis_tick_overlap_360_768_1440px": 0
+      }
+    },
+    "visual_state_screenshots": [
+      {
+        "id": "loading_skeleton",
+        "filename": "f74-loading-state.png",
+        "relative_path": "docs/release-evidence/pr-2026-11-28/screenshots/f74-loading-state.png",
+        "bytes": 62299,
+        "sha256": "46c151263bcfd8f30f2828b308dbc3195ae3abc87bf94513b5c418aed2d1f600",
+        "png_magic_verified": true,
+        "verified_behavior": "/payments üzerinde /api/payments/dashboard-chart bekletilirken role=\"status\" aria-busy=\"true\" yükleme iskeleti gösterilir; sahte 0 TL SVG grafiği çizilmez (analytics-chart count = 0)."
+      },
+      {
+        "id": "error_source_and_retry",
+        "filename": "f74-error-source-state.png",
+        "relative_path": "docs/release-evidence/pr-2026-11-28/screenshots/f74-error-source-state.png",
+        "bytes": 40370,
+        "sha256": "3cc25ada3ce74731e95ff7466615126e508a967ece62f0d5d9122203af32d06e",
+        "png_magic_verified": true,
+        "verified_behavior": "/api/payments/dashboard-chart HTTP 500 döndüğünde role=\"alert\" 'Grafik veri kaynağı hatası (HTTP 500) — sahte 0 TL grafik çizilmedi' uyarısı ve 'Yeniden Dene' düğmesi gösterilir; tıklandığında gerçek grafik kurtarılır."
+      },
+      {
+        "id": "negative_null_fx_dictionary_tooltip",
+        "filename": "f74-negative-null-fx-tooltip.png",
+        "relative_path": "docs/release-evidence/pr-2026-11-28/screenshots/f74-negative-null-fx-tooltip.png",
+        "bytes": 533503,
+        "sha256": "d25ce2aa5d95dfb3b6286ed1887bc29f600a5b98d8ae0d077fc61fd7de03a711",
+        "png_magic_verified": true,
+        "verified_behavior": "/cashflow/monthly (6A) üzerinde gölgeli negatif bölge, 0 ekseni, ölçülmüş 0 ayları, kur/tazelik/güven şeridi, kanonik sözlük rozeti + açık formül/G02 açıklaması, negatif tutar uyarılı açık tooltip ve birebir eşleşen erişilebilir veri tablosu tfoot özeti."
+      },
+      {
+        "id": "drilldown_filtered_table",
+        "filename": "f74-drilldown-filtered-table.png",
+        "relative_path": "docs/release-evidence/pr-2026-11-28/screenshots/f74-drilldown-filtered-table.png",
+        "bytes": 35713,
+        "sha256": "47aa958588bd838ce93b6301eb157d1d83d725ff56ebb4cd9274d0ddf2454269",
+        "png_magic_verified": true,
+        "verified_behavior": "/payments TRY grafiğinde 2026-12-23 çubuğuna tıklandığında inilen /payments/calendar?date=2026-12-23&currency=TRY filtreli tablosu, 'Aktif grafik filtresi' çipi ve grafik noktasıyla kuruşu kuruşuna eşleşen 18.425,75 TL toplam satırı."
+      }
+    ]
+  },
+  "checks": [
+    {
+      "command": ".\\node_modules\\.bin\\vitest run tests/ux/f74-charts-and-data-labels.test.ts",
+      "exit": 0,
+      "tests_passed": 4,
+      "assertions": 168,
+      "detail": "365g büyük veri sumMoney (0,00 kayma), 220 parça kârlılık, BLANK!=ZERO vs ölçülmüş 0, V2 .xlsx gerçek tarayıcı commit, GBP dahil 5 döviz modu, Loading & HTTP 500 görsel kanıtları + Yeniden Dene kurtarma, 7 ekran drill-down + manifest.ts %100 uyum, 5 yüzey (Grafik == Tablo == Baskı == CSV == XLSX) mutabakatı, 360/768/1440px 0 tick çakışması; pg_database(mas_radar_f74_verify)=0"
+    },
+    {
+      "command": ".\\node_modules\\.bin\\vitest run src/lib/analytics/chart.test.ts src/lib/analytics/chart-v2.test.ts src/lib/analytics/chart-types.test.ts src/lib/analytics/models.test.ts tests/ui/f72-shared-primitives-a11y.test.tsx tests/perf/phase03-readonly-get-pages.test.ts",
+      "exit": 0,
+      "test_files": 6,
+      "tests_passed": 59,
+      "assertions": 194
+    },
+    {
+      "command": ".\\node_modules\\.bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": ".\\node_modules\\.bin\\eslint --max-warnings=0 src/lib/analytics/chart.ts src/lib/analytics/chart-types.ts src/lib/analytics/models.ts src/lib/radar/payment-dashboard-chart.ts src/components/charts/analytics-chart.tsx src/components/charts/payments-chart-lazy.tsx src/components/charts/advanced-charts.tsx src/components/home/overview-cash-chart.tsx \"src/app/(dashboard)/cashflow/monthly/page.tsx\" \"src/app/(dashboard)/payments/calendar/page.tsx\" \"src/app/(dashboard)/payments/items/page.tsx\" \"src/app/(dashboard)/finance/maturities/page.tsx\" \"src/app/(dashboard)/production/capacity/page.tsx\" \"src/app/(dashboard)/production/profitability/page.tsx\" \"src/app/(dashboard)/insights/analysis/page.tsx\" tests/ux/f74-charts-and-data-labels.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "negative_case": {
+    "scenario": "/payments ekranında /api/payments/dashboard-chart uç noktası önce ağ gecikmesinde bekletilir, ardından HTTP 500 (upstream_source_error) döndürür; ayrıca default_amount = NULL (amount_confidence = unknown) olan ödeme kalemi ile 1.450,50 GBP dövizli kalem aynı pencerede bulunur.",
+    "expected": "Yükleme ve HTTP 500 durumlarında asla sahte 0 TL SVG grafiği çizilmez; HTTP 500 durumunda role=\"alert\" hata açıklaması ve 'Yeniden Dene' düğmesi gösterilir; yeniden denemede gerçek grafik yüklenir; NULL kalem data-null-gap olarak ayrılır ve 0 sayılmaz; 1.450,50 GBP kalemi TRY kovasına 1:1 karışmaz.",
+    "measured": "Yükleme ve hata anlarında section.analytics-chart sayısı = 0; data-testid=\"payments-chart-loading\" (aria-busy=\"true\") ve data-testid=\"payments-chart-error\" ('HTTP 500 — sahte 0 TL grafik çizilmedi') görsel kanıtlarla doğrulandı; Yeniden Dene sonrası grafik kurtarıldı; NULL kalem data-null-gap ve 'tutar eksik' olarak işaretlendi; GBP kovası '1.450,50 GBP' gösterirken TRY kovasına 1:1 eklenmedi."
+  },
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "Bu izole worktree'deki F7.4 değişiklikleri yalnızca yerel RFC1918 loopback ortamında (127.0.0.1:3474 / 127.0.0.1:55474) doğrulanmıştır ve kamuya açık bir staging URL'sine deploy edilmemiştir; docs/production-readiness-plan.md §2.6 gereği yerel host dış test tünellerine açılmaz.",
+    "downstream_handoff": [
+      "F7.5: Üretim derlemesinde (next build + next start) tüm Ek A rotalarında hydration, konsol hatası ve tam interaction:crawl + interaction:gate:strict regresyon kapısı."
+    ]
+  }
+}

@@ -126,13 +126,15 @@ interface AnalysisPageProps {
     asOf?: string;
     from?: string;
     to?: string;
+    step?: string;
   }>;
 }
 
-export default async function AnalysisPage({ searchParams }: AnalysisPageProps) {
+export default async function AnalysisPage({ searchParams }: AnalysisPageProps = {}) {
   const denied = await requireRouteAccess("/insights/analysis");
   if (denied) return denied;
   const sp = (await searchParams) ?? {};
+  const stepFilter = sp.step?.trim() || null;
   const comparison: PeriodComparison =
     sp.comparison === "qoq" || sp.comparison === "yoy" ? sp.comparison : "mom";
   const asOf = sp.asOf && ISO_DAY_RE.test(sp.asOf) ? sp.asOf : istanbulDateISO();
@@ -199,6 +201,7 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
       label: r.label,
       value: r.value,
       kind: r.value >= 0 ? ("increase" as const) : ("decrease" as const),
+      href: "/cashflow/budget",
     })),
     unknownCount: variance.result.unknownCount,
   });
@@ -209,7 +212,12 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
     format: "currency",
     asOf,
     sourceLabel: "invoices + parties",
-    items: pareto.result.rows.map((r) => ({ key: r.key, label: r.label, value: r.value })),
+    items: pareto.result.rows.map((r) => ({
+      key: r.key,
+      label: r.label,
+      value: r.value,
+      href: "/finance/receivables",
+    })),
     maxTiles: 12,
   });
 
@@ -225,10 +233,31 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
     ],
     columns: ageingSales.result.rows.map((r) => ({ key: r.bucketKey, label: r.bucketLabel })),
     values: [
-      ...ageingSales.result.rows.map((r) => ({ rowKey: "sales", columnKey: r.bucketKey, value: r.amount })),
-      ...ageingPurchase.result.rows.map((r) => ({ rowKey: "purchase", columnKey: r.bucketKey, value: r.amount })),
+      ...ageingSales.result.rows.map((r) => ({
+        rowKey: "sales",
+        columnKey: r.bucketKey,
+        value: r.amount,
+        href: "/finance/receivables",
+      })),
+      ...ageingPurchase.result.rows.map((r) => ({
+        rowKey: "purchase",
+        columnKey: r.bucketKey,
+        value: r.amount,
+        href: "/finance/invoices?direction=purchase",
+      })),
     ],
   });
+
+  const cfoBridgeChartWithDrilldown = {
+    ...cfoBridge.chart,
+    bars: cfoBridge.chart.bars.map((b) => ({
+      ...b,
+      href: `/insights/analysis?step=${encodeURIComponent(b.key)}`,
+    })),
+  };
+  const visibleBridgeSteps = stepFilter
+    ? cfoBridge.steps.filter((s) => s.key === stepFilter)
+    : cfoBridge.steps;
 
   const hasFullCcc = liveWc.cashConversionCycleDays != null;
   const cccDisplay = hasFullCcc
@@ -243,6 +272,12 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
     ...rollingTrendChart,
     scopeLabel: formatEntityScopeLabel(scope),
     confidenceTier: decisionConfidence.tier,
+    series: rollingTrendChart.series.map((s, idx) => ({
+      ...s,
+      label: /^[A-D]: /.test(s.label)
+        ? s.label
+        : `${(["A", "B", "C", "D"] as const)[idx % 4]}: ${s.label}`,
+    })),
   };
 
   const buildComparisonHref = (nextComp: PeriodComparison) => {
@@ -347,9 +382,31 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
           <EmptyState>{cfoBridge.unmeasurableReason ?? "Nakit köprüsü için kasa/banka verisi yok."}</EmptyState>
         ) : (
           <>
-            <WaterfallChart model={cfoBridge.chart} exportKey="cfo_11_step_cash_bridge" />
+            <WaterfallChart model={cfoBridgeChartWithDrilldown} exportKey="cfo_11_step_cash_bridge" />
+            {stepFilter && (
+              <div
+                role="status"
+                data-testid="chart-drilldown-filter"
+                className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+                style={{
+                  borderColor: "color-mix(in srgb, var(--info) 38%, var(--line))",
+                  background: "color-mix(in srgb, var(--info) 8%, var(--surface-1))",
+                  color: "var(--text-1)",
+                }}
+              >
+                <span>
+                  <b>Aktif grafik filtresi:</b> Şelale adımı{" "}
+                  <span className="font-mono font-semibold">
+                    {visibleBridgeSteps[0]?.label ?? stepFilter}
+                  </span>
+                </span>
+                <Link href="/insights/analysis" className="font-semibold underline underline-offset-2" style={{ color: "var(--info)" }}>
+                  Tümünü göster ({cfoBridge.steps.length} adım)
+                </Link>
+              </div>
+            )}
             <div className="mt-3 overflow-x-auto border-t border-line pt-2">
-              <table className="w-full text-xs">
+              <table className="w-full text-xs" data-testid="drilldown-filtered-table">
                 <thead>
                   <tr className="text-left font-mono text-[10px] uppercase text-tone-4">
                     <th className="py-1">Adım</th>
@@ -359,7 +416,7 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
                   </tr>
                 </thead>
                 <tbody>
-                  {cfoBridge.steps.map((s) => (
+                  {visibleBridgeSteps.map((s) => (
                     <tr key={s.key} className="border-t border-line-faint">
                       <td className="py-1 font-medium">{s.label}</td>
                       <td
@@ -382,6 +439,22 @@ export default async function AnalysisPage({ searchParams }: AnalysisPageProps) 
                     </tr>
                   ))}
                 </tbody>
+                {visibleBridgeSteps.length > 0 && (
+                  <tfoot data-testid="drilldown-filtered-total">
+                    <tr className="border-t border-line font-semibold">
+                      <th scope="row" className="py-1.5 text-left">
+                        {stepFilter ? "Filtreli Şelale Adımı Mutabakatı" : "Köprü Son Kapanış Bakiyesi"}
+                      </th>
+                      <td className="py-1.5 text-right font-mono">
+                        {fmtTL(visibleBridgeSteps[visibleBridgeSteps.length - 1]!.value)}
+                      </td>
+                      <td className="py-1.5 text-right font-mono">
+                        {fmtTL(visibleBridgeSteps[visibleBridgeSteps.length - 1]!.runningTotal)}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
             {cfoBridge.managementEbitdaTry != null ? (

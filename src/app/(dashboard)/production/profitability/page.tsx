@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { fmtTL, Panel } from "@/components/ui/panel";
 import { KpiCard, PageHeader } from "@/components/ui/shell";
 import { ProfitabilityTable } from "@/components/production/profitability-table";
+import { formatChartValue } from "@/lib/analytics/chart";
 import { profitabilityModel } from "@/lib/analytics/models";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
@@ -29,11 +30,12 @@ function buildProfitabilityHref(modelId: string | null, basis: "estimated" | "ac
 export default async function ProfitabilityPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ modelId?: string; basis?: string }>;
-}) {
+  searchParams?: Promise<{ modelId?: string; basis?: string; part?: string }>;
+} = {}) {
   const denied = await requireRouteAccess("/production/profitability");
   if (denied) return denied;
   const sp = searchParams ? await searchParams : {};
+  const partFilter = sp.part?.trim() || null;
   const pool = getPool();
 
   const [costModels, spotRates, bridge] = await Promise.all([
@@ -208,12 +210,54 @@ export default async function ProfitabilityPage({
       </div>
 
       <AnalyticsChart model={chartModel} kind="bar" defaultPeriod="all" />
-      <Panel
-        title={`${data.length} tekilleştirilmiş parça · ${dataset.basisLabel} (${dataset.scenario ?? "normal"})`}
-        subtitle="En düşük marjdan başlayarak sıralanır; grafik, tablo ve CSV/Excel dışa aktarımı aynı fiili/tahmini ve senaryo ayrımını taşır"
-      >
-        <ProfitabilityTable rows={data} />
-      </Panel>
+      {(() => {
+        const visibleRows = partFilter
+          ? data.filter(
+              (r, idx) =>
+                (r.part_code ?? String(idx)).toLowerCase() === partFilter.toLowerCase() ||
+                r.part_name.toLowerCase() === partFilter.toLowerCase(),
+            )
+          : data;
+        const matchedMargin = visibleRows.length === 1 ? visibleRows[0]?.margin_rate ?? null : null;
+        return (
+          <>
+            {partFilter && (
+              <div
+                role="status"
+                data-testid="chart-drilldown-filter"
+                className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+                style={{
+                  borderColor: "color-mix(in srgb, var(--info) 38%, var(--line))",
+                  background: "color-mix(in srgb, var(--info) 8%, var(--surface-1))",
+                  color: "var(--text-1)",
+                }}
+              >
+                <span data-testid="drilldown-filtered-total">
+                  <b>Aktif grafik filtresi:</b> Parça <span className="font-mono font-semibold">{partFilter}</span> (
+                  {visibleRows.length} kayıt
+                  {visibleRows.length === 1
+                    ? ` · Marj: ${formatChartValue(matchedMargin, "percent")}`
+                    : ""}
+                  )
+                </span>
+                <Link
+                  href={buildProfitabilityHref(activeModelId, dataset.basis)}
+                  className="font-semibold underline underline-offset-2"
+                  style={{ color: "var(--info)" }}
+                >
+                  Tümünü göster ({data.length} parça)
+                </Link>
+              </div>
+            )}
+            <Panel
+              title={`${visibleRows.length} tekilleştirilmiş parça · ${dataset.basisLabel} (${dataset.scenario ?? "normal"})`}
+              subtitle="En düşük marjdan başlayarak sıralanır; grafik, tablo ve CSV/Excel dışa aktarımı aynı fiili/tahmini ve senaryo ayrımını taşır"
+            >
+              <ProfitabilityTable rows={visibleRows} />
+            </Panel>
+          </>
+        );
+      })()}
     </>
   );
 }

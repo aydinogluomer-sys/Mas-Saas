@@ -1,11 +1,13 @@
 "use client";
 
 import { useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useRouter } from "next/navigation";
 import { Download, FileCode2, FileSpreadsheet, ImageDown, Printer } from "lucide-react";
 import type { HeatmapModel, TreemapModel, WaterfallModel } from "@/lib/analytics/chart-types";
 import { formatMetric } from "@/lib/analytics/analyses";
 import type { MetricFormat } from "@/lib/analytics/registry";
 import type { ChartFormat, ChartTone } from "@/lib/analytics/chart";
+import { sumMoney } from "@/lib/money";
 
 const COLORS: Record<ChartTone, string> = {
   positive: "var(--pos)",
@@ -148,6 +150,7 @@ const compactNumber = (n: number) =>
 /* ── 1. WaterfallChart: True CFO Cash & Variance Bridge (M-04 / F7.2) ───────────────────── */
 
 export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; exportKey: string }) {
+  const router = useRouter();
   const { ref, downloadSvg, downloadPng } = useSvgDownload();
   const summaryId = useId();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -197,11 +200,14 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
     } else if (event.key === "Escape") {
       event.preventDefault();
       setHoveredKey(null);
+    } else if (event.key === "Enter" && hoveredBar?.href) {
+      event.preventDefault();
+      router.push(hoveredBar.href);
     }
   };
 
   return (
-    <section className="relative" role="region" aria-label={model.title} aria-describedby={summaryId}>
+    <section className="relative" data-print-chart="true" role="region" aria-label={model.title} aria-describedby={summaryId}>
       <p id={summaryId} className="sr-only">
         {model.title}. {model.bars.length} adım; açılış {formatMetricA11y(startBar?.value, fmt)}, kapanış{" "}
         {formatMetricA11y(endBar?.to, fmt)}, min {formatMetricA11y(model.min, fmt)}, maks{" "}
@@ -345,6 +351,9 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
                 className="cursor-pointer"
                 onPointerEnter={() => setHoveredKey(bar.key)}
                 onPointerLeave={() => setHoveredKey((cur) => (cur === bar.key ? null : cur))}
+                onClick={() => {
+                  if (bar.href) router.push(bar.href);
+                }}
               >
                 <rect
                   x={cx - barW / 2}
@@ -414,6 +423,11 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
             <span>
               Kümülatif Bakiye: <b style={{ color: "var(--text-1)" }}>{formatMetricA11y(hoveredBar.to, fmt)}</b>
             </span>
+            {hoveredBar.href && (
+              <span className="text-[11px] font-semibold" style={{ color: "var(--info)" }}>
+                Tıkla → Filtreli tablo
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -439,6 +453,7 @@ function heatmapCellStyle(intensity: number, isSevereCol: boolean): { fill: stri
 }
 
 export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; exportKey: string }) {
+  const router = useRouter();
   const { ref, downloadSvg, downloadPng } = useSvgDownload();
   const summaryId = useId();
   const [hoveredCell, setHoveredCell] = useState<{
@@ -447,6 +462,7 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
     row: string;
     col: string;
     val: number | null;
+    href?: string;
   } | null>(null);
 
   const fmt = asMetricFormat(model.format);
@@ -466,30 +482,29 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
   const rowTotals = useMemo(() => {
     const map = new Map<string, number>();
     for (const r of model.rows) {
-      const sum = model.cells
+      const vals = model.cells
         .filter((c) => c.rowKey === r.key && c.value != null)
-        .reduce((acc, c) => acc + (c.value ?? 0), 0);
-      map.set(r.key, sum);
+        .map((c) => c.value ?? 0);
+      map.set(r.key, model.format === "currency" || model.format === "decimal" ? sumMoney(vals) : vals.reduce((a, b) => a + b, 0));
     }
     return map;
-  }, [model.rows, model.cells]);
+  }, [model.rows, model.cells, model.format]);
 
   const colTotals = useMemo(() => {
     const map = new Map<string, number>();
     for (const col of model.columns) {
-      const sum = model.cells
+      const vals = model.cells
         .filter((c) => c.columnKey === col.key && c.value != null)
-        .reduce((acc, c) => acc + (c.value ?? 0), 0);
-      map.set(col.key, sum);
+        .map((c) => c.value ?? 0);
+      map.set(col.key, model.format === "currency" || model.format === "decimal" ? sumMoney(vals) : vals.reduce((a, b) => a + b, 0));
     }
     return map;
-  }, [model.columns, model.cells]);
+  }, [model.columns, model.cells, model.format]);
 
   const grandTotal = useMemo(() => {
-    let total = 0;
-    for (const v of rowTotals.values()) total += v;
-    return total;
-  }, [rowTotals]);
+    const vals = [...rowTotals.values()];
+    return model.format === "currency" || model.format === "decimal" ? sumMoney(vals) : vals.reduce((a, b) => a + b, 0);
+  }, [rowTotals, model.format]);
 
   const missingCellCount = useMemo(
     () => model.cells.filter((c) => c.value == null || c.intensity == null).length + model.unknownCount,
@@ -501,7 +516,7 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
     const c = model.columns[cIdx];
     if (!r || !c) return;
     const cell = model.cells.find((x) => x.rowKey === r.key && x.columnKey === c.key);
-    setHoveredCell({ rowIdx: rIdx, colIdx: cIdx, row: r.label, col: c.label, val: cell?.value ?? null });
+    setHoveredCell({ rowIdx: rIdx, colIdx: cIdx, row: r.label, col: c.label, val: cell?.value ?? null, href: cell?.href });
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
@@ -527,11 +542,14 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
     } else if (event.key === "Escape") {
       event.preventDefault();
       setHoveredCell(null);
+    } else if (event.key === "Enter" && hoveredCell?.href) {
+      event.preventDefault();
+      router.push(hoveredCell.href);
     }
   };
 
   return (
-    <section role="region" aria-label={model.title} aria-describedby={summaryId}>
+    <section role="region" data-print-chart="true" aria-label={model.title} aria-describedby={summaryId}>
       <p id={summaryId} className="sr-only">
         {model.title}. {model.rows.length} satır, {model.columns.length} dönem/kolon; bilinen genel toplam{" "}
         {formatMetricA11y(grandTotal, fmt)}, min {formatMetricA11y(model.min, fmt)}, maks{" "}
@@ -677,9 +695,12 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
                         key={c.key}
                         className="cursor-pointer"
                         onPointerEnter={() =>
-                          setHoveredCell({ rowIdx: ri, colIdx: ci, row: r.label, col: c.label, val: null })
+                          setHoveredCell({ rowIdx: ri, colIdx: ci, row: r.label, col: c.label, val: null, href: cell?.href })
                         }
                         onPointerLeave={() => setHoveredCell(null)}
+                        onClick={() => {
+                          if (cell?.href) router.push(cell.href);
+                        }}
                       >
                         <rect
                           x={x + 1}
@@ -703,9 +724,12 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
                       key={c.key}
                       className="cursor-pointer"
                       onPointerEnter={() =>
-                        setHoveredCell({ rowIdx: ri, colIdx: ci, row: r.label, col: c.label, val: cell.value })
+                        setHoveredCell({ rowIdx: ri, colIdx: ci, row: r.label, col: c.label, val: cell.value, href: cell.href })
                       }
                       onPointerLeave={() => setHoveredCell(null)}
+                      onClick={() => {
+                        if (cell.href) router.push(cell.href);
+                      }}
                     >
                       <rect
                         x={x + 1}
@@ -932,6 +956,7 @@ const TREEMAP_PALETTE: Record<ChartTone, { bg: string; border: string; fg: strin
 };
 
 export function TreemapChart({ model, exportKey }: { model: TreemapModel; exportKey: string }) {
+  const router = useRouter();
   const { ref, downloadSvg, downloadPng } = useSvgDownload();
   const summaryId = useId();
   const [hoveredTile, setHoveredTile] = useState<TreemapModel["tiles"][number] | null>(null);
@@ -946,7 +971,12 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
     () => model.tiles.map((t) => t.value).filter((v): v is number => v != null && Number.isFinite(v)),
     [model.tiles],
   );
-  const knownTotal = knownValues.length > 0 ? knownValues.reduce((s, v) => s + v, 0) : null;
+  const knownTotal =
+    knownValues.length > 0
+      ? model.format === "currency" || model.format === "decimal"
+        ? sumMoney(knownValues)
+        : knownValues.reduce((s, v) => s + v, 0)
+      : null;
   const minVal = knownValues.length > 0 ? Math.min(...knownValues) : null;
   const maxVal = knownValues.length > 0 ? Math.max(...knownValues) : null;
   const missingTileCount = model.tiles.filter((t) => t.value == null).length + model.unknownCount;
@@ -971,11 +1001,14 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
     } else if (event.key === "Escape") {
       event.preventDefault();
       setHoveredTile(null);
+    } else if (event.key === "Enter" && hoveredTile?.href) {
+      event.preventDefault();
+      router.push(hoveredTile.href);
     }
   };
 
   return (
-    <section role="region" aria-label={model.title} aria-describedby={summaryId}>
+    <section role="region" data-print-chart="true" aria-label={model.title} aria-describedby={summaryId}>
       <p id={summaryId} className="sr-only">
         {model.title}. {model.tiles.length} kalem; bilinen toplam {formatMetricA11y(knownTotal, fmt)}, min{" "}
         {formatMetricA11y(minVal, fmt)}, maks {formatMetricA11y(maxVal, fmt)}, eksik/bilinmeyen (NULL) kayıt:{" "}
@@ -1045,6 +1078,9 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
                 className="cursor-pointer"
                 onPointerEnter={() => setHoveredTile(t)}
                 onPointerLeave={() => setHoveredTile((cur) => (cur?.key === t.key ? null : cur))}
+                onClick={() => {
+                  if (t.href) router.push(t.href);
+                }}
               >
                 <rect
                   x={x}

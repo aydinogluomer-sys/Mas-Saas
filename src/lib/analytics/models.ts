@@ -3,7 +3,7 @@ import type { InstanceRow } from "@/lib/radar/queries";
 import type { CashMonth } from "@/lib/radar/rules";
 import type { ChartModel, ChartPoint, PaymentPressurePointMeta } from "./chart";
 import { isComparableCurrency } from "@/lib/currency-policy";
-import { sumMoney } from "@/lib/money";
+import { decimal, round2, sumMoney } from "@/lib/money";
 
 const monthLabel = (iso: string) => iso.slice(0, 7);
 const point = (key: string, label: string, value: number | null, href?: string): ChartPoint => ({ key, label, value, href });
@@ -12,7 +12,9 @@ export function cashTrendModel(months: CashMonth[], asOf: string): ChartModel {
   return {
     title: "Kasa eğilimi",
     description: "Açılış ve kapanış bakiyeleri; negatif bölge nakit açığını gösterir.",
-    asOf, timeDirection: "forward", summaryMode: "endpoint", sourceLabel: "Aylık nakit akışı", sourceHref: "/data/sources",
+    asOf, timeDirection: "forward", summaryMode: "endpoint", currencyCode: "TRY", kpiKey: "cash_runway",
+    formulaNote: "Her ay için devir (opening) ve kapanış (closing) bakiyesi; FIN-03 / G02 gereği NULL bakiye 0 TL sayılmaz.",
+    sourceLabel: "Aylık nakit akışı", sourceHref: "/data/sources",
     unknownCount: months.filter((m) => m.opening == null || m.closing == null).length,
     annotations: [],
     series: [
@@ -26,13 +28,15 @@ export function incomeExpenseModel(months: CashMonth[], asOf: string): ChartMode
   return {
     title: "Gelir, gider ve net hareket",
     description: "Bilinen aylık gelir ve giderler; net hareket yalnız iki tutar da biliniyorsa hesaplanır.",
-    asOf, timeDirection: "forward", summaryMode: "sum", sourceLabel: "Aylık nakit akışı", sourceHref: "/data/sources",
+    asOf, timeDirection: "forward", summaryMode: "sum", currencyCode: "TRY", kpiKey: "cash_runway",
+    formulaNote: "Net hareket = Gelir − Gider (yalnız iki tutar da biliniyorsa hesaplanır; biri NULL ise net hareket NULL kalır).",
+    sourceLabel: "Aylık nakit akışı", sourceHref: "/data/sources",
     unknownCount: months.filter((m) => m.income == null || m.expense == null).length,
     annotations: [],
     series: [
       { id: "income", label: "Gelir", tone: "positive", format: "currency", points: months.map((m) => point(monthLabel(m.monthStart), monthLabel(m.monthStart), m.income, `/cashflow/monthly?month=${monthLabel(m.monthStart)}`)) },
       { id: "expense", label: "Gider", tone: "negative", format: "currency", points: months.map((m) => point(monthLabel(m.monthStart), monthLabel(m.monthStart), m.expense, `/cashflow/monthly?month=${monthLabel(m.monthStart)}`)) },
-      { id: "net", label: "Net hareket", tone: "info", format: "currency", points: months.map((m) => point(monthLabel(m.monthStart), monthLabel(m.monthStart), m.income != null && m.expense != null ? m.income - m.expense : null, `/cashflow/monthly?month=${monthLabel(m.monthStart)}`)) },
+      { id: "net", label: "Net hareket", tone: "info", format: "currency", points: months.map((m) => point(monthLabel(m.monthStart), monthLabel(m.monthStart), m.income != null && m.expense != null ? round2(decimal(m.income).minus(m.expense)) : null, `/cashflow/monthly?month=${monthLabel(m.monthStart)}`)) },
     ],
   };
 }
@@ -166,9 +170,12 @@ export function paymentPressureModel(rows: InstanceRow[], asOf: string, options:
   }
   const dates = [...rowsByDate.keys()].sort();
   const dailyTotals = new Map(dates.map((date) => [date, sumTryRemaining(rowsByDate.get(date) ?? [])]));
+  const foreignCurrencyCount = rows.filter((r) => displayStatus(r) != null && !isComparableCurrency(r.currency)).length;
   return {
     title: "Günlük ödeme baskısı", description: "Gecikmiş borçlar ve önümüzdeki dönemin kalan ödeme yükü.",
-    asOf, timeDirection: "forward", preferredView: "stacked", summaryMode: "sum", minimumVisibleSeries: [...statuses], availableGranularities: ["day", "week", "month"], defaultGranularityByPeriod: { "3m": "day", "6m": "week", "12m": "month", "24m": "month", all: "month" }, criticalThreshold: options.criticalThreshold, sourceLabel: "Ödeme kalemleri", sourceHref: "/payments/items", unknownCount: rows.filter((r) => r.amount == null && displayStatus(r) != null).length,
+    asOf, timeDirection: "forward", preferredView: "stacked", summaryMode: "sum", currencyCode: "TRY", kpiKey: "outflow_7d", foreignCurrencyCount,
+    formulaNote: "Kalan açık ödeme = GREATEST(amount − COALESCE(paid_amount, 0), 0); TRY-dışı kalemler 1:1 karıştırılmaz.",
+    minimumVisibleSeries: [...statuses], availableGranularities: ["day", "week", "month"], defaultGranularityByPeriod: { "3m": "day", "6m": "week", "12m": "month", "24m": "month", all: "month" }, criticalThreshold: options.criticalThreshold, sourceLabel: "Ödeme kalemleri", sourceHref: "/payments/items", unknownCount: rows.filter((r) => r.amount == null && displayStatus(r) != null).length,
     annotations: options.criticalThreshold == null ? [] : dates.filter((date) => (dailyTotals.get(date) ?? 0) >= options.criticalThreshold!).map((date) => ({ pointKey: date, label: "Kritik günlük eşik aşıldı", severity: "critical" as const, href: `/payments/calendar?date=${date}` })),
     series: statuses.map((status) => ({
       id: status, label: status === "overdue" ? "Gecikmiş" : status === "partial" ? "Kısmi" : "Planlı",
@@ -177,7 +184,7 @@ export function paymentPressureModel(rows: InstanceRow[], asOf: string, options:
         const matching = (rowsByDate.get(date) ?? []).filter((row) => displayStatus(row) === status);
         if (matching.length === 0) return [];
         const known = matching.map(tryRemaining).filter((value): value is number => value != null);
-        const value = known.length === 0 ? null : known.reduce((sum, amount) => sum + amount, 0);
+        const value = known.length === 0 ? null : sumMoney(known);
         const meta: PaymentPressurePointMeta = {
           overdueCount: status === "overdue" ? matching.length : 0, partialCount: status === "partial" ? matching.length : 0, plannedCount: status === "planned" ? matching.length : 0,
           criticalCount: matching.filter((row) => flexibilityOf(row) === "critical").length, flexibleCount: matching.filter((row) => flexibilityOf(row) === "flexible").length,
@@ -208,6 +215,9 @@ export function debtServiceModel(items: MaturityItem[], asOf: string): ChartMode
     preferredView: "stacked",
     summaryMode: "sum",
     currencyCode: "TRY",
+    kpiKey: "debt_service_30d",
+    foreignCurrencyCount,
+    formulaNote: "Aylık çek ve kredi taksiti çıkış toplamı; tüm kalemleri NULL olan aylar NULL ('TUTAR EKSİK') üretir.",
     minimumVisibleSeries: ["check", "loan_installment"],
     sourceLabel: "Çekler ve kredi taksitleri",
     sourceHref: "/finance/maturities",
@@ -254,7 +264,18 @@ export function debtServiceModel(items: MaturityItem[], asOf: string): ChartMode
 }
 
 export function capacityModel(rows: Array<{ operation_type: string; utilization_rate: number | null; capacity_model_name: string }>, asOf: string): ChartModel {
-  return { title: "Makine kapasite kullanımı", description: "Operasyon bazında talep / kullanılabilir dakika oranı.", asOf, timeDirection: "categorical", sourceLabel: "Makine dakika tahsisleri", sourceHref: "/production/capacity", unknownCount: rows.filter((r) => r.utilization_rate == null).length, annotations: rows.filter((r) => (r.utilization_rate ?? 0) > 1).map((r) => ({ pointKey: `${r.capacity_model_name}:${r.operation_type}`, label: "Kapasite aşıldı", severity: "critical" })), series: [{ id: "utilization", label: "Kullanım", tone: "info", format: "percent", points: rows.map((r) => point(`${r.capacity_model_name}:${r.operation_type}`, `${r.capacity_model_name} · ${r.operation_type}`, r.utilization_rate, "/production/capacity")) }] };
+  return {
+    title: "Makine kapasite kullanımı",
+    description: "Operasyon bazında talep / kullanılabilir dakika oranı.",
+    asOf,
+    timeDirection: "categorical",
+    formulaNote: "Kullanım oranı (%) = Talep edilen makine dakikası / Seçili vardiya kullanılabilir dakikası (NULL süre 0% sayılmaz).",
+    sourceLabel: "Makine dakika tahsisleri",
+    sourceHref: "/production/capacity",
+    unknownCount: rows.filter((r) => r.utilization_rate == null).length,
+    annotations: rows.filter((r) => (r.utilization_rate ?? 0) > 1).map((r) => ({ pointKey: `${r.capacity_model_name}:${r.operation_type}`, label: "Kapasite aşıldı", severity: "critical" })),
+    series: [{ id: "utilization", label: "Kullanım", tone: "info", format: "percent", points: rows.map((r) => point(`${r.capacity_model_name}:${r.operation_type}`, `${r.capacity_model_name} · ${r.operation_type}`, r.utilization_rate, "/production/capacity")) }],
+  };
 }
 
 export interface ProfitabilityModelOptions {
@@ -262,6 +283,7 @@ export interface ProfitabilityModelOptions {
   sourceLabel?: string;
   sourceHref?: string;
   scenarioName?: string;
+  maxPoints?: number;
 }
 
 export function profitabilityModel(
@@ -316,6 +338,9 @@ export function profitabilityModel(
     description: resolvedDescription,
     asOf,
     timeDirection: "categorical",
+    currencyCode: "TRY",
+    kpiKey: "part_margin",
+    formulaNote: "(Birim satış fiyatı TRY − Dağıtılmış birim maliyet TRY) / Birim satış fiyatı TRY; fiyatsız/süresiz parça 0% çizilmez.",
     sourceLabel: resolvedSourceLabel,
     sourceHref: resolvedSourceHref,
     unknownCount,
@@ -326,7 +351,7 @@ export function profitabilityModel(
         label: "Marj",
         tone: "scenario",
         format: "percent",
-        points: rows.slice(0, 40).map((r, index) => {
+        points: rows.slice(0, options?.maxPoints ?? Math.max(rows.length, 40)).map((r, index) => {
           const cleanRate = r.margin_rate != null && Number.isFinite(r.margin_rate) ? r.margin_rate : null;
           return {
             ...point(`${r.part_code ?? index}`, r.part_code ?? r.part_name, cleanRate, resolvedSourceHref),

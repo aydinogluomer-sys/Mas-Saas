@@ -1,22 +1,33 @@
+import Link from "@/components/ui/app-link";
 import { AnalyticsChart } from "@/components/charts/analytics-chart";
 import { Badge } from "@/components/ui/badge";
 import { Panel } from "@/components/ui/panel";
 import { EmptyState, PageHeader, TableShell } from "@/components/ui/shell";
-import type { ChartModel } from "@/lib/analytics/chart";
+import { formatChartValue, type ChartModel } from "@/lib/analytics/chart";
+import { isComparableCurrency } from "@/lib/currency-policy";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { loadMaturityItems } from "@/lib/financing/engine";
 import { loadLatestTryFxRateMap, convertSingleAmountToTry } from "@/lib/financing/fx-consolidation";
 import { groupMaturities } from "@/lib/financing/rules";
-import { decimal, intOrNull, moneyOrNull } from "@/lib/money";
+import { decimal, intOrNull, moneyOrNull, sumMoney } from "@/lib/money";
 import { formatMoney } from "@/lib/money-format";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
 export const dynamic = "force-dynamic";
 
-export default async function MaturitiesPage() {
+export default async function MaturitiesPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ month?: string; kind?: string; bucket?: string; currency?: string }>;
+} = {}) {
   const denied = await requireRouteAccess("/finance/maturities");
   if (denied) return denied;
+  const sp = searchParams ? await searchParams : {};
+  const monthFilter = sp.month && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : null;
+  const kindFilter = sp.kind === "check" || sp.kind === "loan_installment" ? sp.kind : null;
+  const bucketFilter = sp.bucket?.trim() || null;
+  const currencyFilter = sp.currency && /^(TRY|USD|EUR|GBP)$/i.test(sp.currency) ? sp.currency.toUpperCase() : null;
 
   const pool = getPool();
   const today = istanbulDateISO();
@@ -74,9 +85,11 @@ export default async function MaturitiesPage() {
     description:
       "Kredi taksitleri ve vadesi dolan kredi limit kullanımlarının vade dilimlerine göre dağılımı (dövizler TCMB son kur ile çevrilir).",
     asOf: today,
-    timeDirection: "forward",
+    timeDirection: "categorical",
     preferredView: "stacked",
     summaryMode: "sum",
+    currencyCode: "CONSOLIDATED",
+    kpiKey: "debt_service_30d",
     minimumVisibleSeries: ladderCurrencies.length > 0 ? ladderCurrencies : ["TRY"],
     sourceLabel: "Borç vade merdiveni",
     sourceHref: "/finance/maturities",
@@ -84,7 +97,10 @@ export default async function MaturitiesPage() {
     annotations: [],
     series: (ladderCurrencies.length > 0 ? ladderCurrencies : ["TRY"]).map((ccy, idx) => ({
       id: ccy,
-      label: `${ccy} Nakit Maruziyeti (TL Karşılığı)`,
+      label:
+        ccy === "TRY"
+          ? "TRY Nakit Maruziyeti (TL Karşılığı)"
+          : `${(["A", "B", "C", "D"] as const)[idx % 4]}: ${ccy} Nakit Maruziyeti (TL Karşılığı)`,
       tone: idx === 0 ? "negative" : idx === 1 ? "warning" : "info",
       format: "currency",
       points: uniqueBuckets.map((bucket) => {
@@ -96,10 +112,41 @@ export default async function MaturitiesPage() {
           key: bucket,
           label: bucket,
           value: tryVal,
+          href: "/finance/maturities",
         };
       }),
     })),
   };
+
+  const visibleLadderRows = ladderRows.filter((r) => {
+    if (bucketFilter && r.bucketLabel !== bucketFilter) return false;
+    if (currencyFilter && r.currency.toUpperCase() !== currencyFilter) return false;
+    return true;
+  });
+  const visibleLadderTryTotal = sumMoney(
+    visibleLadderRows.map(
+      (r) => convertSingleAmountToTry(r.totalCashExposure, r.currency, rateMap).tryEquivalent ?? 0,
+    ),
+  );
+
+  const monthDrillItems = monthFilter
+    ? items.filter(
+        (it) =>
+          it.direction === "outflow" &&
+          it.dueDate.startsWith(monthFilter) &&
+          (!kindFilter || it.kind === kindFilter),
+      )
+    : [];
+  const monthDrillComparable = monthDrillItems.filter((it) => isComparableCurrency(it.currency));
+  const monthDrillKnownTry = monthDrillComparable
+    .map((it) => it.amount)
+    .filter((v): v is number => v != null);
+  const monthDrillTotalTry =
+    monthDrillItems.length > 0 && monthDrillKnownTry.length === 0 && monthDrillItems.some((it) => it.amount == null)
+      ? null
+      : monthDrillKnownTry.length > 0
+        ? sumMoney(monthDrillKnownTry)
+        : 0;
 
   return (
     <>
@@ -110,15 +157,97 @@ export default async function MaturitiesPage() {
 
       {ladderRows.length > 0 ? <AnalyticsChart model={ladderChart} kind="bar" defaultPeriod="all" /> : null}
 
+      {(monthFilter || bucketFilter || currencyFilter) && (
+        <div
+          role="status"
+          data-testid="chart-drilldown-filter"
+          className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+          style={{
+            borderColor: "color-mix(in srgb, var(--info) 38%, var(--line))",
+            background: "color-mix(in srgb, var(--info) 8%, var(--surface-1))",
+            color: "var(--text-1)",
+          }}
+        >
+          <span>
+            <b>Aktif grafik filtresi:</b>{" "}
+            {monthFilter ? `Ay: ${monthFilter}` : ""}
+            {kindFilter ? ` · Tür: ${kindFilter === "check" ? "Çek" : "Kredi taksiti"}` : ""}
+            {bucketFilter ? `Dilim: ${bucketFilter}` : ""}
+            {currencyFilter ? ` · Döviz: ${currencyFilter}` : ""}
+          </span>
+          <Link href="/finance/maturities" className="font-semibold underline underline-offset-2" style={{ color: "var(--info)" }}>
+            Tümünü göster
+          </Link>
+        </div>
+      )}
+
+      {monthFilter && (
+        <Panel
+          title={`BORÇ SERVİSİ DRILL-DOWN TABLOSU · ${monthFilter}${kindFilter ? ` (${kindFilter === "check" ? "Çek" : "Kredi Taksiti"})` : ""}`}
+          subtitle="Grafik noktasından inilen filtreli çek ve kredi taksiti çıkışları (TRY dışı kalemler 1:1 TRY toplamına karıştırılmaz)"
+        >
+          <TableShell>
+            <table className="w-full text-xs" data-testid="drilldown-filtered-table">
+              <thead>
+                <tr>
+                  <th>Vade Tarihi</th>
+                  <th>Tür</th>
+                  <th>Açıklama</th>
+                  <th>Döviz</th>
+                  <th className="text-right">Orijinal Tutar</th>
+                  <th className="text-right">Saf TRY Borç Servisi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthDrillItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-3 text-center text-tone-3">
+                      Bu dönemde eşleşen borç servisi kalemi yok (0 TL).
+                    </td>
+                  </tr>
+                ) : (
+                  monthDrillItems.map((it) => (
+                    <tr key={it.id}>
+                      <td className="font-mono">{it.dueDate}</td>
+                      <td>{it.kind === "check" ? "Çek" : "Kredi taksiti"}</td>
+                      <td>{it.label}</td>
+                      <td className="font-mono">{it.currency ?? "TRY"}</td>
+                      <td className="text-right font-mono tabular-nums">
+                        {it.amount == null ? "TUTAR EKSİK" : formatMoney(it.amount, it.currency ?? "TRY")}
+                      </td>
+                      <td className="text-right font-mono font-semibold tabular-nums">
+                        {!isComparableCurrency(it.currency)
+                          ? `${it.currency} ayrı döviz (1:1 karışmaz)`
+                          : formatChartValue(it.amount, "currency", "TRY")}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              <tfoot data-testid="drilldown-filtered-total">
+                <tr className="border-t font-semibold" style={{ borderColor: "var(--line-strong)" }}>
+                  <th scope="row" colSpan={5} className="py-2 text-left">
+                    Filtreli Borç Servisi Toplamı ({monthDrillItems.length} kayıt)
+                  </th>
+                  <td className="py-2 text-right font-mono tabular-nums">
+                    {formatChartValue(monthDrillTotalTry, "currency", "TRY")}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </TableShell>
+        </Panel>
+      )}
+
       <Panel
         title="Döviz Bazlı Borç Vade Merdiveni Tablosu"
         subtitle="Kredi taksitleri ve vadesi dolan rotatif/spot kredi limit kullanımları para birimleri birbirine karıştırılmadan vade dilimlerinde izlenir"
       >
-        {ladderRows.length === 0 ? (
+        {visibleLadderRows.length === 0 ? (
           <EmptyState>Aktif kredi taksiti veya vadesi yaklaşan kredi limiti bulunmuyor.</EmptyState>
         ) : (
           <TableShell>
-            <table className="w-full text-xs">
+            <table className="w-full text-xs" data-testid={!monthFilter ? "drilldown-filtered-table" : undefined}>
               <thead>
                 <tr className="text-left uppercase" style={{ color: "var(--text-2)" }}>
                   <th className="py-1.5">Döviz</th>
@@ -131,7 +260,7 @@ export default async function MaturitiesPage() {
                 </tr>
               </thead>
               <tbody>
-                {ladderRows.map((row) => (
+                {visibleLadderRows.map((row) => (
                   <tr
                     key={`${row.currency}-${row.sortOrder}-${row.bucketLabel}`}
                     className="border-t"
@@ -160,6 +289,16 @@ export default async function MaturitiesPage() {
                   </tr>
                 ))}
               </tbody>
+              <tfoot data-testid={!monthFilter ? "drilldown-filtered-total" : undefined}>
+                <tr className="border-t font-semibold" style={{ borderColor: "var(--line-strong)" }}>
+                  <th scope="row" colSpan={6} className="py-2 text-left">
+                    Konsolide TRY Karşılığı Toplam ({visibleLadderRows.length} satır)
+                  </th>
+                  <td className="py-2 text-right font-mono tabular-nums text-neg">
+                    {formatChartValue(visibleLadderTryTotal, "currency", "CONSOLIDATED")}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </TableShell>
         )}

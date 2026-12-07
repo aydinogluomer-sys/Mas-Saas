@@ -73,7 +73,18 @@ export function OverviewCashChart({
   };
 
   const bundle = chartsByCurrency[currency] ?? chartsByCurrency.CONSOLIDATED;
-  const activeModel = lens === "pressure" ? bundle.pressureChart : bundle.balanceChart;
+  const rawActiveModel = lens === "pressure" ? bundle.pressureChart : bundle.balanceChart;
+  const activeModel = {
+    ...rawActiveModel,
+    kpiKey: rawActiveModel.kpiKey ?? (lens === "pressure" ? ("outflow_7d" as const) : ("min_cash_13w" as const)),
+    currencyPolicyLabel:
+      rawActiveModel.currencyPolicyLabel ??
+      (currency === "CONSOLIDATED"
+        ? fxRateSummary
+          ? `Konsolide TRY (TCMB: ${fxRateSummary})`
+          : "Konsolide TRY (TCMB spot kur)"
+        : `${currency} doğal döviz kovası (1:1 karışmaz)`),
+  };
   const activeLensLabel = lens === "pressure" ? "Ödeme & Vade Baskısı" : "13H Kümülatif Kasa Ufku";
 
   return (

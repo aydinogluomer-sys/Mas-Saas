@@ -1,8 +1,9 @@
 import type { ChartModel, PaymentPressurePointMeta } from "@/lib/analytics/chart";
+import { sumMoney } from "@/lib/money";
 import type { PaymentDashboardBucket } from "./queries";
 
 const count = (rows: PaymentDashboardBucket[]) => rows.reduce((sum, row) => sum + row.count, 0);
-const amount = (rows: PaymentDashboardBucket[]) => rows.reduce((sum, row) => sum + row.knownAmount, 0);
+const amount = (rows: PaymentDashboardBucket[]) => sumMoney(rows.map((row) => row.knownAmount));
 
 export function paymentDashboardChart(
   buckets: PaymentDashboardBucket[],
@@ -27,6 +28,7 @@ export function paymentDashboardChart(
     options?.unconvertibleCount && options.unconvertibleCount > 0
       ? ` · TCMB kuru eksik ${options.unconvertibleCount} döviz kalemi hariç`
       : "";
+  const totalForeignCount = buckets.reduce((sum, row) => sum + row.foreignCurrencyCount, 0);
   return {
     title: `Günlük ödeme baskısı${ccySuffix}`,
     description: `Gecikmiş borçlar ve önümüzdeki dönemin kalan ödeme yükü${extraNote}.`,
@@ -35,6 +37,11 @@ export function paymentDashboardChart(
     preferredView: "stacked",
     summaryMode: "sum",
     currencyCode: options?.currencyCode,
+    kpiKey: "outflow_7d",
+    foreignCurrencyCount: totalForeignCount,
+    unconvertibleCount: options?.unconvertibleCount ?? 0,
+    formulaNote:
+      "Kalan açık ödeme = GREATEST(amount − COALESCE(paid_amount, 0), 0); döviz kovaları kur çevrimi olmadan 1:1 toplanmaz, NULL tutarlar 0 sayılmaz.",
     minimumVisibleSeries: [...statuses],
     availableGranularities: ["day", "week", "month"],
     defaultGranularityByPeriod: { "3m": "day", "6m": "week", "12m": "month", "24m": "month", all: "month" },

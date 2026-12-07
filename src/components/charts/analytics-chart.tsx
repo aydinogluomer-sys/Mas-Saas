@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowUpRight,
+  BookOpen,
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -34,6 +35,9 @@ import {
   extractOverdueSummary,
   filterChartPeriod,
   formatChartValue,
+  inferChartKpiKey,
+  resolvePointDrillDownHref,
+  sumSeriesValues,
   type AnalyticsPeriod,
   type ChartGranularity,
   type ChartModel,
@@ -42,6 +46,10 @@ import {
   type ChartSeries,
   type ChartTone,
 } from "@/lib/analytics/chart";
+import {
+  CANONICAL_KPI_DICTIONARY,
+  decisionConfidenceTierLabel,
+} from "@/lib/metrics/kpi-dictionary";
 
 const COLORS: Record<ChartTone, string> = {
   positive: "var(--pos)",
@@ -105,14 +113,22 @@ export function AnalyticsChart({
   kind = "line",
   defaultPeriod = "12m",
   height,
+  loading = false,
+  error = null,
+  onRetry,
 }: {
   model: ChartModel;
   kind?: "line" | "bar";
   defaultPeriod?: AnalyticsPeriod;
   height?: number;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }) {
   const router = useRouter();
   const summaryTextId = useId();
+  const dictionaryTooltipId = useId();
+  const [dictionaryOpen, setDictionaryOpen] = useState(false);
   const periodOptions = useMemo(
     () => (model.timeDirection === "categorical" ? PERIODS.filter(([value]) => value === "all") : PERIODS),
     [model.timeDirection],
@@ -266,6 +282,33 @@ export function AnalyticsChart({
     [shown],
   );
 
+  const labelByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of shown) {
+      for (const p of s.points) {
+        if (!map.has(p.key)) map.set(p.key, p.label);
+      }
+    }
+    return map;
+  }, [shown]);
+
+  const pointMapBySeries = useMemo(() => {
+    const outer = new Map<string, Map<string, ChartPoint>>();
+    for (const s of shown) {
+      const inner = new Map<string, ChartPoint>();
+      for (const p of s.points) {
+        inner.set(p.key, p);
+      }
+      outer.set(s.id, inner);
+    }
+    return outer;
+  }, [shown]);
+
+  const dictionaryEntry = useMemo(() => {
+    const kpiKey = inferChartKpiKey(model);
+    return kpiKey ? CANONICAL_KPI_DICTIONARY[kpiKey] : null;
+  }, [model]);
+
   const W = focus ? 1040 : containerWidth;
   const H = focus ? 520 : containerWidth < 520 ? Math.min(height ?? 300, 300) : (height ?? 360);
   const left = containerWidth < 520 ? 54 : 68;
@@ -411,13 +454,13 @@ export function AnalyticsChart({
   }, [model.currencyCode, model.currencyPolicyLabel]);
 
   const downloadExcel = async () => {
-    const exportKeys = [...new Set(shown.flatMap((series) => series.points.map((point) => point.key)))].sort();
+    const exportKeys = keys;
     const rows: (string | number | null)[][] = [
       ["Tarih", "Dönem", ...shown.map((series) => series.label)],
       ...exportKeys.map((key) => [
         key,
-        shown.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key,
-        ...shown.map((series) => series.points.find((point) => point.key === key)?.value ?? null),
+        labelByKey.get(key) ?? key,
+        ...shown.map((series) => pointMapBySeries.get(series.id)?.get(key)?.value ?? null),
       ]),
     ];
     const metaRows: (string | number | null)[][] = [
@@ -426,9 +469,11 @@ export function AnalyticsChart({
       ["Kaynak", model.sourceLabel],
       ["Veri tarihi (asOf)", model.asOf],
       ["Para birimi", model.currencyCode ?? "TRY"],
+      ["Kur politikası", resolvedCurrencyBadge],
       ["Dönem / Çözünürlük", `${period} / ${granularity}`],
       ["Güven derecesi", resolvedConfidenceTier],
       ["Bilinmeyen (NULL) kayıt", model.unknownCount ?? 0],
+      ...(dictionaryEntry ? [["Kanonik Formül", dictionaryEntry.formula]] : model.formulaNote ? [["Formül", model.formulaNote]] : []),
     ];
     const response = await fetch("/api/analytics/export", {
       method: "POST",
@@ -448,23 +493,25 @@ export function AnalyticsChart({
 
   const periodSummary = useMemo(() => {
     if (!model.summaryMode) return null;
-    const visible = granularView.series.filter((series) => !hidden.includes(series.id));
-    const rows = visible.map((series) => {
+    const rows = shown.map((series) => {
       const nums = series.points.map((point) => point.value).filter((value): value is number => value != null);
       const value =
         model.summaryMode === "sum"
           ? nums.length
-            ? nums.reduce((total, current) => total + current, 0)
+            ? sumSeriesValues(nums, series.format)
             : null
           : ([...series.points].reverse().find((point) => point.value != null)?.value ?? null);
       return { id: series.id, label: series.label, tone: series.tone, value, format: series.format };
     });
     const grandTotal =
-      model.summaryMode === "sum" && model.preferredView === "stacked" && visible.length > 1
-        ? rows.reduce((total, row) => total + (row.value ?? 0), 0)
+      model.summaryMode === "sum" && model.preferredView === "stacked" && shown.length > 1
+        ? sumSeriesValues(
+            rows.map((row) => row.value).filter((v): v is number => v != null),
+            shown[0]?.format ?? "currency",
+          )
         : null;
-    return { rows, grandTotal, format: visible[0]?.format ?? ("currency" as const) };
-  }, [granularView, hidden, model.summaryMode, model.preferredView]);
+    return { rows, grandTotal, format: shown[0]?.format ?? ("currency" as const) };
+  }, [shown, model.summaryMode, model.preferredView]);
 
   // O(1) magnetic crosshair calculation using offsetX — zero getBoundingClientRect() in pointermove!
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -487,22 +534,25 @@ export function AnalyticsChart({
       if (idx == null) return;
       const activeKey = keys[idx];
       if (!activeKey) return;
+      const includeSeriesFilter = shown.length === 1;
       for (const s of shown) {
-        const pt = s.points.find((p) => p.key === activeKey);
+        const pt = pointMapBySeries.get(s.id)?.get(activeKey);
         if (pt?.href && pt.value != null && pt.value !== 0) {
-          router.push(pt.href);
+          const resolved = resolvePointDrillDownHref(view, s, pt, { includeSeriesFilter });
+          if (resolved) router.push(resolved);
           return;
         }
       }
       for (const s of shown) {
-        const pt = s.points.find((p) => p.key === activeKey);
+        const pt = pointMapBySeries.get(s.id)?.get(activeKey);
         if (pt?.href) {
-          router.push(pt.href);
+          const resolved = resolvePointDrillDownHref(view, s, pt, { includeSeriesFilter });
+          if (resolved) router.push(resolved);
           return;
         }
       }
     },
-    [hoverIdx, keys, router, shown],
+    [hoverIdx, keys, pointMapBySeries, router, shown, view],
   );
 
   const handleSvgKeyDown = (event: ReactKeyboardEvent<SVGSVGElement>) => {
@@ -538,32 +588,120 @@ export function AnalyticsChart({
   const hoveredKey = hoverIdx != null ? keys[hoverIdx] : null;
   const hoveredLabel = useMemo(() => {
     if (!hoveredKey) return null;
-    return shown.flatMap((s) => s.points).find((p) => p.key === hoveredKey)?.label ?? hoveredKey;
-  }, [hoveredKey, shown]);
+    return labelByKey.get(hoveredKey) ?? hoveredKey;
+  }, [hoveredKey, labelByKey]);
 
   const hoveredRows = useMemo(() => {
     if (!hoveredKey) return [];
-    return shown
-      .map((s) => {
-        const pt = s.points.find((p) => p.key === hoveredKey);
-        if (!pt) return null;
-        const isProj = pt.projectionKind === "projected" || s.projectionKind === "projected" || Boolean(s.dashed);
-        return {
-          id: s.id,
-          label: s.label,
-          tone: s.tone,
-          value: pt.value,
-          format: s.format,
-          href: pt.href,
-          isProjected: isProj,
-          statusReason: pt.statusReason,
-          meta: pt.meta,
-        };
-      })
-      .filter((r): r is NonNullable<typeof r> => r !== null);
-  }, [hoveredKey, shown]);
+    return shown.map((s) => {
+      const pt = pointMapBySeries.get(s.id)?.get(hoveredKey);
+      const isProj =
+        pt?.projectionKind === "projected" || s.projectionKind === "projected" || Boolean(s.dashed);
+      const resolvedHref = pt
+        ? resolvePointDrillDownHref(view, s, pt, { includeSeriesFilter: shown.length === 1 })
+        : undefined;
+      return {
+        id: s.id,
+        label: s.label,
+        tone: s.tone,
+        value: pt ? pt.value : null,
+        hasPointRecord: Boolean(pt),
+        format: s.format,
+        href: resolvedHref,
+        isProjected: isProj,
+        statusReason: pt?.statusReason,
+        meta: pt?.meta,
+      };
+    });
+  }, [hoveredKey, pointMapBySeries, shown, view]);
 
-  const maxXTicks = containerWidth < 480 ? 4 : containerWidth < 760 ? 6 : 9;
+  const renderedXTicks = useMemo(() => {
+    if (keys.length === 0) return [];
+    const minTickGapPx = containerWidth < 480 ? 70 : containerWidth < 760 ? 82 : 92;
+    const maxTicks = Math.max(2, Math.min(9, Math.floor(plotW / minTickGapPx)));
+    const step = Math.max(1, Math.ceil(keys.length / maxTicks));
+    const indices: number[] = [];
+    let lastPx = -Infinity;
+    for (let i = 0; i < keys.length; i += 1) {
+      const isCandidate = i % step === 0 || i === keys.length - 1;
+      if (!isCandidate) continue;
+      const px = x(i);
+      if (px - lastPx >= minTickGapPx) {
+        indices.push(i);
+        lastPx = px;
+      }
+    }
+    return indices;
+  }, [containerWidth, keys.length, plotW, x]);
+
+  if (error) {
+    return (
+      <section
+        role="alert"
+        aria-live="assertive"
+        aria-label={`${model.title} — Hata`}
+        data-testid="analytics-chart-error"
+        className="flex flex-wrap items-center justify-between gap-3 border p-4 text-[13px]"
+        style={{
+          borderColor: "color-mix(in srgb, var(--neg) 38%, var(--line))",
+          background: "color-mix(in srgb, var(--neg) 7%, var(--surface-1))",
+          borderRadius: "var(--radius-md)",
+          color: "var(--text-1)",
+        }}
+      >
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--neg)" }}>
+            <AlertTriangle size={16} strokeWidth={1.85} aria-hidden />
+            <span>{model.title} — Hatalı veya eksik kaynak (sahte 0 TL grafik çizilmedi)</span>
+          </div>
+          <p className="text-[12px]" style={{ color: "var(--text-2)" }}>
+            {error}
+          </p>
+        </div>
+        {onRetry && (
+          <button type="button" onClick={onRetry} className="button-accent shrink-0 px-3 py-1.5 text-[12px]">
+            <RotateCcw size={13.5} strokeWidth={1.75} aria-hidden />
+            <span>Yeniden Dene</span>
+          </button>
+        )}
+      </section>
+    );
+  }
+
+  if (loading) {
+    return (
+      <section
+        role="status"
+        aria-busy="true"
+        aria-live="polite"
+        aria-label={`${model.title} yükleniyor`}
+        data-testid="analytics-chart-loading"
+        className="skeleton-chart flex h-72 flex-col justify-between border p-4"
+        style={{
+          borderColor: "var(--line)",
+          background: "var(--surface-1)",
+          borderRadius: "var(--radius-md)",
+        }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="skeleton-block h-4 w-52" aria-hidden />
+          <span className="font-mono text-[11px]" style={{ color: "var(--text-3)" }}>
+            {model.title} verisi yükleniyor…
+          </span>
+        </div>
+        <div className="grid h-40 grid-cols-8 items-end gap-3" aria-hidden>
+          <span className="skeleton-block h-14 w-full" />
+          <span className="skeleton-block h-28 w-full" />
+          <span className="skeleton-block h-20 w-full" />
+          <span className="skeleton-block h-36 w-full" />
+          <span className="skeleton-block h-24 w-full" />
+          <span className="skeleton-block h-30 w-full" />
+          <span className="skeleton-block h-16 w-full" />
+          <span className="skeleton-block h-24 w-full" />
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
@@ -599,7 +737,95 @@ export function AnalyticsChart({
             <span>·</span>
             <span>asOf: {model.asOf}</span>
             <span>·</span>
-            <span>Güven: {resolvedConfidenceTier}</span>
+            <span>
+              Güven: {decisionConfidenceTierLabel(resolvedConfidenceTier)} ({resolvedConfidenceTier})
+            </span>
+            {(dictionaryEntry || model.formulaNote) && (
+              <>
+                <span>·</span>
+                <span
+                  className="relative inline-flex items-center"
+                  onMouseEnter={() => setDictionaryOpen(true)}
+                  onMouseLeave={() => setDictionaryOpen(false)}
+                >
+                  <span
+                    tabIndex={0}
+                    aria-describedby={dictionaryOpen ? dictionaryTooltipId : undefined}
+                    data-chart-dictionary="true"
+                    onFocus={() => setDictionaryOpen(true)}
+                    onBlur={() => setDictionaryOpen(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setDictionaryOpen(false);
+                      } else if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setDictionaryOpen((v) => !v);
+                      }
+                    }}
+                    className="inline-flex cursor-help items-center gap-1 rounded border px-1.5 py-0.5 font-sans text-[10.5px] font-semibold"
+                    style={{
+                      borderColor: "color-mix(in srgb, var(--info) 34%, var(--line))",
+                      background: "color-mix(in srgb, var(--info) 8%, var(--surface-1))",
+                      color: "var(--info)",
+                    }}
+                  >
+                    <BookOpen size={11.5} strokeWidth={1.8} aria-hidden />
+                    <span>
+                      Sözlük: {dictionaryEntry ? `${dictionaryEntry.label} (${dictionaryEntry.decisionRef})` : "Formül & G02"}
+                    </span>
+                  </span>
+                  {dictionaryOpen && (
+                    <div
+                      id={dictionaryTooltipId}
+                      role="tooltip"
+                      data-chart-dictionary-card="true"
+                      className="chart-tooltip absolute left-0 top-full z-30 mt-1.5 w-[min(420px,88vw)] space-y-1 font-sans text-[11.5px] leading-snug"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b pb-1" style={{ borderColor: "var(--line)" }}>
+                        <strong style={{ color: "var(--text-1)" }}>
+                          Kanonik Sözlük · {dictionaryEntry ? dictionaryEntry.label : model.title}
+                        </strong>
+                        {dictionaryEntry && (
+                          <span className="font-mono text-[10px]" style={{ color: "var(--info)" }}>
+                            {dictionaryEntry.decisionRef}
+                          </span>
+                        )}
+                      </div>
+                      <div>
+                        <b style={{ color: "var(--text-2)" }}>Formül:</b>{" "}
+                        <span className="font-mono text-[11px]" style={{ color: "var(--text-1)" }}>
+                          {dictionaryEntry?.formula ?? model.formulaNote}
+                        </span>
+                      </div>
+                      <div>
+                        <b style={{ color: "var(--text-2)" }}>Kaynak:</b>{" "}
+                        <span style={{ color: "var(--text-2)" }}>
+                          {dictionaryEntry?.sqlOrEngineSource ?? model.sourceLabel} (kesim: {model.asOf})
+                        </span>
+                      </div>
+                      <div>
+                        <b style={{ color: "var(--text-2)" }}>Kur Kuralı:</b>{" "}
+                        <span style={{ color: "var(--text-2)" }}>
+                          {dictionaryEntry?.currencyPolicy ?? resolvedCurrencyBadge}
+                        </span>
+                      </div>
+                      <div>
+                        <b style={{ color: "var(--warn)" }}>Boş ≠ Sıfır (G02):</b>{" "}
+                        <span style={{ color: "var(--text-2)" }}>
+                          {dictionaryEntry?.nullVsZeroRule ??
+                            "Tutarı eksik (NULL) kayıtlar boşluk / TUTAR EKSİK olarak korunur; asla 0 olarak çizilmez veya toplanmaz."}
+                        </span>
+                      </div>
+                      {dictionaryEntry && (
+                        <div className="border-t pt-1 text-[10.5px]" style={{ borderColor: "var(--line-faint)", color: "var(--text-3)" }}>
+                          Onay: {dictionaryEntry.ownerRole}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -804,6 +1030,8 @@ export function AnalyticsChart({
             borderRadius: "var(--radius-md)",
           }}
           aria-label="Seçili dönem özeti"
+          data-testid="chart-period-summary"
+          data-chart-print-summary="true"
         >
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em]" style={{ color: "var(--text-3)" }}>
             {model.summaryMode === "sum" ? "Seçili dönem toplamı" : "Seçili dönem sonu"}
@@ -898,7 +1126,11 @@ export function AnalyticsChart({
             aria-label={chartSummary(view)}
             aria-describedby={summaryTextId}
             onPointerMove={handleSvgPointerMove}
-            onPointerLeave={() => setHoverIdx(null)}
+            onPointerLeave={(e) => {
+              if (typeof document !== "undefined" && document.activeElement === e.currentTarget) return;
+              setHoverIdx(null);
+            }}
+            onBlur={() => setHoverIdx(null)}
             onKeyDown={handleSvgKeyDown}
             onClick={() => handleSvgClick()}
           >
@@ -931,6 +1163,19 @@ export function AnalyticsChart({
               ))}
             </defs>
 
+            {/* Shaded Negative Cash / Deficit Territory below y = 0 */}
+            {domain.min < 0 && (
+              <rect
+                x={left}
+                y={Math.max(top, Math.min(H - bottom, zero))}
+                width={plotW}
+                height={Math.max(0, H - bottom - Math.max(top, Math.min(H - bottom, zero)))}
+                fill="var(--neg)"
+                opacity="0.065"
+                data-negative-zone="true"
+              />
+            )}
+
             {/* Horizontal Y-Axis Ticks & Gridlines */}
             {[0, 0.25, 0.5, 0.75, 1].map((tick) => {
               const value = domain.max - (domain.max - domain.min) * tick;
@@ -954,7 +1199,21 @@ export function AnalyticsChart({
 
             {/* Explicit y = 0 Baseline */}
             {domain.min <= 0 && domain.max >= 0 && (
-              <line x1={left} x2={W - right} y1={zero} y2={zero} stroke="var(--line-strong)" strokeWidth="1.25" />
+              <g data-zero-axis="true">
+                <line x1={left} x2={W - right} y1={zero} y2={zero} stroke="var(--line-strong)" strokeWidth="1.35" />
+                {domain.min < 0 && domain.max > 0 && (
+                  <text
+                    x={left - 8}
+                    y={zero + 3.5}
+                    textAnchor="end"
+                    fontSize="10.5"
+                    fontWeight="700"
+                    fill="var(--neg)"
+                  >
+                    0
+                  </text>
+                )}
+              </g>
             )}
 
             {/* Critical Threshold Reference Line */}
@@ -1001,33 +1260,42 @@ export function AnalyticsChart({
             {/* Data Series Renderers */}
             {kind === "bar" && model.preferredView === "stacked" ? (
               <StackedBars
+                model={view}
                 series={shown}
                 keys={keys}
+                pointMapBySeries={pointMapBySeries}
                 x={x}
                 y={y}
+                zero={zero}
                 plotW={plotW}
                 annotations={model.annotations ?? []}
                 currencyCode={model.currencyCode}
+                onNavigate={(href) => router.push(href)}
               />
             ) : (
               shown.map((series, index) =>
                 kind === "line" ? (
                   <LineSeries
                     key={series.id}
+                    model={view}
                     series={series}
                     keys={keys}
+                    pointMap={pointMapBySeries.get(series.id)}
                     x={x}
                     y={y}
                     zero={zero}
                     showArea={shown.length === 1}
                     hoverIdx={hoverIdx}
                     currencyCode={model.currencyCode}
+                    onNavigate={(href) => router.push(href)}
                   />
                 ) : (
                   <GroupedBars
                     key={series.id}
+                    model={view}
                     series={series}
                     keys={keys}
+                    pointMap={pointMapBySeries.get(series.id)}
                     seriesIndex={index}
                     seriesCount={shown.length}
                     x={x}
@@ -1035,17 +1303,16 @@ export function AnalyticsChart({
                     zero={zero}
                     plotW={plotW}
                     currencyCode={model.currencyCode}
+                    onNavigate={(href) => router.push(href)}
                   />
                 ),
               )
             )}
 
-            {/* X-Axis Labels */}
-            {keys.map((key, index) => {
-              const step = Math.max(1, Math.ceil(keys.length / maxXTicks));
-              if (index % step !== 0 && index !== keys.length - 1) return null;
-              if (index === keys.length - 1 && keys.length > 3 && (keys.length - 1) % step < step * 0.45) return null;
-              const rawLabel = shown.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key;
+            {/* X-Axis Labels (strict minimum pixel gap — 0 overlap on 365+ daily / 200+ categorical series) */}
+            {renderedXTicks.map((index) => {
+              const key = keys[index]!;
+              const rawLabel = labelByKey.get(key) ?? key;
               return (
                 <text
                   key={key}
@@ -1055,21 +1322,23 @@ export function AnalyticsChart({
                   fontSize="11"
                   fontWeight="500"
                   fill="var(--text-3)"
+                  data-x-tick={key}
                 >
-                  {rawLabel.length > 14 ? rawLabel.slice(0, 12) + "…" : rawLabel}
+                  {rawLabel.length > 13 ? rawLabel.slice(0, 11) + "…" : rawLabel}
                 </text>
               );
             })}
           </svg>
 
-          {/* GPU-Positioned Rich Glassmorphic Hover Card */}
+          {/* GPU-Positioned Rich Hover & Keyboard Tooltip Card */}
           {hoverIdx != null && hoveredRows.length > 0 && (
             <div
-              className="chart-tooltip pointer-events-none absolute top-3 z-20 w-64"
+              className="chart-tooltip pointer-events-none absolute top-3 z-20 w-72"
+              data-testid="chart-tooltip"
               style={{
                 left: 0,
                 transform: `translate3d(${
-                  pointerX > containerWidth - 280 ? Math.max(8, pointerX - 268) : Math.min(containerWidth - 264, pointerX + 14)
+                  pointerX > containerWidth - 300 ? Math.max(8, pointerX - 294) : Math.min(containerWidth - 292, pointerX + 14)
                 }px, 0, 0)`,
               }}
               role="status"
@@ -1080,40 +1349,86 @@ export function AnalyticsChart({
                 </strong>
                 {hoveredRows.some((r) => r.href) && (
                   <span className="text-[10px] font-semibold" style={{ color: "var(--info)" }}>
-                    Tıkla → Detay
+                    Tıkla → Filtreli tablo
                   </span>
                 )}
               </div>
               <div className="space-y-1">
-                {hoveredRows.map((row) => (
-                  <div key={row.id} className="flex items-center justify-between gap-2 text-[12px]">
-                    <span className="flex min-w-0 items-center gap-1.5" style={{ color: "var(--text-2)" }}>
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-[2px]"
-                        style={{ background: FALLBACK_HEX[row.tone] }}
-                        aria-hidden
-                      />
-                      <span className="truncate">{row.label}</span>
-                      {row.isProjected && (
-                        <span
-                          className="rounded px-1 py-0.2 text-[9.5px] font-semibold"
-                          style={{ background: "var(--surface-2)", color: "var(--text-3)" }}
-                        >
-                          Proj.
+                {hoveredRows.map((row) => {
+                  const isNegative = row.value != null && row.value < 0;
+                  const isMissing = row.value == null;
+                  return (
+                    <div key={row.id} className="space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[12px]">
+                        <span className="flex min-w-0 items-center gap-1.5" style={{ color: "var(--text-2)" }}>
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-[2px]"
+                            style={{ background: isNegative ? "var(--neg)" : FALLBACK_HEX[row.tone] }}
+                            aria-hidden
+                          />
+                          <span className="truncate">{row.label}</span>
+                          {row.isProjected && (
+                            <span
+                              className="rounded px-1 py-0.2 text-[9.5px] font-semibold"
+                              style={{ background: "var(--surface-2)", color: "var(--text-3)" }}
+                            >
+                              Proj.
+                            </span>
+                          )}
                         </span>
+                        <strong
+                          className="shrink-0 font-bold tabular-nums"
+                          style={{ color: isMissing ? "var(--warn)" : isNegative ? "var(--neg)" : COLORS[row.tone] }}
+                        >
+                          {formatChartValue(row.value, row.format, model.currencyCode)}
+                        </strong>
+                      </div>
+                      {isMissing && (
+                        <div className="text-[10px] font-medium" style={{ color: "var(--warn)" }}>
+                          TUTAR EKSİK — hesaba 0 olarak katılmaz
+                        </div>
                       )}
-                    </span>
-                    <strong className="shrink-0 font-bold tabular-nums" style={{ color: COLORS[row.tone] }}>
-                      {formatChartValue(row.value, row.format, model.currencyCode)}
-                    </strong>
-                  </div>
-                ))}
+                      {isNegative && (
+                        <div className="text-[10px] font-medium" style={{ color: "var(--neg)" }}>
+                          0 ekseni altı — negatif tutar / nakit açığı
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              {hoveredRows[0]?.statusReason && (
-                <div className="mt-1.5 border-t pt-1 text-[10.5px]" style={{ borderColor: "var(--line-faint)", color: "var(--text-3)" }}>
-                  {hoveredRows[0].statusReason}
-                </div>
-              )}
+              {(() => {
+                const hoveredUnknownCount = hoveredRows.reduce(
+                  (acc, r) => acc + Number(r.meta?.unknownAmountCount ?? 0),
+                  0,
+                );
+                const hoveredForeignCount = hoveredRows.reduce(
+                  (acc, r) => acc + Number(r.meta?.foreignCurrencyCount ?? 0),
+                  0,
+                );
+                const anyKnownMissingInRow = hoveredRows.some((r) => r.value == null);
+                return (
+                  <div
+                    className="mt-1.5 space-y-0.5 border-t pt-1 text-[10.5px]"
+                    style={{ borderColor: "var(--line-faint)", color: "var(--text-3)" }}
+                  >
+                    {hoveredRows[0]?.statusReason && <div>{hoveredRows[0].statusReason}</div>}
+                    {!anyKnownMissingInRow && hoveredUnknownCount > 0 && (
+                      <div style={{ color: "var(--warn)" }}>
+                        +{hoveredUnknownCount} kayıt TUTAR EKSİK — hesaba 0 olarak katılmaz
+                      </div>
+                    )}
+                    <div>
+                      Kur: {resolvedCurrencyBadge}
+                      {hoveredForeignCount > 0 ? ` · ${hoveredForeignCount} dövizli kalem ayrı` : ""}
+                      {(model.unconvertibleCount ?? 0) > 0 ? ` · ${model.unconvertibleCount} kursuz döviz hariç` : ""}
+                    </div>
+                    <div className="font-mono text-[10px]">
+                      Kaynak: {model.sourceLabel} · Tazelik (asOf): {model.asOf}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -1157,10 +1472,30 @@ export function AnalyticsChart({
       )}
 
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-        <details>
+        <details data-chart-data-disclosure="true">
           <summary className="cursor-pointer text-[12px] font-semibold" style={{ color: "var(--info)" }}>
             Erişilebilir veri tablosu
           </summary>
+          {(dictionaryEntry || model.formulaNote) && (
+            <div
+              className="mt-2 rounded border px-3 py-2 text-[11.5px] leading-snug"
+              style={{
+                borderColor: "var(--line)",
+                background: "var(--surface-2)",
+                color: "var(--text-2)",
+              }}
+              data-chart-dictionary-disclosure="true"
+            >
+              <div>
+                <b>Formül ({dictionaryEntry ? dictionaryEntry.label : model.title}):</b>{" "}
+                <span className="font-mono">{dictionaryEntry?.formula ?? model.formulaNote}</span>
+              </div>
+              <div>
+                <b>Kur &amp; Boş≠Sıfır (G02):</b> {dictionaryEntry?.currencyPolicy ?? resolvedCurrencyBadge} ·{" "}
+                {dictionaryEntry?.nullVsZeroRule ?? "NULL değerler 0 sayılmaz (TUTAR EKSİK)."}
+              </div>
+            </div>
+          )}
           <AccessibleChartTable model={{ ...view, series: shown }} currencyCode={model.currencyCode} />
         </details>
         <p className="text-[11px]" style={{ color: "var(--text-3)" }}>
@@ -1196,29 +1531,45 @@ function tooltipText(series: ChartSeries, point: ChartPoint, currencyCode?: Char
 }
 
 function StackedBars({
+  model,
   series,
   keys,
+  pointMapBySeries,
   x,
   y,
+  zero,
   plotW,
   annotations,
   currencyCode,
+  onNavigate,
 }: {
+  model: ChartModel;
   series: ChartSeries[];
   keys: string[];
+  pointMapBySeries: Map<string, Map<string, ChartPoint>>;
   x: (index: number) => number;
   y: (value: number) => number;
+  zero: number;
   plotW: number;
   annotations: ChartModel["annotations"];
   currencyCode?: ChartModel["currencyCode"];
+  onNavigate: (href: string) => void;
 }) {
   const width = Math.max(5, Math.min(36, (plotW * 0.72) / Math.max(keys.length, 1)));
   return (
     <g>
       {keys.map((key, index) => {
         let cumulative = 0;
-        const points = series.map((item) => ({ series: item, point: item.points.find((point) => point.key === key) }));
-        const unknown = points.some(({ point }) => point?.value == null && Number(point?.meta?.unknownAmountCount ?? 0) > 0);
+        const points = series.map((item) => ({
+          series: item,
+          point: pointMapBySeries.get(item.id)?.get(key),
+        }));
+        const unknown = points.some(
+          ({ point }) => point != null && (point.value == null || Number(point.meta?.unknownAmountCount ?? 0) > 0),
+        );
+        const allZero =
+          points.some(({ point }) => point?.value === 0) &&
+          points.every(({ point }) => !point || point.value === 0);
         const annotation = annotations?.find((item) => item.pointKey === key);
         return (
           <g key={key}>
@@ -1232,8 +1583,20 @@ function StackedBars({
               const isProjected =
                 point.projectionKind === "projected" || item.projectionKind === "projected" || Boolean(item.dashed);
               const barH = Math.max(2, base - yy);
+              const resolvedHref = resolvePointDrillDownHref(model, item, point, { includeSeriesFilter: true });
               return (
-                <a key={item.id} href={point.href} tabIndex={0} aria-label={title}>
+                <a
+                  key={item.id}
+                  href={resolvedHref}
+                  tabIndex={0}
+                  aria-label={title}
+                  onClick={(e) => {
+                    if (!resolvedHref) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onNavigate(resolvedHref);
+                  }}
+                >
                   <rect
                     x={x(index) - width / 2}
                     y={yy}
@@ -1250,6 +1613,19 @@ function StackedBars({
                 </a>
               );
             })}
+            {allZero && (
+              <line
+                x1={x(index) - width / 2}
+                x2={x(index) + width / 2}
+                y1={zero}
+                y2={zero}
+                stroke="var(--info)"
+                strokeWidth="2.5"
+                data-zero-point={key}
+              >
+                <title>{`${key}: Ölçülmüş 0`}</title>
+              </line>
+            )}
             {unknown && (
               <rect
                 x={x(index) - width / 2}
@@ -1257,12 +1633,21 @@ function StackedBars({
                 width={width}
                 height="7"
                 fill="url(#unknown-hatch)"
+                data-null-gap={key}
               >
-                <title>Tutarı bilinmeyen kayıt var</title>
+                <title>TUTAR EKSİK — hesaba 0 olarak katılmaz</title>
               </rect>
             )}
             {annotation && (
-              <a href={annotation.href}>
+              <a
+                href={annotation.href}
+                onClick={(e) => {
+                  if (!annotation.href) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onNavigate(annotation.href);
+                }}
+              >
                 <path d={`M ${x(index)} ${Math.max(9, y(cumulative) - 13)} l -5 -8 h 10 z`} fill="var(--neg)">
                   <title>{annotation.label}</title>
                 </path>
@@ -1276,73 +1661,135 @@ function StackedBars({
 }
 
 function LineSeries({
+  model,
   series,
   keys,
+  pointMap,
   x,
   y,
   zero,
   showArea,
   hoverIdx,
   currencyCode,
+  onNavigate,
 }: {
+  model: ChartModel;
   series: ChartSeries;
   keys: string[];
+  pointMap?: Map<string, ChartPoint>;
   x: (index: number) => number;
   y: (value: number) => number;
   zero: number;
   showArea: boolean;
   hoverIdx: number | null;
   currencyCode?: ChartModel["currencyCode"];
+  onNavigate: (href: string) => void;
 }) {
-  const validCoords: Array<{ idx: number; px: number; py: number; point: ChartPoint }> = [];
+  type CoordItem = { idx: number; px: number; py: number; point: ChartPoint };
+  const segments: CoordItem[][] = [];
+  let currentSegment: CoordItem[] = [];
+  const validCoords: CoordItem[] = [];
+  const nullGapCoords: Array<{ key: string; px: number }> = [];
+
   keys.forEach((key, index) => {
-    const point = series.points.find((item) => item.key === key);
+    const point = pointMap ? pointMap.get(key) : series.points.find((item) => item.key === key);
     if (point?.value != null) {
-      validCoords.push({ idx: index, px: x(index), py: y(point.value), point });
+      const item: CoordItem = { idx: index, px: x(index), py: y(point.value), point };
+      currentSegment.push(item);
+      validCoords.push(item);
+    } else {
+      if (currentSegment.length > 0) {
+        segments.push(currentSegment);
+        currentSegment = [];
+      }
+      nullGapCoords.push({ key, px: x(index) });
     }
   });
+  if (currentSegment.length > 0) {
+    segments.push(currentSegment);
+  }
 
   const isSeriesProjected = series.projectionKind === "projected" || Boolean(series.dashed);
-  const polyPoints = validCoords.map((c) => `${c.px},${c.py}`).join(" ");
-  const areaPath =
-    showArea && validCoords.length >= 2
-      ? `M ${validCoords[0].px} ${zero} ` +
-        validCoords.map((c) => `L ${c.px} ${c.py}`).join(" ") +
-        ` L ${validCoords[validCoords.length - 1].px} ${zero} Z`
-      : null;
 
   return (
     <g>
-      {areaPath && (
-        <path
-          d={areaPath}
-          fill={isSeriesProjected ? `url(#projected-hatch-${series.tone})` : `url(#area-grad-${series.tone})`}
-        />
-      )}
-      {validCoords.length >= 2 && (
-        <polyline
-          points={polyPoints}
-          fill="none"
-          stroke={COLORS[series.tone]}
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeDasharray={isSeriesProjected ? "6 4" : undefined}
-        />
-      )}
+      {showArea &&
+        segments
+          .filter((seg) => seg.length >= 2)
+          .map((seg, sIdx) => {
+            const areaPath =
+              `M ${seg[0]!.px} ${zero} ` +
+              seg.map((c) => `L ${c.px} ${c.py}`).join(" ") +
+              ` L ${seg[seg.length - 1]!.px} ${zero} Z`;
+            return (
+              <path
+                key={`area-${sIdx}`}
+                d={areaPath}
+                fill={isSeriesProjected ? `url(#projected-hatch-${series.tone})` : `url(#area-grad-${series.tone})`}
+              />
+            );
+          })}
+      {segments
+        .filter((seg) => seg.length >= 2)
+        .map((seg, sIdx) => (
+          <polyline
+            key={`seg-${sIdx}`}
+            points={seg.map((c) => `${c.px},${c.py}`).join(" ")}
+            fill="none"
+            stroke={COLORS[series.tone]}
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeDasharray={isSeriesProjected ? "6 4" : undefined}
+          />
+        ))}
+      {nullGapCoords.map(({ key, px }) => (
+        <rect
+          key={`null-${key}`}
+          x={px - 4}
+          y={zero - 4}
+          width={8}
+          height={8}
+          rx={1.5}
+          fill="url(#unknown-hatch)"
+          stroke="var(--warn)"
+          strokeWidth={1}
+          strokeDasharray="2 1"
+          data-null-gap={key}
+        >
+          <title>{`${key} · ${series.label}: TUTAR EKSİK — hesaba 0 olarak katılmaz`}</title>
+        </rect>
+      ))}
       {validCoords.map(({ idx, px, py, point }) => {
         const title = tooltipText(series, point, currencyCode);
         const isPointProjected = point.projectionKind === "projected" || isSeriesProjected;
         const isHovered = hoverIdx === idx;
+        const isNegative = (point.value ?? 0) < 0;
+        const isZero = point.value === 0;
+        const strokeColor = isNegative ? "var(--neg)" : COLORS[series.tone];
+        const resolvedHref = resolvePointDrillDownHref(model, series, point, { includeSeriesFilter: false });
         return (
-          <a key={point.key} href={point.href} tabIndex={0} aria-label={title}>
+          <a
+            key={point.key}
+            href={resolvedHref}
+            tabIndex={0}
+            aria-label={title}
+            onClick={(e) => {
+              if (!resolvedHref) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onNavigate(resolvedHref);
+            }}
+          >
             <circle
               cx={px}
               cy={py}
               r={isHovered ? 5.5 : validCoords.length > 36 ? 2.8 : 4}
-              fill={isPointProjected ? "var(--surface-1)" : COLORS[series.tone]}
-              stroke={COLORS[series.tone]}
-              strokeWidth={isPointProjected || isHovered ? 2 : 0}
+              fill={isPointProjected ? "var(--surface-1)" : strokeColor}
+              stroke={strokeColor}
+              strokeWidth={isPointProjected || isHovered || isZero ? 2 : 0}
+              data-zero-point={isZero ? point.key : undefined}
+              data-negative-point={isNegative ? point.key : undefined}
             >
               <title>{title}</title>
             </circle>
@@ -1354,8 +1801,10 @@ function LineSeries({
 }
 
 function GroupedBars({
+  model,
   series,
   keys,
+  pointMap,
   seriesIndex,
   seriesCount,
   x,
@@ -1363,9 +1812,12 @@ function GroupedBars({
   zero,
   plotW,
   currencyCode,
+  onNavigate,
 }: {
+  model: ChartModel;
   series: ChartSeries;
   keys: string[];
+  pointMap?: Map<string, ChartPoint>;
   seriesIndex: number;
   seriesCount: number;
   x: (index: number) => number;
@@ -1373,29 +1825,66 @@ function GroupedBars({
   zero: number;
   plotW: number;
   currencyCode?: ChartModel["currencyCode"];
+  onNavigate: (href: string) => void;
 }) {
   const width = Math.max(4, Math.min(28, (plotW * 0.72) / Math.max(keys.length, 1) / Math.max(seriesCount, 1)));
   return (
     <g>
       {keys.map((key, index) => {
-        const point = series.points.find((item) => item.key === key);
-        if (point?.value == null) return null;
+        const point = pointMap ? pointMap.get(key) : series.points.find((item) => item.key === key);
+        const barX = x(index) - (seriesCount * width) / 2 + seriesIndex * width;
+        const barW = Math.max(3.5, width - 2);
+        if (!point || point.value == null) {
+          return (
+            <rect
+              key={`null-${key}`}
+              x={barX}
+              y={zero - 6}
+              width={barW}
+              height={6}
+              rx={1}
+              fill="url(#unknown-hatch)"
+              stroke="var(--warn)"
+              strokeWidth={0.8}
+              data-null-gap={key}
+            >
+              <title>{`${key} · ${series.label}: TUTAR EKSİK — hesaba 0 olarak katılmaz`}</title>
+            </rect>
+          );
+        }
         const yy = y(point.value);
         const title = tooltipText(series, point, currencyCode);
         const isProjected =
           point.projectionKind === "projected" || series.projectionKind === "projected" || Boolean(series.dashed);
+        const isZero = point.value === 0;
+        const isNegative = point.value < 0;
+        const fillTone = isNegative && series.tone !== "negative" ? "var(--neg)" : COLORS[series.tone];
+        const resolvedHref = resolvePointDrillDownHref(model, series, point, { includeSeriesFilter: seriesCount > 1 });
         return (
-          <a key={key} href={point.href} tabIndex={0} aria-label={title}>
+          <a
+            key={key}
+            href={resolvedHref}
+            tabIndex={0}
+            aria-label={title}
+            onClick={(e) => {
+              if (!resolvedHref) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onNavigate(resolvedHref);
+            }}
+          >
             <rect
-              x={x(index) - (seriesCount * width) / 2 + seriesIndex * width}
-              y={Math.min(yy, zero)}
-              width={Math.max(3.5, width - 2)}
-              height={Math.max(Math.abs(zero - yy), point.value === 0 ? 0 : 2)}
+              x={barX}
+              y={isZero ? zero - 1.25 : Math.min(yy, zero)}
+              width={barW}
+              height={isZero ? 2.5 : Math.max(Math.abs(zero - yy), 2)}
               rx={1.5}
-              fill={isProjected ? `url(#projected-hatch-${series.tone})` : COLORS[series.tone]}
-              stroke={isProjected ? COLORS[series.tone] : "none"}
+              fill={isProjected ? `url(#projected-hatch-${series.tone})` : fillTone}
+              stroke={isProjected ? fillTone : "none"}
               strokeWidth={isProjected ? 1.15 : 0}
               strokeDasharray={isProjected ? "3 2" : undefined}
+              data-zero-point={isZero ? key : undefined}
+              data-negative-point={isNegative ? key : undefined}
             >
               <title>{title}</title>
             </rect>
@@ -1412,10 +1901,11 @@ function computeSeriesAccessibilityStats(
   summaryMode?: ChartModel["summaryMode"],
   currencyCode?: ChartModel["currencyCode"],
 ) {
+  const byKey = new Map(series.points.map((p) => [p.key, p] as const));
   const knownValues: number[] = [];
   let missingCount = 0;
   for (const key of keys) {
-    const pt = series.points.find((item) => item.key === key);
+    const pt = byKey.get(key);
     if (!pt || pt.value == null || !Number.isFinite(pt.value)) {
       missingCount += 1;
       const metaMissing = Number(pt?.meta?.unknownAmountCount ?? 0);
@@ -1431,7 +1921,7 @@ function computeSeriesAccessibilityStats(
       ? null
       : summaryMode === "endpoint"
         ? knownValues[knownValues.length - 1]
-        : knownValues.reduce((acc, v) => acc + v, 0);
+        : sumSeriesValues(knownValues, series.format);
   const minVal = knownValues.length > 0 ? Math.min(...knownValues) : null;
   const maxVal = knownValues.length > 0 ? Math.max(...knownValues) : null;
 
@@ -1454,6 +1944,16 @@ function AccessibleChartTable({
   srOnly?: boolean;
 }) {
   const keys = [...new Set(model.series.flatMap((series) => series.points.map((point) => point.key)))].sort();
+  const labelByKey = new Map<string, string>();
+  const pointBySeries = new Map<string, Map<string, ChartPoint>>();
+  for (const s of model.series) {
+    const inner = new Map<string, ChartPoint>();
+    for (const p of s.points) {
+      inner.set(p.key, p);
+      if (!labelByKey.has(p.key)) labelByKey.set(p.key, p.label);
+    }
+    pointBySeries.set(s.id, inner);
+  }
   const tableEl = (
     <table
       className={srOnly ? "sr-only" : "w-full text-xs"}
@@ -1475,11 +1975,9 @@ function AccessibleChartTable({
       <tbody>
         {keys.map((key) => (
           <tr key={key} className="border-t border-line-faint">
-            <td className="py-1.5">
-              {model.series.flatMap((series) => series.points).find((point) => point.key === key)?.label ?? key}
-            </td>
+            <td className="py-1.5">{labelByKey.get(key) ?? key}</td>
             {model.series.map((series) => {
-              const point = series.points.find((item) => item.key === key);
+              const point = pointBySeries.get(series.id)?.get(key);
               const val = point?.value ?? null;
               const unknownExtra = Number(point?.meta?.unknownAmountCount ?? 0);
               return (
