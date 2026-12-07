@@ -1,3 +1,11 @@
+import {
+  can,
+  canSeeRoute,
+  isKioskRole,
+  isKnownAppRole,
+  type AppRole,
+} from "@/lib/authz/matrix";
+
 export const EDITORIAL_LINEN_TEXTURE = "/textures/editorial-linen-cream.webp" as const;
 export const ARCHIVAL_PARCHMENT_TILE = "/textures/archival-parchment-tile.webp" as const;
 
@@ -27,15 +35,15 @@ export const LIFECYCLE_STAGES: readonly LifecycleStageSpec[] = [
     step: 1,
     shortLabel: "1 · Veri Girişi",
     label: "Veri Girişi & İçe Aktarım",
-    href: "/data/imports",
-    description: "Excel çalışma kitabı, banka ekstresi, e-Fatura ve açık bankacılık akışlarını içeri alın.",
+    href: "/data",
+    description: "Excel çalışma kitabı (V2), banka ekstresi, e-Fatura ve açık bankacılık akışlarını içeri alın.",
   },
   {
     step: 2,
     shortLabel: "2 · Mutabakat & Güven",
-    label: "Mutabakat & Karar Güveni",
+    label: "İnceleme, Onay & Mutabakat",
     href: "/data/reconciliation",
-    description: "4-yönlü alt-defter bakiyelerini TDHP yönetim defteri, yasal mizan ve inceleme kuyruğuyla doğrulayın.",
+    description: "İnceleme ve onay kuyruğunu karara bağlayın; 4-yönlü alt-defterleri TDHP mizanla doğrulayın.",
   },
   {
     step: 3,
@@ -53,10 +61,10 @@ export const LIFECYCLE_STAGES: readonly LifecycleStageSpec[] = [
   },
   {
     step: 5,
-    shortLabel: "5 · CFO Raporu & Kontrol",
-    label: "CFO Raporu & Dönem Kapanışı",
-    href: "/insights/briefing",
-    description: "Kanıtlı CFO brifingi, iç kontrol denetimi ve dönem kapanışı güvencesini tamamlayın.",
+    shortLabel: "5 · Aksiyon & CFO Raporu",
+    label: "Aksiyon Görevleri, CFO Raporu & Kapanış",
+    href: "/insights/reports",
+    description: "Aksiyon görevlerini kapatın, kanıtlı CFO raporunu dışa aktarın ve dönem kapanışını tamamlayın.",
   },
 ] as const;
 
@@ -194,9 +202,9 @@ export const MODULE_FRAMING: Record<CanonicalModuleKey, ModuleFramingSpec> = {
     prefixes: ["/data", "/imports", "/data-quality", "/assumptions"],
     artworkSrc: "/visuals/data-archive-hero.webp",
     lifecycleStage: 1,
-    lifecycleLabel: "Veri Girişi & Mutabakat",
+    lifecycleLabel: "Veri Girişi, Onay & Mutabakat",
     quickActions: [
-      { href: "/data/imports", label: "Excel yükle" },
+      { href: "/data/imports/v2", label: "Standart aktarım (V2)" },
       { href: "/data/reconciliation", label: "Mutabakat" },
     ],
   },
@@ -283,4 +291,36 @@ export function resolveModuleFraming(input: {
   }
 
   return MODULE_FRAMING.overview;
+}
+
+const FRAMING_WRITE_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  "/payments/new": "payments",
+  "/finance/checks/new": "checks",
+  "/finance/loans/new": "loans",
+  "/insights/reports": "reports",
+});
+
+/**
+ * Filters module quick actions by both route visibility (`canSeeRoute`) and write capability (`can`)
+ * so read-only / approver / kiosk sessions never see dead-end creation links.
+ */
+export function quickActionsForModule(
+  role: AppRole | string,
+  key: CanonicalModuleKey,
+): ModuleQuickAction[] {
+  if (isKioskRole(role)) {
+    return key === "production"
+      ? [{ href: "/production/kiosk", label: "Atölye Kiosk (QR)" }]
+      : [];
+  }
+  if (!isKnownAppRole(role)) {
+    return [];
+  }
+  return MODULE_FRAMING[key].quickActions.filter((action) => {
+    const clean = action.href.split("?")[0] || "/";
+    if (!canSeeRoute(role, clean)) return false;
+    const writeTable = FRAMING_WRITE_ENTITIES[clean];
+    if (writeTable && !can(role, writeTable, "insert")) return false;
+    return true;
+  });
 }

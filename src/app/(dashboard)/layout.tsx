@@ -8,8 +8,9 @@ import { NavigationFeedbackProvider } from "@/components/ui/navigation-feedback"
 import { AppSidebar, type NavItem } from "@/components/ui/nav";
 import { AppToaster, FlashToaster } from "@/components/ui/primitives/toast";
 import { ViewComfortBar } from "@/components/ui/view-comfort-bar";
+import Link from "@/components/ui/app-link";
 import { requireSession } from "@/lib/auth";
-import { ROLE_LABEL, can, canSeeRoute, navigationFor } from "@/lib/authz/matrix";
+import { isKioskRole, isKnownAppRole, roleLabelFor } from "@/lib/authz/matrix";
 import {
   listRecentMentionNotifications,
   resolveCommentTargetHref,
@@ -17,7 +18,11 @@ import {
 import { getPool } from "@/lib/db";
 import { getActiveEntityScope } from "@/lib/entities/engine";
 import {
+  WRITE_ONLY_ROUTE_ENTITIES,
   buildCommandPaletteItems,
+  canNavigateToMenuHref,
+  quickActionsFor,
+  sidebarNavigationFor,
   type PaletteCommandItem,
 } from "@/lib/navigation/intent-index";
 
@@ -38,51 +43,47 @@ const NAV: NavItem[] = [
   { href: "/system", label: "Sistem", description: "Durum, güvenlik ve denetim", icon: "system", aliases: ["/admin", "/phases"] },
 ];
 
-const QUICK_ACTIONS: Array<NavItem & { writeEntity?: Parameters<typeof can>[1] }> = [
+const QUICK_ACTIONS: Array<NavItem & { writeEntity?: string }> = [
   { href: "/payments/new", label: "Yeni ödeme ekle", description: "Ödemeler · hızlı işlem", icon: "payments", writeEntity: "payments" },
   { href: "/insights/reports", label: "Rapor oluştur", description: "İçgörüler · hızlı işlem", icon: "insights", writeEntity: "reports" },
-  { href: "/data/imports", label: "Excel yükle", description: "Veri Merkezi · hızlı işlem", icon: "data", writeEntity: "source_workbooks" },
+  { href: "/data/imports/v2", label: "Excel yükle (V2)", description: "Veri Merkezi · hızlı işlem", icon: "data", writeEntity: "source_workbooks" },
 ];
 
-const WRITE_ONLY_ROUTE_ENTITIES: Partial<Record<string, Parameters<typeof can>[1]>> = {
-  "/payments/new": "payments",
-  "/finance/checks/new": "checks",
-  "/finance/loans/new": "loans",
-};
+export { WRITE_ONLY_ROUTE_ENTITIES };
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const session = await requireSession();
+  const kioskOnly = isKioskRole(session.role) || !isKnownAppRole(session.role);
   const pool = getPool();
   const cookieStore = await cookies();
   const locale: ExecutiveLocale =
     cookieStore.get("mas_locale")?.value === "en" ? "en" : "tr";
 
-  const [entityScope, rawMentions] = await Promise.all([
-    getActiveEntityScope(pool),
-    listRecentMentionNotifications(pool, session.username, 8),
-  ]);
+  const [entityScope, rawMentions] = kioskOnly
+    ? [null, []]
+    : await Promise.all([
+        getActiveEntityScope(pool),
+        listRecentMentionNotifications(pool, session.username, 8),
+      ]);
 
-  const mentions = rawMentions.map((m) => ({
-    ...m,
-    targetHref:
-      m.entityTable === "control_review"
-        ? "/system/controls"
-        : resolveCommentTargetHref(m.entityTable, m.entityId),
-  }));
+  const mentions = rawMentions
+    .map((m) => ({
+      ...m,
+      targetHref:
+        m.entityTable === "control_review"
+          ? "/system/controls"
+          : resolveCommentTargetHref(m.entityTable, m.entityId),
+    }))
+    .filter((m) => canNavigateToMenuHref(session.role, m.targetHref));
 
-  const nav = navigationFor(session.role, NAV);
-  const allowedQuickActions: NavItem[] = QUICK_ACTIONS
-    .filter((a) => canSeeRoute(session.role, a.href) && (!a.writeEntity || can(session.role, a.writeEntity, "insert")))
-    .map((a) => ({ href: a.href, label: a.label, description: a.description, icon: a.icon }));
-
-  const indexedRoutes = buildCommandPaletteItems(session.role).filter((item) => {
-    const writeEntity = WRITE_ONLY_ROUTE_ENTITIES[item.href];
-    return !writeEntity || can(session.role, writeEntity, "insert");
-  });
+  const nav = sidebarNavigationFor(session.role, NAV);
+  const allowedQuickActions = quickActionsFor(session.role, QUICK_ACTIONS);
+  const indexedRoutes = buildCommandPaletteItems(session.role);
 
   const seenHrefs = new Set<string>();
   const paletteItems: Array<NavItem & Partial<PaletteCommandItem>> = [];
   for (const item of [...indexedRoutes, ...allowedQuickActions, ...nav]) {
+    if (!canNavigateToMenuHref(session.role, item.href)) continue;
     if (seenHrefs.has(item.href)) continue;
     seenHrefs.add(item.href);
     paletteItems.push(item);
@@ -95,17 +96,37 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           items={nav}
           gate={true}
           logoutAction={logoutAction}
-          user={{ displayName: session.displayName, roleLabel: ROLE_LABEL[session.role] }}
+          user={{ displayName: session.displayName, roleLabel: roleLabelFor(session.role) }}
         />
         <div className="workspace-shell">
           <header className="workspace-bar">
             <div className="flex min-w-0 items-center gap-2">
-              <EntitySwitcher scope={entityScope} />
+              {!kioskOnly && entityScope && (
+                <>
+                  <EntitySwitcher scope={entityScope} />
+                  <div className="hidden items-center gap-1.5 lg:flex">
+                    <Link
+                      href="/data"
+                      data-testid="workspace-workflow-hub-link"
+                      className="rounded-[var(--radius-control)] border border-line bg-surface-1 px-2 py-0.5 font-mono text-[10.5px] font-medium text-tone-2 transition-colors hover:bg-surface-2"
+                    >
+                      {locale === "en" ? "6-Step Flow" : "6 Adım Akışı"}
+                    </Link>
+                    <Link
+                      href="/data/sources"
+                      data-testid="workspace-provenance-link"
+                      className="rounded-[var(--radius-control)] border border-line bg-surface-1 px-2 py-0.5 font-mono text-[10.5px] font-medium text-tone-2 transition-colors hover:bg-surface-2"
+                    >
+                      {locale === "en" ? "Source Trail" : "Kaynak İzi"}
+                    </Link>
+                  </div>
+                </>
+              )}
             </div>
             <div className="workspace-status">
               <CommandPaletteTrigger items={paletteItems} />
               <ViewComfortBar />
-              <HeaderCollabBar mentions={mentions} locale={locale} />
+              {!kioskOnly && <HeaderCollabBar mentions={mentions} locale={locale} />}
               <span
                 className="hidden 2xl:inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-1 px-2.5 py-1 font-mono text-[10.5px] font-medium text-tone-2"
               >

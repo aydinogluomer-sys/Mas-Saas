@@ -11,7 +11,7 @@
 // RLS STAYS EXACTLY AS IT IS. This is an agreeing server-render layer in front of PostgreSQL RLS,
 // never a replacement for it.
 
-import { APP_ROLES, ROLE_LABEL, canSeeRoute, type AppRole } from "./matrix";
+import { APP_ROLES, ROLE_LABEL, canSeeRoute, roleLabelFor, type AppRole } from "./matrix";
 
 /**
  * Every `page.tsx` route under `src/app/(dashboard)` (80/80).
@@ -129,7 +129,7 @@ export function rolesAllowedOn(href: string): AppRole[] {
 export function accessDeniedMessage(role: AppRole, href: string): string {
   const allowed = rolesAllowedOn(href).map((r) => ROLE_LABEL[r]).join(", ");
   return (
-    `Bu sayfaya erişim yetkiniz yok. Oturumunuz «${ROLE_LABEL[role]}» katmanında; ` +
+    `Bu sayfaya erişim yetkiniz yok. Oturumunuz «${roleLabelFor(role)}» katmanında; ` +
     `bu ekran ${allowed || "hiçbir katman"} için ayrılmış. Erişim gerekiyorsa bir yöneticiden isteyin.`
   );
 }

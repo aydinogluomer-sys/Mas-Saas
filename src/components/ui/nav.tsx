@@ -92,6 +92,21 @@ export function AppSidebar({
     };
   }, []);
 
+  const isKioskOnly =
+    items.length > 0 && items.every((item) => item.href === "/production/kiosk");
+  const section1Items = items.filter(
+    (item) =>
+      item.icon === "overview" || item.icon === "payments" || item.icon === "cashflow",
+  );
+  const section2Items = items.filter(
+    (item) =>
+      item.icon === "finance" || item.icon === "production" || item.icon === "scenarios",
+  );
+  const section3Items = items.filter(
+    (item) =>
+      item.icon === "insights" || item.icon === "data" || item.icon === "system",
+  );
+
   return (
     <>
       <button className="mobile-menu-button" onClick={() => setMobileOpen(true)} aria-label="Ana menüyü aç">
@@ -106,15 +121,17 @@ export function AppSidebar({
           {!collapsed && (
             <div>
               <div className="brand-title">MAS Nakit Radar</div>
-              <div className="brand-subtitle">Finans operasyon merkezi</div>
+              <div className="brand-subtitle">
+                {isKioskOnly ? "Atölye iş emri istasyonu" : "Finans operasyon merkezi"}
+              </div>
             </div>
           )}
         </div>
         <nav className="sidebar-nav" aria-label="Ana çalışma alanları">
-          {items.slice(0, 3).length > 0 && (
+          {section1Items.length > 0 && (
             <>
               {!collapsed && <div className="sidebar-section-label">01 · Günlük Nakit & İcra</div>}
-              {items.slice(0, 3).map((item) => (
+              {section1Items.map((item) => (
                 <SidebarLink
                   key={item.href}
                   item={item}
@@ -125,14 +142,16 @@ export function AppSidebar({
               ))}
             </>
           )}
-          {items.slice(3, 6).length > 0 && (
+          {section2Items.length > 0 && (
             <>
               {!collapsed && (
-                <div className="sidebar-section-label sidebar-section-break">
-                  02 · Bilanço, Üretim & Stres
+                <div
+                  className={`sidebar-section-label ${section1Items.length > 0 ? "sidebar-section-break" : ""}`}
+                >
+                  {isKioskOnly ? "Atölye Operasyonları" : "02 · Bilanço, Üretim & Stres"}
                 </div>
               )}
-              {items.slice(3, 6).map((item) => (
+              {section2Items.map((item) => (
                 <SidebarLink
                   key={item.href}
                   item={item}
@@ -143,14 +162,16 @@ export function AppSidebar({
               ))}
             </>
           )}
-          {items.slice(6).length > 0 && (
+          {section3Items.length > 0 && (
             <>
               {!collapsed && (
-                <div className="sidebar-section-label sidebar-section-break">
+                <div
+                  className={`sidebar-section-label ${section1Items.length > 0 || section2Items.length > 0 ? "sidebar-section-break" : ""}`}
+                >
                   03 · Zeka, Veri & Denetim
                 </div>
               )}
-              {items.slice(6).map((item) => (
+              {section3Items.map((item) => (
                 <SidebarLink
                   key={item.href}
                   item={item}

@@ -56,6 +56,12 @@ export function ModuleFrame({
   const longestMatch = Math.max(0, ...tabs.map((tab) => matchLength(tab)));
   const isTabActive = (tab: ModuleTab) =>
     longestMatch > 0 && matchLength(tab) === longestMatch;
+  const activeTab = tabs.find((tab) => isTabActive(tab)) ?? null;
+  const isOnExactTab = tabs.some(
+    (tab) =>
+      activePathname === tab.href || (tab.aliases ?? []).includes(activePathname),
+  );
+  const detailBackTab = !isOnExactTab && activeTab ? activeTab : null;
 
   const hasGroups = tabs.some((tab) => Boolean(tab.group));
   const groupedTabs: Array<{ group: string; items: ModuleTab[] }> = [];
@@ -112,7 +118,20 @@ export function ModuleFrame({
             <h1>{title}</h1>
             {description ? <p>{description}</p> : null}
           </div>
-          {action && <div className="module-heading-action">{action}</div>}
+          {(detailBackTab || action) && (
+            <div className="module-heading-action flex flex-wrap items-center gap-2">
+              {detailBackTab && (
+                <Link
+                  href={detailBackTab.href}
+                  data-testid="module-detail-backlink"
+                  className="button-ghost px-2.5 py-1 font-mono text-[11px]"
+                >
+                  ← {detailBackTab.label}
+                </Link>
+              )}
+              {action}
+            </div>
+          )}
         </div>
 
         {hasGroups ? (

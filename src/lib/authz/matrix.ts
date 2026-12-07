@@ -24,6 +24,18 @@ export const APP_ROLES = [
 ] as const;
 export type AppRole = (typeof APP_ROLES)[number];
 
+export const KIOSK_ROLE = "kiosk_operator" as const;
+export type KioskRole = typeof KIOSK_ROLE;
+export type AnySessionRole = AppRole | KioskRole;
+
+export function isKnownAppRole(role: unknown): role is AppRole {
+  return typeof role === "string" && (APP_ROLES as readonly string[]).includes(role);
+}
+
+export function isKioskRole(role: unknown): role is KioskRole {
+  return role === KIOSK_ROLE;
+}
+
 export const ACTIONS = ["select", "insert", "update", "delete"] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -61,6 +73,12 @@ export const ROLE_LABEL: Record<AppRole, string> = {
   finance_manager: "finans yöneticisi",
   admin: "yönetici",
 };
+
+export function roleLabelFor(role: AppRole | string): string {
+  if (isKnownAppRole(role)) return ROLE_LABEL[role];
+  if (isKioskRole(role)) return "kiosk operatörü";
+  return "yetkisiz oturum";
+}
 
 const ALL: Action[] = ["select", "insert", "update", "delete"];
 const READ: Action[] = ["select"];
@@ -317,6 +335,7 @@ export const OWNER_SCOPED_TABLES = [
 
 /** Does this tier may run this command on this table? */
 export function can(role: AppRole, table: string, action: Action): boolean {
+  if (!isKnownAppRole(role)) return false;
   const cls = TABLE_CLASS[table];
   if (cls === undefined) return false;
   return CLASS_MATRIX[cls][role].includes(action);
@@ -367,9 +386,12 @@ const MODULE_MIN_TIER: Record<string, AppRole[]> = {
   "/system": ["finance_manager", "admin"],
 };
 
-/** Whether this tier may see the given navigation module. Unknown modules stay visible. */
+/** Whether this tier may see the given navigation module. Unknown modules stay visible for known financial tiers; non-matrix / kiosk roles fail closed. */
 export function canSeeModule(role: AppRole, href: string): boolean {
-  const allowed = MODULE_MIN_TIER[href];
+  const cleanHref = href.split("?")[0] || "/";
+  if (isKioskRole(role)) return cleanHref === "/production/kiosk";
+  if (!isKnownAppRole(role)) return false;
+  const allowed = MODULE_MIN_TIER[cleanHref];
   return allowed === undefined ? true : allowed.includes(role);
 }
 
@@ -391,11 +413,15 @@ const ROUTE_MIN_TIER: Record<string, AppRole[]> = {
 };
 
 export function canSeeRoute(role: AppRole, href: string): boolean {
-  const explicit = ROUTE_MIN_TIER[href];
+  const cleanHref = href.split("?")[0] || "/";
+  if (isKioskRole(role)) return cleanHref === "/production/kiosk";
+  if (!isKnownAppRole(role)) return false;
+
+  const explicit = ROUTE_MIN_TIER[cleanHref];
   if (explicit !== undefined) return explicit.includes(role);
 
   const modules = Object.keys(MODULE_MIN_TIER)
-    .filter((m) => href === m || href.startsWith(`${m}/`))
+    .filter((m) => cleanHref === m || cleanHref.startsWith(`${m}/`))
     .sort((a, b) => b.length - a.length);
   if (modules.length > 0) return canSeeModule(role, modules[0]);
   return true;

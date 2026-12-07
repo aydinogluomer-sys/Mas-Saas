@@ -43,7 +43,11 @@ import {
 } from "@/lib/home/overview-snapshot";
 import { decisionConfidenceTier } from "@/lib/metrics/kpi-dictionary";
 import { decimal, money, sumMoney } from "@/lib/money";
-import { OPERATIONAL_INTENTS } from "@/lib/navigation/intent-index";
+import {
+  OPERATIONAL_INTENTS,
+  canNavigateToMenuHref,
+} from "@/lib/navigation/intent-index";
+import { buildOperationalBackbone } from "@/lib/navigation/workflow-backbone";
 import { istanbulDateISO } from "@/lib/reports/rules";
 
 export const dynamic = "force-dynamic";
@@ -64,39 +68,6 @@ const WIDGET_BADGE_TONE: Record<"pos" | "neutral" | "warn" | "neg", Tone> = {
 
 const addDaysIso = (iso: string, days: number) =>
   new Date(Date.parse(iso) + days * 86_400_000).toISOString().slice(0, 10);
-
-const EMPTY_MODULES = [
-  {
-    href: "/data/imports",
-    title: "1. Excel & Banka Yükle",
-    desc: "Çalışma kitabı, banka ekstresi ve ham hücre kanıtı korunur.",
-  },
-  {
-    href: "/finance/treasury",
-    title: "2. Kasa & Banka Tanımla",
-    desc: "TRY, USD ve EUR hesap açılışlarını ve limitleri girin.",
-  },
-  {
-    href: "/finance/invoices",
-    title: "3. Fatura & Cari Kayıtlar",
-    desc: "Satış/alış faturaları, e-Fatura XML ve yaşlandırma.",
-  },
-  {
-    href: "/payments",
-    title: "4. Ödeme Radarı",
-    desc: "Bugün, 7 gün, geciken ve eksik tutarlı yükümlülükler.",
-  },
-  {
-    href: "/cashflow",
-    title: "5. 13H Nakit Projeksiyonu",
-    desc: "Runway, ilk negatif hafta/ay ve stres senaryoları.",
-  },
-  {
-    href: "/insights/ask",
-    title: "6. Kanıtlı CFO Asistanı",
-    desc: "Karar soruları kaynak hücre ve tablo kanıtıyla yanıtlanır.",
-  },
-];
 
 function EntityScopeBadge({ scope }: { scope: ActiveEntityScope }) {
   if (scope.mode === "entity" && scope.activeEntity) {
@@ -158,11 +129,13 @@ interface ExceptionChip {
 
 function PriorityActionRibbon({
   today,
+  role,
   scope,
   primary,
   secondary,
 }: {
   today: string;
+  role: AppRole;
   scope: ActiveEntityScope;
   primary: OverviewPrimarySnapshot;
   secondary: OverviewSecondarySnapshot | null;
@@ -231,8 +204,16 @@ function PriorityActionRibbon({
     }
   }
 
-  const visibleChips = chips.slice(0, 3);
-  const extraChipCount = Math.max(0, chips.length - visibleChips.length);
+  const allowedChips = chips.filter((chip) => canNavigateToMenuHref(role, chip.href));
+  const visibleChips = allowedChips.slice(0, 3);
+  const extraChipCount = Math.max(0, allowedChips.length - visibleChips.length);
+  const extraChipsHref = canSeeRoute(role, "/system/controls")
+    ? "/system/controls"
+    : "/data/quality";
+  const canCreatePayment = canNavigateToMenuHref(role, "/payments/new", "payments");
+  const canImportV2 = canNavigateToMenuHref(role, "/data/imports/v2", "source_workbooks");
+  const canInsertWorkbook = can(role, "source_workbooks", "insert");
+  const canOpenApprovals = canNavigateToMenuHref(role, "/data/approvals");
   const confidencePct = primary.dataQuality.decisionConfidence;
   const confidenceTone =
     confidencePct >= 80 ? "var(--pos)" : confidencePct >= 55 ? "var(--warn)" : "var(--neg)";
@@ -300,7 +281,7 @@ function PriorityActionRibbon({
 
             {extraChipCount > 0 && (
               <Link
-                href="/system/controls"
+                href={extraChipsHref}
                 className="tnum rounded-[var(--radius-control)] border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-tone-2 hover:bg-surface-3"
               >
                 +{extraChipCount}
@@ -336,22 +317,43 @@ function PriorityActionRibbon({
         )}
       </div>
 
-      {/* Right: 3 Crisp Primary Action Buttons */}
+      {/* Right: Role-Gated Primary Action Buttons */}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:shrink-0">
-        <Link
-          href="/payments/new"
-          className="button-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
-        >
-          <Plus size={12.5} strokeWidth={2} />
-          Ödeme Ekle
-        </Link>
-        <Link
-          href="/data/imports"
-          className="button-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
-        >
-          <Upload size={12} strokeWidth={1.85} />
-          Excel / Ekstre Yükle
-        </Link>
+        {canCreatePayment && (
+          <Link
+            href="/payments/new"
+            className="button-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
+          >
+            <Plus size={12.5} strokeWidth={2} />
+            Ödeme Ekle
+          </Link>
+        )}
+        {(canImportV2 || canInsertWorkbook) ? (
+          <Link
+            href={canImportV2 ? "/data/imports/v2" : "/data/imports"}
+            className="button-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
+          >
+            <Upload size={12} strokeWidth={1.85} />
+            Excel / Ekstre Yükle
+          </Link>
+        ) : (
+          <Link
+            href="/data"
+            className="button-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
+          >
+            Veri &amp; Kaynaklar
+            <ArrowUpRight size={12} strokeWidth={1.85} />
+          </Link>
+        )}
+        {!canCreatePayment && canOpenApprovals && (
+          <Link
+            href="/data/approvals"
+            className="button-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
+          >
+            Onay Kuyruğu
+            <ArrowUpRight size={12} strokeWidth={1.85} />
+          </Link>
+        )}
         <Link
           href="/cashflow/13-week"
           className="button-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold"
@@ -365,7 +367,9 @@ function PriorityActionRibbon({
 }
 
 function QuickWorkflowLauncher({ role }: { role: AppRole }) {
-  const workflows = OPERATIONAL_INTENTS.filter((item) => canSeeRoute(role, item.primaryHref));
+  const workflows = OPERATIONAL_INTENTS.filter((item) =>
+    canNavigateToMenuHref(role, item.primaryHref),
+  );
   if (workflows.length === 0) return null;
 
   return (
@@ -420,8 +424,8 @@ function QuickWorkflowLauncher({ role }: { role: AppRole }) {
 
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line-faint pt-2">
               {wf.secondaryHrefs
-                .filter((sec) => canSeeRoute(role, sec.href))
-                .slice(0, 2)
+                .filter((sec) => canNavigateToMenuHref(role, sec.href))
+                .slice(0, 3)
                 .map((sec) => (
                   <Link
                     key={sec.href}
@@ -440,14 +444,17 @@ function QuickWorkflowLauncher({ role }: { role: AppRole }) {
 }
 
 function ActionQueueAndRadarDrawer({
+  role,
   primary,
   secondary,
 }: {
+  role: AppRole;
   primary: OverviewPrimarySnapshot;
   secondary: OverviewSecondarySnapshot;
 }) {
   const { todayOutflow: tOut, weekOutflow: wOut, overdueOutflow: oOut } = primary;
   const { actions, proofByActionKey } = secondary;
+  const canCreateTask = can(role, "action_items", "insert");
 
   const overdueAmountLabel =
     oOut.count === 0
@@ -486,7 +493,10 @@ function ActionQueueAndRadarDrawer({
                 <li key={a.key}>
                   <div className="rounded-[var(--radius-md)] border border-line bg-surface-2 px-3.5 py-2.5 transition-colors duration-75 hover:bg-surface-1">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <Link href={a.href} className="flex min-w-0 flex-1 items-start gap-2">
+                      <Link
+                        href={canNavigateToMenuHref(role, a.href) ? a.href : "/data/quality"}
+                        className="flex min-w-0 flex-1 items-start gap-2"
+                      >
                         <span className="mt-0.5 font-mono text-[11.5px] font-semibold tabular-nums text-tone-3">
                           {i + 1}.
                         </span>
@@ -504,20 +514,22 @@ function ActionQueueAndRadarDrawer({
                                 ? "Orta"
                                 : "Rutin"}
                         </Badge>
-                        <form action={createActionFromHomeAction}>
-                          <input type="hidden" name="title" value={a.label} />
-                          <input type="hidden" name="severity" value={a.severity} />
-                          <input type="hidden" name="sourceFactKey" value={a.key} />
-                          <input type="hidden" name="sourceHref" value={a.evidenceHref} />
-                          <input type="hidden" name="note" value={`${a.reason} ${a.impact}`} />
-                          <input type="hidden" name="backTo" value="/" />
-                          <button
-                            type="submit"
-                            className="rounded-[var(--radius-control)] border border-line bg-surface-1 px-2 py-1 text-[11px] font-semibold text-tone-2 transition-colors duration-75 hover:bg-surface-3"
-                          >
-                            Görev Oluştur
-                          </button>
-                        </form>
+                        {canCreateTask && (
+                          <form action={createActionFromHomeAction}>
+                            <input type="hidden" name="title" value={a.label} />
+                            <input type="hidden" name="severity" value={a.severity} />
+                            <input type="hidden" name="sourceFactKey" value={a.key} />
+                            <input type="hidden" name="sourceHref" value={a.evidenceHref} />
+                            <input type="hidden" name="note" value={`${a.reason} ${a.impact}`} />
+                            <input type="hidden" name="backTo" value="/" />
+                            <button
+                              type="submit"
+                              className="rounded-[var(--radius-control)] border border-line bg-surface-1 px-2 py-1 text-[11px] font-semibold text-tone-2 transition-colors duration-75 hover:bg-surface-3"
+                            >
+                              Görev Oluştur
+                            </button>
+                          </form>
+                        )}
                       </div>
                     </div>
 
@@ -873,9 +885,11 @@ function AnaEkranView({
   const confidenceTier = decisionConfidenceTier(primary.dataQuality.decisionConfidence);
 
   if (!primary.hasData || !secondary) {
+    const emptyBackbone = buildOperationalBackbone(role);
+    const canUploadV2 = canNavigateToMenuHref(role, "/data/imports/v2", "source_workbooks");
     return (
       <div className="space-y-3.5">
-        <PriorityActionRibbon today={today} scope={scope} primary={primary} secondary={null} />
+        <PriorityActionRibbon today={today} role={role} scope={scope} primary={primary} secondary={null} />
         <CanonicalContextStrip
           scope={scope}
           asOf={today}
@@ -886,26 +900,78 @@ function AnaEkranView({
           confidenceScore={primary.dataQuality.decisionConfidence}
           unknownOpeningCount={primary.heroPrimary.unknownOpeningCount}
         />
-        <Panel title="Başlangıç Kurulumu" accent="info">
-          <p className="max-w-[68ch] text-[13.5px] leading-relaxed text-tone-2">
+        <Panel
+          title="Başlangıç Kurulumu · 6 Adımlı Operasyonel Omurga"
+          subtitle="Yükle → İncele → Onayla → Kokpit → Mutabakat Farkı → Aksiyon & Rapor"
+          accent="info"
+          right={
+            <Link href="/data" className="button-ghost px-2.5 py-1 text-xs">
+              Veri Merkezi Akışı →
+            </Link>
+          }
+        >
+          <p className="max-w-[74ch] text-[13.5px] leading-relaxed text-tone-2">
             Henüz finansal hareket bulunmuyor.{" "}
-            <Link className="font-semibold underline underline-offset-2" href="/data/imports">
-              İçe aktarım
-            </Link>{" "}
-            ekranından çalışma kitabını veya banka ekstresini yükleyin ya da doğrudan kasa/fatura kaydı oluşturun.
+            {canUploadV2 ? (
+              <>
+                <Link className="font-semibold underline underline-offset-2" href="/data/imports/v2">
+                  Standart Aktarım (V2)
+                </Link>{" "}
+                ekranından çalışma kitabını yükleyip önizleyerek 6 adımlı CFO döngüsünü başlatın.
+              </>
+            ) : (
+              <>
+                <Link className="font-semibold underline underline-offset-2" href="/data">
+                  Veri Merkezi
+                </Link>{" "}
+                üzerinden yetkinize açık inceleme, onay, mutabakat ve rapor adımlarını takip edin.
+              </>
+            )}
           </p>
-          <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {EMPTY_MODULES.map((m) => (
-              <Link
-                key={m.href + m.title}
-                href={m.href}
-                className="card-hover rounded-[var(--radius-md)] border border-dashed border-line bg-surface-2 p-3"
+          <div
+            data-testid="f71-empty-backbone"
+            className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
+          >
+            {emptyBackbone.map((step) => (
+              <div
+                key={step.step}
+                data-testid={`empty-backbone-step-${step.step}`}
+                className="card-hover flex flex-col justify-between rounded-[var(--radius-md)] border border-dashed border-line bg-surface-2 p-3"
               >
-                <div className="text-[13px] font-semibold text-tone-1">{m.title}</div>
-                <div className="mt-1 max-w-[68ch] text-[11.5px] leading-[1.45] text-tone-3">
-                  {m.desc}
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.07em] text-tone-3">
+                      ADIM {step.stepBadge}
+                    </span>
+                    <Link
+                      href={step.primaryHref}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-accent-tone hover:underline"
+                    >
+                      <span>{step.primaryCta}</span>
+                      <ArrowUpRight size={11.5} strokeWidth={1.85} aria-hidden />
+                    </Link>
+                  </div>
+                  <Link href={step.primaryHref} className="mt-1 block hover:underline">
+                    <div className="text-[13px] font-semibold text-tone-1">{step.title}</div>
+                  </Link>
+                  <div className="mt-1 max-w-[68ch] text-[11.5px] leading-[1.45] text-tone-3">
+                    {step.description}
+                  </div>
                 </div>
-              </Link>
+                {step.secondaryLinks.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line-faint pt-2">
+                    {step.secondaryLinks.map((sec) => (
+                      <Link
+                        key={sec.href}
+                        href={sec.href}
+                        className="rounded-[var(--radius-control)] border border-line bg-surface-1 px-2 py-0.5 text-[10.5px] font-medium text-tone-2 hover:bg-surface-3"
+                      >
+                        {sec.label}
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
             ))}
           </div>
         </Panel>
@@ -928,7 +994,7 @@ function AnaEkranView({
   return (
     <div className="space-y-3">
       {/* 1. Compact Single-Line Priority & Action Ribbon (~42px) */}
-      <PriorityActionRibbon today={today} scope={scope} primary={primary} secondary={secondary} />
+      <PriorityActionRibbon today={today} role={role} scope={scope} primary={primary} secondary={secondary} />
 
       <CanonicalContextStrip
         scope={scope}
@@ -1021,7 +1087,7 @@ function AnaEkranView({
       <QuickWorkflowLauncher role={role} />
 
       {/* 5. Progressive Disclosure Drawers for Secondary Queues & 11 Audit Metrics */}
-      <ActionQueueAndRadarDrawer primary={primary} secondary={secondary} />
+      <ActionQueueAndRadarDrawer role={role} primary={primary} secondary={secondary} />
 
       {secondaryPromise ? (
         <Suspense

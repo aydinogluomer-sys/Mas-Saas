@@ -1,0 +1,325 @@
+{
+  "schema_version": "mas-f7.1-workflows-and-ia-evidence-v1",
+  "owner": "UX-01",
+  "metadata": {
+    "phase": "F7",
+    "feature": "F7.1",
+    "owner": "UX-01",
+    "agent_id": "IMP-F71",
+    "specialist": "UX-01 (UX & Bilgi Mimarisi Sorumlusu — Uygulama Emri #5 gereği F9 operasyon sorumlusu OPS-02'den bağımsız)",
+    "title": "İş Akışları ve Bilgi Mimarisi: 6 Adımlı Operasyonel Omurga (İlk Açılış → Yükle → İncele → Onay → Kokpit → Fark/Aksiyon), 6-Rol Menü/Komut Paleti Yetki Kapısı ve Gerçek Tarayıcıda 4 Kullanıcı Görevi Kabulü",
+    "executed_at": "2026-12-07T11:31:25+03:00",
+    "base_branch": "release/production-readiness-2026-11-28",
+    "base_sha": "a538af7c495ae16c843b2f6f4c27cc05b96a4e04",
+    "data_class": "DISPOSABLE_SYNTHETIC",
+    "live_db_touched": false,
+    "live_port_3000_touched": false,
+    "pnpm_install_executed": false,
+    "disposable_pg_cluster": {
+      "host": "127.0.0.1",
+      "port": 55471,
+      "database": "mas_radar_f71_verify",
+      "migrations_applied": 125,
+      "pre_seeded_business_rows": {
+        "source_workbooks": 0,
+        "payments": 0,
+        "invoices": 0,
+        "mapping_reviews": 0,
+        "reports": 0
+      },
+      "post_test_cleanup_verified": true,
+      "pg_database_remaining_count": 0
+    },
+    "disposable_next_server": {
+      "origin": "http://127.0.0.1:3471",
+      "browser_engine": "Playwright Chromium (headless)",
+      "console_errors": 0,
+      "page_errors": 0
+    },
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md#2-ajan-isletim-modeli",
+      "docs/production-readiness-plan.md#3-her-feature-icin-ortak-kabul",
+      "docs/production-readiness-plan.md#4-fazlar-ve-kisa-feature-gorevleri",
+      "docs/production-readiness-plan.md#uygulama-emrinin-ayrintisi",
+      "tests/interaction/manifest.ts",
+      "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.json"
+    ],
+    "authorized_write_paths": [
+      "src/lib/authz/matrix.ts",
+      "src/lib/authz/route-access.ts",
+      "src/lib/navigation/intent-index.ts",
+      "src/lib/navigation/module-framing.ts",
+      "src/lib/navigation/workflow-backbone.ts",
+      "src/components/ui/nav.tsx",
+      "src/components/ui/module-tabs.tsx",
+      "src/app/(dashboard)/layout.tsx",
+      "src/app/(dashboard)/data/layout.tsx",
+      "src/app/(dashboard)/data/page.tsx",
+      "src/app/(dashboard)/page.tsx",
+      "tests/ux/f71-workflows-and-ia.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F7.1-workflows-and-ia.json",
+      "docs/release-evidence/pr-2026-11-28/F7.1-workflows-and-ia.md"
+    ]
+  },
+  "status": "PASS",
+  "ia_audit_and_dead_end_fixes": [
+    {
+      "id": "IA-FIX-01",
+      "file": "src/lib/navigation/intent-index.ts",
+      "defect": "`OPERATIONAL_INTENTS` ve `INTENT_ROUTE_INDEX` içinde `/finance/collections` rotası yanıltıcı biçimde `Ödeme paketi (pain.001)` etiketi taşıyordu.",
+      "resolution": "`/finance/collections` Alacak & Tahsilat Riski Merkezi olarak düzeltildi; `pain.001` / ödeme paketi onayı doğrudan `/data/approvals` (`Onay & ödeme paketi`) ve `/payments` rotalarına bağlandı."
+    },
+    {
+      "id": "IA-FIX-02",
+      "file": "src/lib/navigation/intent-index.ts",
+      "defect": "İstemci tarafı `enrichAndExpandPaletteItems()` fonksiyonu `/change-password` girdisinin `icon: \"system\"` alanından dolayı `allowedIcons.add(\"system\")` yetkisi türetiyor ve `viewer` / `finance_operator` / `finance_approver` komut paletine `/system/*` rotalarını sızdırıyordu.",
+      "resolution": "`/change-password` sistem modülü genişletmesinden dışlandı ve `WRITE_ONLY_ROUTE_ENTITIES` (`/payments/new`, `/finance/checks/new`, `/finance/loans/new`) `RESTRICTED_SUBROUTES` kümesine alınarak yazma yetkisi olmayan rollerin komut paletinden tamamen kaldırıldı."
+    },
+    {
+      "id": "IA-FIX-03",
+      "file": "src/lib/authz/matrix.ts",
+      "defect": "`kiosk_operator` veya bilinmeyen bir rol string'i `can()`, `canSeeModule()` veya `canSeeRoute()` fonksiyonlarına geldiğinde `MODULE_MIN_TIER` önekinde olmayan rotalar (`/data/*`, `/insights/reports`) varsayılan `true` düşüşüyle açık kalabiliyordu.",
+      "resolution": "`can()`, `canSeeModule()` ve `canSeeRoute()` fail-closed hale getirildi: `kiosk_operator` yalnız `/production/kiosk` rotasını görebilir; bilinmeyen roller tüm modül ve rotalarda `false` alır; mevcut `5 × 82 = 410` standart rol-rota kararı birebir korunmuştur."
+    },
+    {
+      "id": "IA-FIX-04",
+      "files": [
+        "src/lib/navigation/workflow-backbone.ts",
+        "src/app/(dashboard)/data/page.tsx",
+        "src/app/(dashboard)/data/layout.tsx",
+        "src/app/(dashboard)/page.tsx",
+        "src/app/(dashboard)/layout.tsx"
+      ],
+      "defect": "`/data` rotası doğrudan `/data/imports` sayfasına yönlendiriyor (redirect), boş başlangıç ekranında (`/`) kullanıcıya uçtan uca operasyon sırasını gösteren rol-duyarlı bir omurga bulunmuyordu.",
+      "resolution": "`/data` ve `/` boş durumu üzerinde salt-okunur (`0` DB yazımı, tek `SELECT` özet sorgusu) 6 adımlı operasyonel omurga (`1. Yükle → 2. İncele → 3. Onayla → 4. Kokpit → 5. Mutabakat Farkı → 6. Aksiyon & Rapor`) ve rol-filtreli Veri Merkezi dizini kuruldu; üst çalışma çubuğuna `6 Adım Akışı` (`/data`) ve `Kaynak İzi` (`/data/sources`) kısayolları eklendi."
+    },
+    {
+      "id": "IA-FIX-05",
+      "file": "src/components/ui/module-tabs.tsx",
+      "defect": "Derin detay sayfalarına (`/data/imports/[workbookId]`, `/insights/reports/[reportId]`) inildiğinde üst sekme şeridinde tek tıkla ebeveyn sekmeye dönüş bağlantısı yoktu.",
+      "resolution": "`ModuleFrame` yalnız derin detay rotalarındayken (`!isOnExactTab`) otomatik `← {Üst Sekme}` (`data-testid=\"module-detail-backlink\"`) bağlantısı üretir; doğrudan sekme rotalarındaki `<Link>` sayısı değişmeden korunur."
+    }
+  ],
+  "role_menu_and_palette_matrix": {
+    "roles_verified": [
+      "admin",
+      "finance_manager",
+      "finance_approver",
+      "finance_operator",
+      "viewer",
+      "kiosk_operator"
+    ],
+    "broken_route_targets": 0,
+    "unauthorized_403_menu_leaks": 0,
+    "write_only_route_leaks_to_readonly_roles": 0,
+    "per_role_summary": {
+      "admin": {
+        "sidebar_items": 8,
+        "quick_actions": 4,
+        "sees_system_module": true,
+        "sees_approvals": true,
+        "sees_v2_import": true,
+        "sees_write_only_forms": true
+      },
+      "finance_manager": {
+        "sidebar_items": 8,
+        "quick_actions": 4,
+        "sees_system_module": true,
+        "sees_approvals": true,
+        "sees_v2_import": true,
+        "sees_write_only_forms": true
+      },
+      "finance_approver": {
+        "sidebar_items": 7,
+        "quick_actions": 1,
+        "sees_system_module": false,
+        "sees_approvals": true,
+        "sees_v2_import": false,
+        "sees_write_only_forms": false
+      },
+      "finance_operator": {
+        "sidebar_items": 7,
+        "quick_actions": 4,
+        "sees_system_module": false,
+        "sees_approvals": false,
+        "sees_v2_import": true,
+        "sees_write_only_forms": true
+      },
+      "viewer": {
+        "sidebar_items": 7,
+        "quick_actions": 1,
+        "sees_system_module": false,
+        "sees_approvals": false,
+        "sees_v2_import": false,
+        "sees_write_only_forms": false
+      },
+      "kiosk_operator": {
+        "sidebar_items": 1,
+        "allowed_routes": [
+          "/production/kiosk"
+        ],
+        "quick_actions": 0,
+        "command_palette_items": 1,
+        "financial_leak_count": 0
+      }
+    },
+    "negative_cases_verified": [
+      "Bilinmeyen rol (`intruder_role`) için `can`, `canSeeModule`, `canSeeRoute`, `sidebarNavigationFor` ve `buildCommandPaletteItems` tam fail-closed (`false` / `[]`) döner.",
+      "Gerçek Chromium oturumunda `viewer` rolü `Ctrl+K` komut paletinde `Yeni Ödeme Kalemi Ekle`, `Yeni Çek / Senet Kaydı` ve `Yedekleme, Geri Yükleme` aramalarında `0` sonuç görür; doğrudan `/system/security` adresine gittiğinde `data-testid=\"route-access-denied\"` (`izleyici`) ile karşılanır.",
+      "Gerçek Chromium oturumunda `finance_approver` `/data/approvals` bağlantısını görürken `/payments/new` ve `/data/imports/v2` bağlantılarını görmez; `finance_operator` `/payments/new` ve `/data/imports/v2` bağlantılarını görürken `/data/approvals` bağlantısını görmez."
+    ]
+  },
+  "browser_user_journeys": [
+    {
+      "journeyId": "J1_FIRST_IMPORT",
+      "title": "İlk İmport (Boş durum → /data → V2 Önizleme/Commit → Canlı Kokpit)",
+      "durationMs": 46030,
+      "status": "PASS",
+      "steps": [
+        {
+          "step": 1,
+          "action": "Giriş sonrası boş Ana Ekran (/) ve 6 adımlı başlangıç omurgası gözlemlendi",
+          "url": "/overview",
+          "elapsedMs": 54,
+          "assertionSummary": "f71-empty-backbone görünür, 6 adım eksiksiz"
+        },
+        {
+          "step": 2,
+          "action": "/data 6 adımlı iş akışı merkezine geçildi ve önerilen adım kontrol edildi",
+          "url": "/data",
+          "elapsedMs": 749,
+          "assertionSummary": "Sıradaki Adım: 1. Yükle, 0 kitap"
+        },
+        {
+          "step": 3,
+          "action": "MAS_Golden_F71_V2.xlsx yüklendi ve ÖNİZLE (dry-run) tamamlandı",
+          "url": "/data/imports/v2",
+          "elapsedMs": 39000,
+          "assertionSummary": "v2-confirm-form görünür, DB source_workbooks = 0"
+        },
+        {
+          "step": 4,
+          "action": "Atomik commit tamamlandı ve Ana Kokpitte (/) canlı finansal rakamlar doğrulandı",
+          "url": "/",
+          "elapsedMs": 46030,
+          "assertionSummary": "workbookId=092defd4…, 0 SESSİZ SATIR KAYBI, ÖNİZLEME ↔ COMMIT EŞLEŞTİ, 4 ana KPI kartı dolu"
+        }
+      ]
+    },
+    {
+      "journeyId": "J2_SOURCE_PROVENANCE",
+      "title": "Bir Tutara Kaynak Bulma (KPI → Kalemler → Kaynak Gezgini → Sekme/Hücre → Geri Dönüş)",
+      "durationMs": 107530,
+      "status": "PASS",
+      "steps": [
+        {
+          "step": 1,
+          "action": "Ana Ekran KPI kartından /finance/receivables -> /finance/invoices kalemlerine inildi",
+          "url": "/finance/invoices",
+          "elapsedMs": 25059,
+          "assertionSummary": "Faturalar tablosu yüklendi"
+        },
+        {
+          "step": 2,
+          "action": "/payments/items -> /data/sources -> /data/imports/[workbookId] çalışma kitabı kanıtına inildi",
+          "url": "/data/imports/092defd4-31d1-4816-87a2-6f58e5eb6e2b",
+          "elapsedMs": 84438,
+          "assertionSummary": "SHA-256 ve 17 sekme listesi doğrulandı"
+        },
+        {
+          "step": 3,
+          "action": "08_FATURALAR satır/hücre kanıtı okundu ve module-detail-backlink ile çıkmaza girmeden dönüldü",
+          "url": "/data/imports",
+          "elapsedMs": 107530,
+          "assertionSummary": "row-2 -> invoices# kanıtı okundu, geri dönüş HTTP 200"
+        }
+      ]
+    },
+    {
+      "journeyId": "J3_RECONCILIATION_CLOSURE",
+      "title": "Mutabakat Farkı Kapama (/data/reviews çözüm + /data/reconciliation görev & imza)",
+      "durationMs": 28335,
+      "status": "PASS",
+      "steps": [
+        {
+          "step": 1,
+          "action": "/data/reviews üzerinde açık inceleme çözülerek sayaç 4 -> 3 güncellendi",
+          "url": "/data/reviews",
+          "elapsedMs": 15555,
+          "assertionSummary": "open mapping_reviews: 4 -> 3"
+        },
+        {
+          "step": 2,
+          "action": "/data/reconciliation üzerinde mutabakat farkı görevine dönüştürüldü ve dönem imzası kaydedildi",
+          "url": "/data/reconciliation",
+          "elapsedMs": 28335,
+          "assertionSummary": "Açık takip görevi: 0 -> 1, reconciliation_signoffs >= 1"
+        }
+      ]
+    },
+    {
+      "journeyId": "J4_REPORT_EXPORT",
+      "title": "Rapor Alma (/insights/reports üretim → detay → .xlsx & .csv HTTP 200 indirme)",
+      "durationMs": 46224,
+      "status": "PASS",
+      "steps": [
+        {
+          "step": 1,
+          "action": "YK & Banka Paketi üretildi, rapor detayına girildi, .xlsx / .csv dosyaları indirildi (HTTP 200) ve module-detail-backlink ile arşive dönüldü",
+          "url": "/insights/reports/45074ca7-f286-4753-9385-b99a279eee5e",
+          "elapsedMs": 46224,
+          "assertionSummary": "XLSX=12620B (5 sekme, PK başlığı doğrulandı), CSV=3881B, /insights/reports arşiv satırı doğrulandı"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run --reporter=verbose tests/ux/f71-workflows-and-ia.test.ts",
+      "exit": 0,
+      "test_files": 1,
+      "tests_passed": 5,
+      "assertions": 148
+    },
+    {
+      "command": "node .\\node_modules\\vitest\\vitest.mjs run src/lib/authz/matrix.test.ts src/lib/authz/route-access.test.ts src/components/ui/navigation-feedback.test.tsx tests/perf/phase03-readonly-get-pages.test.ts tests/ui/ia-and-metric-consistency.test.tsx src/lib/money.test.ts src/lib/audit.test.ts src/lib/validation/validation.test.ts",
+      "exit": 0,
+      "test_files": 8,
+      "tests_passed": 611
+    },
+    {
+      "command": "node .\\node_modules\\typescript\\bin\\tsc --noEmit",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "node .\\node_modules\\eslint\\bin\\eslint.js --max-warnings=0 src/lib/authz/matrix.ts src/lib/authz/route-access.ts src/lib/navigation/intent-index.ts src/lib/navigation/module-framing.ts src/lib/navigation/workflow-backbone.ts src/components/ui/nav.tsx src/components/ui/module-tabs.tsx src/components/ui/action-sub-bar.tsx src/app/(dashboard)/layout.tsx src/app/(dashboard)/data/layout.tsx src/app/(dashboard)/data/page.tsx src/app/(dashboard)/page.tsx tests/ux/f71-workflows-and-ia.test.ts",
+      "exit": 0,
+      "warnings_or_errors": 0
+    },
+    {
+      "command": "node --import tsx scripts/boundary-verify.ts",
+      "exit": 0,
+      "assertions": 8
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "secret_findings": 0
+    }
+  ],
+  "external_and_downstream_notes": {
+    "testsprite_status": "NOT_RUN",
+    "testsprite_reason": "İzole F7.1 değişiklikleri kamuya açık bir URL'ye deploy edilmemiştir; Master Plan §2.6 gereği yerel host dış test tünellerine açılmaz.",
+    "residuals": [
+      {
+        "target_card": "F7.3",
+        "summary": "360, 768, 1280 ve 1440 piksel görünüm boyutlarında 6 adımlı `/data` omurgası ve modül sekmeleri dahil responsive, zoom, kontrast ve klavye/ekran okuyucu akış kontrolü."
+      },
+      {
+        "target_card": "F7.5 / F8.3",
+        "summary": "F7.1 yazma kapsamı dışındaki `src/app/(dashboard)/data/integrations/page.tsx` dosyasında bulunan doğrudan `next/link` içe aktarımının `@/components/ui/app-link` sarmalayıcısına taşınarak `phase02-no-background-prefetch.test.tsx` tam dosya kontrolünün kapatılması."
+      }
+    ]
+  }
+}

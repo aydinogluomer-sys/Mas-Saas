@@ -5,6 +5,7 @@ import { ModuleFrame, type ModuleTab } from "@/components/ui/module-tabs";
 
 const tabs: ModuleTab[] = [
   // 1 · Aktarım & Bağlantı
+  { href: "/data", label: "İş akışı özeti", group: "1 · Aktarım & Bağlantı" },
   { href: "/data/imports", label: "İçe aktarımlar", group: "1 · Aktarım & Bağlantı" },
   { href: "/data/imports/v2", label: "Standart aktarım (V2)", group: "1 · Aktarım & Bağlantı" },
   { href: "/data/integrations", label: "Entegrasyonlar", group: "1 · Aktarım & Bağlantı" },

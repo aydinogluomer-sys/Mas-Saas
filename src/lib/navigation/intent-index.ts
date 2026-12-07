@@ -1,6 +1,87 @@
 import type { NavItem } from "@/components/ui/nav";
-import { canSeeRoute, type AppRole } from "@/lib/authz/matrix";
+import {
+  can,
+  canSeeRoute,
+  isKioskRole,
+  isKnownAppRole,
+  navigationFor,
+  type AppRole,
+} from "@/lib/authz/matrix";
 import { LIFECYCLE_STAGES, type LifecycleStep } from "@/lib/navigation/module-framing";
+
+/**
+ * Write-only creation routes that require INSERT permission on their underlying table.
+ * Read-only (`viewer`) and checker-only (`finance_approver`) tiers must never be offered
+ * dead-end creation forms in menus, quick actions, module headers, or Ctrl+K palette.
+ */
+export const WRITE_ONLY_ROUTE_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  "/payments/new": "payments",
+  "/finance/checks/new": "checks",
+  "/finance/loans/new": "loans",
+});
+
+export function stripQueryAndHash(href: string): string {
+  const withoutHash = href.split("#")[0] ?? "";
+  const clean = withoutHash.split("?")[0]?.trim() ?? "";
+  return clean || "/";
+}
+
+export function canNavigateToMenuHref(
+  role: AppRole | string,
+  href: string,
+  writeEntity?: string,
+): boolean {
+  const cleanHref = stripQueryAndHash(href);
+  if (isKioskRole(role)) {
+    return cleanHref === "/production/kiosk" && !writeEntity;
+  }
+  if (!isKnownAppRole(role)) {
+    return false;
+  }
+  if (!canSeeRoute(role, cleanHref)) {
+    return false;
+  }
+  const requiredInsertTable = writeEntity ?? WRITE_ONLY_ROUTE_ENTITIES[cleanHref];
+  if (requiredInsertTable && !can(role, requiredInsertTable, "insert")) {
+    return false;
+  }
+  return true;
+}
+
+export const KIOSK_SIDEBAR_ITEM: NavItem = {
+  href: "/production/kiosk",
+  label: "Atölye Kiosk (QR)",
+  description: "İş emri, sağlam/fire ve duruş istasyonu",
+  icon: "production",
+};
+
+export function sidebarNavigationFor<T extends NavItem>(
+  role: AppRole | string,
+  items: readonly T[],
+): NavItem[] {
+  if (isKioskRole(role)) {
+    return [KIOSK_SIDEBAR_ITEM];
+  }
+  if (!isKnownAppRole(role)) {
+    return [];
+  }
+  return navigationFor(role, [...items]);
+}
+
+export function quickActionsFor<T extends NavItem & { writeEntity?: string }>(
+  role: AppRole | string,
+  actions: readonly T[],
+): NavItem[] {
+  return actions
+    .filter((a) => canNavigateToMenuHref(role, a.href, a.writeEntity))
+    .map((a) => ({
+      href: a.href,
+      label: a.label,
+      description: a.description,
+      aliases: a.aliases,
+      icon: a.icon,
+    }));
+}
 
 export type OperationalIntentKey =
   | "ingest_reconcile"
@@ -58,12 +139,13 @@ export const OPERATIONAL_INTENTS: readonly OperationalIntentSpec[] = [
     stepBadge: "01",
     shortLabel: "Veri & Mutabakat",
     label: "Veri Yükle & Doğrula",
-    subtitle: "Excel, açık bankacılık, e-Fatura UBL ve 4-yönlü TDHP mizan mutabakatı",
-    primaryHref: "/data/imports",
+    subtitle: "Excel V2, inceleme kuyruğu, açık bankacılık ve 4-yönlü TDHP mizan mutabakatı",
+    primaryHref: "/data",
     secondaryHrefs: [
+      { href: "/data/imports/v2", label: "Standart aktarım (V2)" },
+      { href: "/data/reviews", label: "İnceleme kuyruğu" },
       { href: "/data/reconciliation", label: "4-Yönlü mutabakat" },
       { href: "/data/trial-balance-bridge", label: "Mizan köprüsü" },
-      { href: "/data/integrations", label: "Entegrasyonlar" },
     ],
   },
   {
@@ -71,11 +153,12 @@ export const OPERATIONAL_INTENTS: readonly OperationalIntentSpec[] = [
     stepBadge: "02",
     shortLabel: "Nakit & Ödeme",
     label: "Bugünkü Nakit & Ödemeyi Yönet",
-    subtitle: "Günlük kasa bakiyesi, vadesi gelen ödemeler, tahsilat ve atölye icrası",
+    subtitle: "Günlük kasa bakiyesi, vadesi gelen ödemeler, onay ve alacak tahsilatı",
     primaryHref: "/payments",
     secondaryHrefs: [
       { href: "/finance/treasury", label: "Hazine & kasa" },
-      { href: "/finance/collections", label: "Ödeme paketi (pain.001)" },
+      { href: "/data/approvals", label: "Onay & ödeme paketi" },
+      { href: "/finance/collections", label: "Alacak & tahsilat" },
       { href: "/payments/missing", label: "Eksik tutarlar" },
     ],
   },
@@ -97,11 +180,12 @@ export const OPERATIONAL_INTENTS: readonly OperationalIntentSpec[] = [
     stepBadge: "04",
     shortLabel: "Tahmin & Rapor",
     label: "Geleceği Simüle Et & Raporla",
-    subtitle: "13 haftalık nakit projeksiyonu, stres testi, CFO brifingi ve dönem kapanışı",
+    subtitle: "13 haftalık nakit projeksiyonu, stres testi, aksiyon görevleri ve CFO raporu",
     primaryHref: "/cashflow/13-week",
     secondaryHrefs: [
       { href: "/scenarios", label: "Stres senaryosu" },
-      { href: "/insights/briefing", label: "CFO brifingi" },
+      { href: "/insights/reports", label: "Rapor & dışa aktarım" },
+      { href: "/insights/tasks", label: "Aksiyon görevleri" },
       { href: "/system/controls", label: "İç kontrol" },
     ],
   },
@@ -191,12 +275,12 @@ export const INTENT_ROUTE_INDEX: readonly IntentRouteEntry[] = [
   {
     href: "/payments",
     label: "Ödeme Radarı & Günlük Yük",
-    description: "Geciken, bugün ve 7 gün içinde vadesi gelen ödemeler ve nakit çıkış baskısı",
+    description: "Geciken, bugün ve 7 gün içinde vadesi gelen ödemeler, ödeme hazırlığı ve nakit çıkış baskısı",
     icon: "payments",
     moduleLabel: "Ödemeler",
     stageStep: 3,
     intentCategory: "daily_cash_payables",
-    keywords: ["ödeme", "radar", "vade", "bugün ödenecek", "geciken", "çıkış", "borç ödeme", "tedarikçi ödeme"],
+    keywords: ["ödeme", "radar", "vade", "bugün ödenecek", "geciken", "çıkış", "borç ödeme", "tedarikçi ödeme", "ödeme paketi", "pain.001"],
   },
   {
     href: "/payments/new",
@@ -434,13 +518,13 @@ export const INTENT_ROUTE_INDEX: readonly IntentRouteEntry[] = [
   },
   {
     href: "/finance/collections",
-    label: "Tahsilat Riski & Ödeme Paketi (pain.001)",
-    description: "Toplu ödeme paketi (payment run), ISO 20022 pain.001 XML / banka CSV ihracı ve şüpheli alacak",
+    label: "Alacak & Tahsilat Riski Merkezi",
+    description: "Vadesi geçmiş alacak riski, DBT tahsilat olasılığı, şüpheli alacak takibi ve tahsilat önceliklendirme",
     icon: "finance",
     moduleLabel: "Finansman",
     stageStep: 3,
     intentCategory: "daily_cash_payables",
-    keywords: ["tahsilat", "ödeme paketi", "payment run", "pain.001", "garanti", "işbank", "akbank", "yapı kredi", "şüpheli alacak"],
+    keywords: ["tahsilat", "tahsilat riski", "alacak tahsilat", "şüpheli alacak", "dbt", "vadesi geçmiş alacak", "payment run"],
   },
   {
     href: "/finance/promises",
@@ -822,13 +906,13 @@ export const INTENT_ROUTE_INDEX: readonly IntentRouteEntry[] = [
   // ── MODÜL 08: VERİ MERKEZİ (Data — 12 routes) ──────────────────────────────
   {
     href: "/data",
-    label: "Veri Merkezi Girişi",
-    description: "Veri yönetişimi, aktarım ve mutabakat merkezi yönlendirmesi",
+    label: "Veri Merkezi · 6 Adımlı İş Akışı",
+    description: "Yükle → İncele → Onayla → Kokpit → Mutabakat Farkı → Aksiyon & Rapor operasyonel omurgası",
     icon: "data",
     moduleLabel: "Veri Merkezi",
     stageStep: 1,
     intentCategory: "ingest_reconcile",
-    keywords: ["veri merkezi", "veri yönetişimi"],
+    keywords: ["veri merkezi", "veri yönetişimi", "iş akışı", "başlangıç", "6 adım", "omurga"],
   },
   {
     href: "/data/imports",
@@ -912,13 +996,13 @@ export const INTENT_ROUTE_INDEX: readonly IntentRouteEntry[] = [
   },
   {
     href: "/data/approvals",
-    label: "Onay Kuyruğu (Maker-Checker Yönetişimi)",
-    description: "Ödeme paketi, bütçe versiyonu ve yüksek tutarlı işlemler için çift göz onay merkezi",
+    label: "Onay Kuyruğu & Ödeme Paketi Yönetişimi (Maker-Checker)",
+    description: "Ödeme paketi (pain.001), bütçe versiyonu ve yüksek tutarlı işlemler için çift göz onay merkezi",
     icon: "data",
     moduleLabel: "Veri Merkezi",
     stageStep: 2,
     intentCategory: "ingest_reconcile",
-    keywords: ["onay", "onay kuyruğu", "maker checker", "çift göz", "onayla", "revizyon", "yetki eşiği"],
+    keywords: ["onay", "onay kuyruğu", "maker checker", "çift göz", "onayla", "revizyon", "yetki eşiği", "ödeme paketi", "pain.001", "banka emri"],
   },
   {
     href: "/data/assumptions",
@@ -1086,18 +1170,33 @@ function stageLabelFor(step: LifecycleStep): string {
 export function buildCommandPaletteItems(
   access: AppRole | ((href: string) => boolean),
 ): PaletteCommandItem[] {
+  if (typeof access !== "function") {
+    if (isKioskRole(access)) {
+      return INTENT_ROUTE_INDEX.filter(
+        (entry) => stripQueryAndHash(entry.href) === "/production/kiosk",
+      ).map((entry) => ({
+        href: entry.href,
+        label: entry.label,
+        description: entry.description,
+        icon: entry.icon,
+        moduleLabel: entry.moduleLabel,
+        stageStep: entry.stageStep,
+        stageLabel: stageLabelFor(entry.stageStep),
+        intentCategory: entry.intentCategory,
+        keywords: entry.keywords,
+      }));
+    }
+    if (!isKnownAppRole(access)) {
+      return [];
+    }
+  }
+
   const allow =
     typeof access === "function"
       ? access
-      : (href: string) => {
-          const cleanHref = href.split("?")[0] || "/";
-          return canSeeRoute(access, cleanHref);
-        };
+      : (href: string) => canNavigateToMenuHref(access, href);
 
-  return INTENT_ROUTE_INDEX.filter((entry) => {
-    const cleanHref = entry.href.split("?")[0] || "/";
-    return allow(cleanHref);
-  }).map((entry) => ({
+  return INTENT_ROUTE_INDEX.filter((entry) => allow(entry.href)).map((entry) => ({
     href: entry.href,
     label: entry.label,
     description: entry.description,
@@ -1111,10 +1210,10 @@ export function buildCommandPaletteItems(
 }
 
 /**
- * Restricted routes that require explicit role grants in `ROUTE_MIN_TIER`.
- * When `CommandPalette` receives a minimal legacy `items` array (before layout wiring),
- * it enriches passed items AND safely expands visible module sub-routes while never
- * exposing restricted routes unless the caller explicitly included that module/route.
+ * Restricted and write-only routes that require explicit role/capability grants.
+ * When `CommandPalette` receives `items`, it enriches passed items AND safely expands
+ * read-only sub-routes of granted modules while NEVER re-injecting restricted or
+ * write-only routes that the server filtered out (nor leaking financial routes into kiosk mode).
  */
 const RESTRICTED_SUBROUTES = new Set<string>([
   "/system/backup",
@@ -1124,6 +1223,7 @@ const RESTRICTED_SUBROUTES = new Set<string>([
   "/data/imports/v2",
   "/data/integrations",
   "/data/trial-balance-bridge",
+  ...Object.keys(WRITE_ONLY_ROUTE_ENTITIES),
 ]);
 
 export function enrichAndExpandPaletteItems(
@@ -1138,12 +1238,19 @@ export function enrichAndExpandPaletteItems(
   const explicitHrefs = new Set<string>();
 
   for (const item of items) {
-    allowedIcons.add(item.icon);
-    explicitHrefs.add(item.href);
+    const cleanHref = stripQueryAndHash(item.href);
+    if (cleanHref !== "/change-password") {
+      allowedIcons.add(item.icon);
+    }
+    explicitHrefs.add(cleanHref);
   }
 
+  const isKioskIsolated =
+    explicitHrefs.size > 0 &&
+    [...explicitHrefs].every((href) => href === "/production/kiosk");
+
   for (const item of items) {
-    const cleanHref = item.href.split("?")[0] || "/";
+    const cleanHref = stripQueryAndHash(item.href);
     const indexed = INTENT_ROUTE_BY_HREF.get(item.href) ?? INTENT_ROUTE_BY_HREF.get(cleanHref);
     seen.add(item.href);
     result.push({
@@ -1158,11 +1265,15 @@ export function enrichAndExpandPaletteItems(
     });
   }
 
-  // Auto-merge sub-routes belonging to modules already granted in `items`
-  // (excluding tier-gated admin/approver routes unless explicitly passed).
+  if (isKioskIsolated) {
+    return result;
+  }
+
+  // Auto-merge read-only sub-routes belonging to modules already granted in `items`
+  // (excluding tier-gated and write-only routes unless explicitly passed).
   for (const entry of INTENT_ROUTE_INDEX) {
     if (seen.has(entry.href)) continue;
-    const cleanHref = entry.href.split("?")[0] || "/";
+    const cleanHref = stripQueryAndHash(entry.href);
     if (cleanHref === "/change-password") {
       seen.add(entry.href);
       result.push({
