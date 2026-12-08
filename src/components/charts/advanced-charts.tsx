@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Download, FileCode2, FileSpreadsheet, ImageDown, Printer } from "lucide-react";
 import type { HeatmapModel, TreemapModel, WaterfallModel } from "@/lib/analytics/chart-types";
 import { formatMetric } from "@/lib/analytics/analyses";
-import type { MetricFormat } from "@/lib/analytics/registry";
+import { ANALYSES, type MetricFormat } from "@/lib/analytics/registry";
 import type { ChartFormat, ChartTone } from "@/lib/analytics/chart";
 import { sumMoney } from "@/lib/money";
 
@@ -54,19 +54,68 @@ function resolveSvgCssVariables(sourceSvg: SVGSVGElement): string {
   return new XMLSerializer().serializeToString(clone);
 }
 
+const REGISTERED_EXPORT_ANALYSES = new Set<string>([
+  "cfo_11_step_cash_bridge",
+  ...Object.keys(ANALYSES),
+]);
+
+type ExportCell = string | number | null;
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function sanitizeExportCell(cell: ExportCell): ExportCell {
+  if (cell == null) return null;
+  if (typeof cell === "number") return Number.isFinite(cell) ? cell : null;
+  return cell.slice(0, 4000);
+}
+
+function serializeCsvRows(rows: ExportCell[][]): string {
+  const escapeCell = (raw: ExportCell): string => {
+    const cell = sanitizeExportCell(raw);
+    if (cell == null) return "";
+    if (typeof cell === "number") return String(cell);
+    const safe = /^[=+\-@]/.test(cell) ? `'${cell}` : cell;
+    if (/[",\r\n;]/.test(safe)) {
+      return `"${safe.replaceAll('"', '""')}"`;
+    }
+    return safe;
+  };
+  return `\uFEFF${rows.map((row) => row.map(escapeCell).join(",")).join("\r\n")}\r\n`;
+}
+
+function downloadAdHocCsv(filename: string, rows: ExportCell[][]) {
+  const csv = serializeCsvRows(rows);
+  saveBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${filename}.csv`);
+}
+
+async function downloadAdHocExcel(filename: string, rows: ExportCell[][], metaRows: ExportCell[][]) {
+  const response = await fetch("/api/analytics/export", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      filename: filename.slice(0, 120) || "rapor",
+      sheets: [
+        { name: "Veri", rows: rows.map((r) => r.map(sanitizeExportCell)) },
+        { name: "Kaynak", rows: metaRows.map((r) => r.map(sanitizeExportCell)) },
+      ],
+    }),
+  });
+  if (!response.ok) return;
+  const blob = await response.blob();
+  saveBlob(blob, `${filename}.xlsx`);
+}
+
 function useSvgDownload() {
   const ref = useRef<SVGSVGElement | null>(null);
-
-  const saveBlob = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
 
   const downloadSvg = (name: string) => {
     if (!ref.current) return;
@@ -100,7 +149,20 @@ function useSvgDownload() {
   return { ref, downloadSvg, downloadPng };
 }
 
-function ExportBar({ name, onSvg, onPng }: { name: string; onSvg: () => void; onPng: () => void }) {
+function ExportBar({
+  name,
+  onSvg,
+  onPng,
+  onExcel,
+  onCsv,
+}: {
+  name: string;
+  onSvg: () => void;
+  onPng: () => void;
+  onExcel?: () => void;
+  onCsv?: () => void;
+}) {
+  const isRegisteredAnalysis = REGISTERED_EXPORT_ANALYSES.has(name);
   return (
     <span className="flex flex-wrap items-center gap-1">
       <button type="button" onClick={onPng} className="button-ghost px-2 py-1 text-[11px]">
@@ -111,24 +173,38 @@ function ExportBar({ name, onSvg, onPng }: { name: string; onSvg: () => void; on
         <FileCode2 size={13} strokeWidth={1.75} aria-hidden />
         <span>SVG</span>
       </button>
-      <a
-        href={`/api/analytics/export?analysis=${encodeURIComponent(name)}&format=xlsx`}
-        download
-        data-no-nav-skeleton="true"
-        className="button-ghost px-2 py-1 text-[11px]"
-      >
-        <FileSpreadsheet size={13} strokeWidth={1.75} aria-hidden />
-        <span>Excel</span>
-      </a>
-      <a
-        href={`/api/analytics/export?analysis=${encodeURIComponent(name)}&format=csv`}
-        download
-        data-no-nav-skeleton="true"
-        className="button-ghost px-2 py-1 text-[11px]"
-      >
-        <Download size={13} strokeWidth={1.75} aria-hidden />
-        <span>CSV</span>
-      </a>
+      {isRegisteredAnalysis ? (
+        <a
+          href={`/api/analytics/export?analysis=${encodeURIComponent(name)}&format=xlsx`}
+          download
+          data-no-nav-skeleton="true"
+          className="button-ghost px-2 py-1 text-[11px]"
+        >
+          <FileSpreadsheet size={13} strokeWidth={1.75} aria-hidden />
+          <span>Excel</span>
+        </a>
+      ) : (
+        <button type="button" onClick={onExcel} className="button-ghost px-2 py-1 text-[11px]">
+          <FileSpreadsheet size={13} strokeWidth={1.75} aria-hidden />
+          <span>Excel</span>
+        </button>
+      )}
+      {isRegisteredAnalysis ? (
+        <a
+          href={`/api/analytics/export?analysis=${encodeURIComponent(name)}&format=csv`}
+          download
+          data-no-nav-skeleton="true"
+          className="button-ghost px-2 py-1 text-[11px]"
+        >
+          <Download size={13} strokeWidth={1.75} aria-hidden />
+          <span>CSV</span>
+        </a>
+      ) : (
+        <button type="button" onClick={onCsv} className="button-ghost px-2 py-1 text-[11px]">
+          <Download size={13} strokeWidth={1.75} aria-hidden />
+          <span>CSV</span>
+        </button>
+      )}
       <button type="button" onClick={() => window.print()} className="button-ghost px-2 py-1 text-[11px]">
         <Printer size={13} strokeWidth={1.75} aria-hidden />
         <span>PDF</span>
@@ -261,7 +337,44 @@ export function WaterfallChart({ model, exportKey }: { model: WaterfallModel; ex
         <span className="text-[12.5px]" style={{ color: "var(--text-2)" }}>
           {model.description}
         </span>
-        <ExportBar name={exportKey} onSvg={() => downloadSvg(exportKey)} onPng={() => downloadPng(exportKey)} />
+        <ExportBar
+          name={exportKey}
+          onSvg={() => downloadSvg(exportKey)}
+          onPng={() => downloadPng(exportKey)}
+          onExcel={() => {
+            const rows: ExportCell[][] = [
+              ["Dönem / Adım", "Tür", "Başlangıç", "Dönem Etkisi", "Kümülatif Bakiye"],
+              ...model.bars.map((bar) => [
+                bar.label,
+                bar.kind === "start" ? "Açılış" : bar.kind === "end" ? "Kapanış" : bar.kind === "increase" ? "Artış" : "Azalış",
+                bar.from,
+                bar.value,
+                bar.to,
+              ]),
+            ];
+            const metaRows: ExportCell[][] = [
+              ["Alan", "Değer"],
+              ["Başlık", model.title],
+              ["Kaynak", model.sourceLabel],
+              ["Veri tarihi (asOf)", model.asOf],
+              ["Eksik (NULL) kayıt", model.unknownCount],
+            ];
+            void downloadAdHocExcel(exportKey, rows, metaRows);
+          }}
+          onCsv={() => {
+            const rows: ExportCell[][] = [
+              ["Dönem / Adım", "Tür", "Başlangıç", "Dönem Etkisi", "Kümülatif Bakiye"],
+              ...model.bars.map((bar) => [
+                bar.label,
+                bar.kind === "start" ? "Açılış" : bar.kind === "end" ? "Kapanış" : bar.kind === "increase" ? "Artış" : "Azalış",
+                bar.from,
+                bar.value,
+                bar.to,
+              ]),
+            ];
+            downloadAdHocCsv(exportKey, rows);
+          }}
+        />
       </div>
 
       {/* Legend pills */}
@@ -607,7 +720,46 @@ export function HeatmapChart({ model, exportKey }: { model: HeatmapModel; export
         <span className="text-[12.5px]" style={{ color: "var(--text-2)" }}>
           {model.description}
         </span>
-        <ExportBar name={exportKey} onSvg={() => downloadSvg(exportKey)} onPng={() => downloadPng(exportKey)} />
+        <ExportBar
+          name={exportKey}
+          onSvg={() => downloadSvg(exportKey)}
+          onPng={() => downloadPng(exportKey)}
+          onExcel={() => {
+            const rows: ExportCell[][] = [
+              ["Satır", ...model.columns.map((c) => c.label), ...(hasTotals ? ["Satır Toplamı"] : [])],
+              ...model.rows.map((r) => [
+                r.label,
+                ...model.columns.map((c) => {
+                  const cell = model.cells.find((x) => x.rowKey === r.key && x.columnKey === c.key);
+                  return !cell || cell.intensity == null ? null : cell.value;
+                }),
+                ...(hasTotals ? [rowTotals.get(r.key) ?? 0] : []),
+              ]),
+            ];
+            const metaRows: ExportCell[][] = [
+              ["Alan", "Değer"],
+              ["Başlık", model.title],
+              ["Kaynak", model.sourceLabel],
+              ["Veri tarihi (asOf)", model.asOf],
+              ["Eksik (NULL) hücre", missingCellCount],
+            ];
+            void downloadAdHocExcel(exportKey, rows, metaRows);
+          }}
+          onCsv={() => {
+            const rows: ExportCell[][] = [
+              ["Satır", ...model.columns.map((c) => c.label), ...(hasTotals ? ["Satır Toplamı"] : [])],
+              ...model.rows.map((r) => [
+                r.label,
+                ...model.columns.map((c) => {
+                  const cell = model.cells.find((x) => x.rowKey === r.key && x.columnKey === c.key);
+                  return !cell || cell.intensity == null ? null : cell.value;
+                }),
+                ...(hasTotals ? [rowTotals.get(r.key) ?? 0] : []),
+              ]),
+            ];
+            downloadAdHocCsv(exportKey, rows);
+          }}
+        />
       </div>
 
       {/* Color Scale Legend */}
@@ -1050,7 +1202,32 @@ export function TreemapChart({ model, exportKey }: { model: TreemapModel; export
         <span className="text-[12.5px]" style={{ color: "var(--text-2)" }}>
           {model.description}
         </span>
-        <ExportBar name={exportKey} onSvg={() => downloadSvg(exportKey)} onPng={() => downloadPng(exportKey)} />
+        <ExportBar
+          name={exportKey}
+          onSvg={() => downloadSvg(exportKey)}
+          onPng={() => downloadPng(exportKey)}
+          onExcel={() => {
+            const rows: ExportCell[][] = [
+              ["Kalem", "Tutar / Değer", "Pay (%)"],
+              ...model.tiles.map((t) => [t.label, t.value, Number((t.share * 100).toFixed(2))]),
+            ];
+            const metaRows: ExportCell[][] = [
+              ["Alan", "Değer"],
+              ["Başlık", model.title],
+              ["Kaynak", model.sourceLabel],
+              ["Veri tarihi (asOf)", model.asOf],
+              ["Eksik (NULL) kayıt", missingTileCount],
+            ];
+            void downloadAdHocExcel(exportKey, rows, metaRows);
+          }}
+          onCsv={() => {
+            const rows: ExportCell[][] = [
+              ["Kalem", "Tutar / Değer", "Pay (%)"],
+              ...model.tiles.map((t) => [t.label, t.value, Number((t.share * 100).toFixed(2))]),
+            ];
+            downloadAdHocCsv(exportKey, rows);
+          }}
+        />
       </div>
 
       <div className="overflow-x-auto">

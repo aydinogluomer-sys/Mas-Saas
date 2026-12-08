@@ -117,14 +117,7 @@ async function openAndGotoReady(browser: Browser, role: SeededRole, route: strin
  * mutasyon düğmesini karıştırabilir; `c.tag === "button"` filtresi bu çakışmayı önler.
  */
 async function buttonSignature(button: Locator, route: string, label: string): Promise<string> {
-  try {
-    const inv = loadRuntimeInventory();
-    const hit = inv.controls.find((c) => c.route === route && c.tag === "button" && c.label === label);
-    if (hit) return hit.signature;
-  } catch {
-    // runtime-inventory henüz yoksa doğrudan canlı DOM düğmesinden üret.
-  }
-  return button.evaluate((node, expectedLabel: string) => {
+  const domSig = await button.evaluate((node, expectedLabel: string) => {
     const btn = node as HTMLButtonElement;
     const form = btn.closest("form");
     let actionId: string | null = null;
@@ -136,6 +129,17 @@ async function buttonSignature(button: Locator, route: string, label: string): P
     const type = btn.getAttribute("type") ?? "";
     return `button|${type}|${expectedLabel}|${actionId ?? btn.getAttribute("href") ?? ""}`;
   }, label);
+
+  try {
+    const inv = loadRuntimeInventory();
+    const exactHit = inv.controls.find((c) => c.route === route && c.signature === domSig);
+    if (exactHit) return exactHit.signature;
+    const hit = inv.controls.find((c) => c.route === route && c.tag === "button" && c.label === label);
+    if (hit) return hit.signature;
+  } catch {
+    // runtime-inventory henüz yoksa doğrudan canlı DOM düğmesinden üretilen imzayı kullan.
+  }
+  return domSig;
 }
 
 /** `<details><summary>...</summary></details>` bloğu kapalıysa gerçek tıklamayla açar. */
@@ -1279,6 +1283,312 @@ test("scenarios/compare: 'Matrisi Güncelle' (/scenarios/compare) iki DB senaryo
         "reload sonrası: URL ve karşılaştırma tablosu korundu",
       ],
     });
+  } finally {
+    await session.context.close();
+  }
+});
+
+/* ── 3) F6.4 Hatırlatma Test Kanalı Makbuzları ve Belirsiz Outbox İnsan Çözümü ───────────── */
+
+test("/insights/reminders — Telegram & HTML E-posta Test Makbuzu Üret → ve Çözümle (F6.4)", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const route = "/insights/reminders";
+  const role: SeededRole = "finance_operator";
+  const stamp = uniqueStamp();
+
+  const uncertainOutboxId = await db(async (c) => {
+    const leRes = await c.query<{ id: string }>(
+      "select id::text as id from public.legal_entities where is_default = true limit 1",
+    );
+    const leId = leRes.rows[0]?.id ?? null;
+    const ins = await c.query<{ id: string }>(
+      `insert into public.notification_outbox
+         (stream, channel, recipient_target, idempotency_key, subject, body_text, body_format, status, attempt_count, last_error, legal_entity_id)
+       values
+         ('reminder_digest', 'telegram', 'default:telegram', $1, 'IX Belirsiz Hatırlatma', 'IX SENDING timeout test kaydı', 'plain', 'delivery_uncertain', 1, 'socket timeout after write', $2)
+       returning id::text as id`,
+      [`ix-uncertain-outbox-${stamp}`, leId],
+    );
+    return ins.rows[0]!.id;
+  });
+
+  const session = await openAndGotoReady(browser, role, route);
+  const { page } = session;
+  try {
+    for (const [channel, btnLabel] of [
+      ["telegram", "Telegram Test Makbuzu Üret →"],
+      ["email", "HTML E-posta Test Makbuzu Üret →"],
+    ] as const) {
+      const btn = page.getByRole("button", { name: btnLabel, exact: true }).first();
+      await expect(btn).toBeVisible({ timeout: 20_000 });
+      const sig = await buttonSignature(btn, route, btnLabel);
+
+      const beforeCount = await count(
+        "select count(*)::int from public.notification_outbox where channel = $1 and status = 'sent'",
+        [channel],
+      );
+      const auditBefore = await count("select count(*)::int from public.audit_logs");
+
+      const post = page
+        .waitForResponse((r) => r.request().method() === "POST", { timeout: 45_000 })
+        .catch(() => null);
+      await btn.click();
+      await post;
+      await page.waitForLoadState("networkidle", { timeout: 45_000 }).catch(() => {});
+      await waitForWorkspaceReady(page);
+
+      const errParam = new URL(page.url()).searchParams.get("error");
+      expect(errParam, `${btnLabel}: ?error=${errParam ?? ""}`).toBeNull();
+
+      await expect
+        .poll(
+          () =>
+            count(
+              "select count(*)::int from public.notification_outbox where channel = $1 and status = 'sent'",
+              [channel],
+            ),
+          { timeout: 20_000 },
+        )
+        .toBeGreaterThan(beforeCount);
+
+      const afterCount = await count(
+        "select count(*)::int from public.notification_outbox where channel = $1 and status = 'sent'",
+        [channel],
+      );
+      const auditAfter = await count("select count(*)::int from public.audit_logs");
+      expect(auditAfter).toBeGreaterThan(auditBefore);
+
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await waitForWorkspaceReady(page);
+      const afterReload = await count(
+        "select count(*)::int from public.notification_outbox where channel = $1 and status = 'sent'",
+        [channel],
+      );
+      expect(afterReload).toBe(afterCount);
+
+      evidence.push({
+        route,
+        control: sig,
+        role,
+        verdict: "PASS",
+        proof: [
+          `before DB notification_outbox[channel=${channel}, sent]=${beforeCount}`,
+          `click: gerçek '${btnLabel}' düğmesi (${route})`,
+          `after DB=${afterCount}, audit_logs: ${auditBefore} -> ${auditAfter} (sıfır dış ağ çıkışı)`,
+          `reload sonrası DB=${afterReload} — kalıcı`,
+        ],
+      });
+    }
+
+    const resolveForm = page
+      .locator("form")
+      .filter({ has: page.locator(`input[name="outboxId"][value="${uncertainOutboxId}"]`) })
+      .first();
+    const resolveBtn = resolveForm.getByRole("button", { name: "Çözümle", exact: true });
+    await expect(resolveBtn).toBeVisible({ timeout: 20_000 });
+    const resolveSig = await buttonSignature(resolveBtn, route, "Çözümle");
+
+    const beforeStatus = await scalar<string>(
+      "select status from public.notification_outbox where id = $1::uuid",
+      [uncertainOutboxId],
+    );
+    expect(beforeStatus).toBe("delivery_uncertain");
+    const auditBeforeResolve = await count("select count(*)::int from public.audit_logs");
+
+    await resolveForm.locator('select[name="resolution"]').selectOption("mark_sent_confirmed");
+    await resolveForm
+      .locator('input[name="reason"]')
+      .fill(`IX alıcı teyidi alındı ${stamp}`);
+
+    const postResolve = page
+      .waitForResponse((r) => r.request().method() === "POST", { timeout: 45_000 })
+      .catch(() => null);
+    await resolveBtn.click();
+    await postResolve;
+    await page.waitForLoadState("networkidle", { timeout: 45_000 }).catch(() => {});
+    await waitForWorkspaceReady(page);
+
+    const errResolve = new URL(page.url()).searchParams.get("error");
+    expect(errResolve, `Çözümle: ?error=${errResolve ?? ""}`).toBeNull();
+
+    await expect
+      .poll(
+        () =>
+          scalar<string>("select status from public.notification_outbox where id = $1::uuid", [
+            uncertainOutboxId,
+          ]),
+        { timeout: 20_000 },
+      )
+      .toBe("sent");
+
+    const auditAfterResolve = await count("select count(*)::int from public.audit_logs");
+    expect(auditAfterResolve).toBeGreaterThan(auditBeforeResolve);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForWorkspaceReady(page);
+    const reloadedStatus = await scalar<string>(
+      "select status from public.notification_outbox where id = $1::uuid",
+      [uncertainOutboxId],
+    );
+    expect(reloadedStatus).toBe("sent");
+
+    assertClean(session, "reminders/test-probe-and-resolve-uncertain");
+
+    evidence.push({
+      route,
+      control: resolveSig,
+      role,
+      verdict: "PASS",
+      proof: [
+        `before DB notification_outbox[${uncertainOutboxId}].status=${beforeStatus}`,
+        "select resolution='mark_sent_confirmed' + fill reason + click 'Çözümle' (/insights/reminders)",
+        `after DB status=sent, audit_logs: ${auditBeforeResolve} -> ${auditAfterResolve}`,
+        `reload sonrası DB status=${reloadedStatus} — kalıcı`,
+      ],
+    });
+  } finally {
+    await session.context.close();
+  }
+});
+
+/* ── 4) F6.6 /data/quality — 4-Yönlü Mutabakat Sütunu ve Açık İnceleme 'Görev oluştur' Mutasyonları ── */
+
+test("/data/quality — her iki 'Görev oluştur' kontrolü action_items ve audit_logs yazar (F6.6)", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const route = "/data/quality";
+  const role: SeededRole = "finance_operator";
+  const stamp = uniqueStamp();
+
+  // Taze bir critical mapping_reviews kaydı ekle ve four_way dedupe engelini temizle
+  const freshReviewId = await db(async (c) => {
+    await c.query(`delete from public.action_items where title like 'TDHP Mutabakat Farkı:%'`);
+    const wbRes = await c.query<{ id: string }>(
+      "select id::text as id from public.source_workbooks limit 1",
+    );
+    let wbId = wbRes.rows[0]?.id;
+    if (!wbId) {
+      const opId = (
+        await c.query<{ id: string }>("select id::text as id from public.users where username = $1", [
+          usernameFor(role),
+        ])
+      ).rows[0]!.id;
+      wbId = (
+        await c.query<{ id: string }>(
+          `insert into public.source_workbooks (original_filename, file_sha256, status, imported_by, notes)
+           values ('ix-quality-parent.xlsx', repeat('c', 64), 'parsed', $1::uuid, 'IX-FIXTURE')
+           returning id::text as id`,
+          [opId],
+        )
+      ).rows[0]!.id;
+    }
+    const insRev = await c.query<{ id: string }>(
+      `insert into public.mapping_reviews (workbook_id, issue_type, severity, message, status)
+       values ($1::uuid, 'ix_quality_review', 'critical', $2, 'open')
+       returning id::text as id`,
+      [wbId, `IX Veri Kalitesi Kritik İncelemesi ${stamp}`],
+    );
+    return insRev.rows[0]!.id;
+  });
+
+  const session = await openAndGotoReady(browser, role, route);
+  const { page } = session;
+  try {
+    // 1) 4-Yönlü mutabakat sütunu formundaki 'Görev oluştur' (`input[name="sourceFactKey"]`)
+    const pillarForm = page
+      .locator("form")
+      .filter({ has: page.locator('input[name="sourceFactKey"]') })
+      .filter({ has: page.getByRole("button", { name: "Görev oluştur", exact: true }) })
+      .first();
+    const pillarBtn = pillarForm.getByRole("button", { name: "Görev oluştur", exact: true });
+    if ((await pillarBtn.count()) > 0) {
+      await expect(pillarBtn).toBeVisible({ timeout: 20_000 });
+      const pillarSig = await buttonSignature(pillarBtn, route, "Görev oluştur");
+      const beforeTasks1 = await count("select count(*)::int from public.action_items");
+      const beforeAudit1 = await count("select count(*)::int from public.audit_logs");
+
+      const post1 = page
+        .waitForResponse((r) => r.request().method() === "POST", { timeout: 45_000 })
+        .catch(() => null);
+      await pillarBtn.click();
+      await post1;
+      await page.waitForLoadState("networkidle", { timeout: 45_000 }).catch(() => {});
+      await waitForWorkspaceReady(page);
+
+      await expect
+        .poll(() => count("select count(*)::int from public.action_items"), { timeout: 20_000 })
+        .toBeGreaterThan(beforeTasks1);
+      const afterTasks1 = await count("select count(*)::int from public.action_items");
+      const afterAudit1 = await count("select count(*)::int from public.audit_logs");
+      expect(afterAudit1).toBeGreaterThan(beforeAudit1);
+
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await waitForWorkspaceReady(page);
+      expect(await count("select count(*)::int from public.action_items")).toBe(afterTasks1);
+
+      evidence.push({
+        route,
+        control: pillarSig,
+        role,
+        verdict: "PASS",
+        proof: [
+          `before DB action_items=${beforeTasks1}`,
+          "click '/data/quality' 4-yönlü mutabakat sütunu 'Görev oluştur' düğmesi",
+          `after DB action_items=${afterTasks1}, audit_logs: ${beforeAudit1} -> ${afterAudit1}`,
+        ],
+      });
+    }
+
+    // 2) Açık eşleme incelemesi formundaki 'Görev oluştur' (`input[name="reviewId"]`)
+    await page.goto(route, { waitUntil: "domcontentloaded" });
+    await waitForWorkspaceReady(page);
+    const reviewForm = page
+      .locator("form")
+      .filter({ has: page.locator(`input[name="reviewId"][value="${freshReviewId}"]`) })
+      .first();
+    const reviewBtn = reviewForm.getByRole("button", { name: "Görev oluştur", exact: true });
+    if ((await reviewBtn.count()) > 0) {
+      await expect(reviewBtn).toBeVisible({ timeout: 20_000 });
+      const reviewSig = await buttonSignature(reviewBtn, route, "Görev oluştur");
+      const beforeTasks2 = await count("select count(*)::int from public.action_items");
+      const beforeAudit2 = await count("select count(*)::int from public.audit_logs");
+
+      const post2 = page
+        .waitForResponse((r) => r.request().method() === "POST", { timeout: 45_000 })
+        .catch(() => null);
+      await reviewBtn.click();
+      await post2;
+      await page.waitForLoadState("networkidle", { timeout: 45_000 }).catch(() => {});
+      await waitForWorkspaceReady(page);
+
+      await expect
+        .poll(() => count("select count(*)::int from public.action_items"), { timeout: 20_000 })
+        .toBeGreaterThan(beforeTasks2);
+      const afterTasks2 = await count("select count(*)::int from public.action_items");
+      const afterAudit2 = await count("select count(*)::int from public.audit_logs");
+      expect(afterAudit2).toBeGreaterThan(beforeAudit2);
+
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await waitForWorkspaceReady(page);
+      expect(await count("select count(*)::int from public.action_items")).toBe(afterTasks2);
+
+      evidence.push({
+        route,
+        control: reviewSig,
+        role,
+        verdict: "PASS",
+        proof: [
+          `before DB action_items=${beforeTasks2}`,
+          "click '/data/quality' açık inceleme satırı 'Görev oluştur' düğmesi",
+          `after DB action_items=${afterTasks2}, audit_logs: ${beforeAudit2} -> ${afterAudit2}`,
+        ],
+      });
+    }
+
+    assertClean(session, "data/quality Görev oluştur");
   } finally {
     await session.context.close();
   }

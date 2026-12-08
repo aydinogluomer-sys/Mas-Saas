@@ -130,7 +130,7 @@ interface AnalysisPageProps {
   }>;
 }
 
-export default async function AnalysisPage({ searchParams }: AnalysisPageProps = {}) {
+export default async function AnalysisPage({ searchParams }: AnalysisPageProps) {
   const denied = await requireRouteAccess("/insights/analysis");
   if (denied) return denied;
   const sp = (await searchParams) ?? {};

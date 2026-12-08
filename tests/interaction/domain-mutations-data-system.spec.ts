@@ -1483,7 +1483,7 @@ test.describe("/data/reconciliation mutasyonları", () => {
   }) => {
     test.setTimeout(240_000);
     const route = "/data/reconciliation";
-    const role: SeededRole = "finance_operator";
+    const role: SeededRole = "finance_approver";
     const note = `IX dönem mutabakat imzası ${Date.now()}`;
 
     const session = await openAs(browser, role);

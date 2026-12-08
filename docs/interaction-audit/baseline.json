@@ -22,8 +22,8 @@
     "  pnpm interaction:gate:strict  -> strict  (tam guvence; cutover SONRASI sertlestirme hedefi)"
   ],
   "untested": 0,
-  "pass": 2699,
-  "measuredAt": "2026-11-12T22:08:35+03:00",
-  "measuredAtCommit": "7d02c51+",
-  "measuredNote": "2699 kesfedilen kontrol (%100 kapsam); 2699 PASS (1885 navigation, 593 ui-state, 198 mutation, 23 export), 0 UNTESTED, FAIL=0, manifestosuz=0. Uretim derlemesi (.next/standalone), harcanabilir DB (mas_radar_interaction_verify, 0115), 5 gercek oturum (rol basina tazelenmis), MAS_LOCAL_PASSWORDLESS=0, QA bypass kapali."
+  "pass": 5788,
+  "measuredAt": "2026-12-08T02:55:00+03:00",
+  "measuredAtCommit": "d505c2ce+",
+  "measuredNote": "F7.5 Ekran Paketi QA + Faz F7 Kapisi: 73 statik (dashboard) rotasi × 5 rol uzerinde 5861 kesfedilen kontrol (%100 kapsam); 5788 PASS + 73 EXPECTED_DISABLED (3344 navigation, 2000 ui-state, 452 mutation, 65 export), 0 UNTESTED, FAIL=0, manifestosuz=0. Gercek uretim derlemesi (scripts/build-safe.ts + prepare-runtime.ts + start-standalone.ts), izole PostgreSQL 16.14 (127.0.0.1:55475 / mas_radar_f75_verify, 125/0125 migration), 5 gercek /login oturumu, MAS_LOCAL_PASSWORDLESS=0, MAS_LOCAL_WORKSTATION_AUTOLOGIN=0, QA bypass kapali."
 }

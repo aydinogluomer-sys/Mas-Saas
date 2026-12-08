@@ -545,3 +545,28 @@ Kapı bunlar için yeşil vermiyor ve vermeyecek.
 Bu denetimin asıl kazancı sayı değil, **sayının artık var olması**: önceki araç 16 rota tarıyor ve
 "konsola hata düşmedi" ölçütüyle PASS veriyordu — bugün bozulan `markPaid`, `logout` ve
 `createPayment` aksiyonlarının üçünü de yeşil geçirirdi.
+
+---
+
+## Faz F7.5 Güncellemesi — Tam Kapsam Strict Kapı Kapanışı (`UX-01`)
+
+`F2..F7.4` fazları boyunca eklenen ekran ve aksiyonlar (`73` statik `(dashboard)` rotası, `0125` şema seviyesi) üretim derlemesinde (`scripts/build-safe.ts` + `scripts/prepare-runtime.ts` + `scripts/ops/start-standalone.ts`) yeniden tarandı, `tests/interaction/manifest.ts` sözleşmesine bağlandı ve hem `interaction:gate` (ratchet) hem de `interaction:gate:strict` kapıları **sıfır borçla** geçirildi:
+
+| Ölçüt | Değer |
+|---|---|
+| Keşfedilen etkileşimli `(rota, kontrol)` çifti | **5.861** (`73` statik dashboard rotası × `5` rol, `0` konsol/sayfa sorunu) |
+| `PASS` (kanıtlanmış kontrol tabanı — `baseline.json` yukarı kilitlendi) | **5.788** (`2.699` → `5.788`) |
+| `EXPECTED_DISABLED` (ekranda yazılı gerekçeli pasif kontrol) | **73** |
+| `UNTESTED` | **0** |
+| `FAIL` | **0** |
+| Manifestosuz (`unmapped`) kontrol | **0** |
+| Doğrulama sınıfı dağılımı | `3.344` `navigation` · `2.000` `ui-state` · `452` `mutation` · `65` `export` |
+
+### F7.5 sırasında yakalanıp kapatılan üretim derlemesi ve etkileşim kusurları
+
+1. **`src/app/(dashboard)/data/integrations/page.tsx` (`AppLink` standardizasyonu):** Doğrudan `next/link` kullanımı `@/components/ui/app-link` ile değiştirilerek tüm `(dashboard)` rotalarında gezinme geri bildirimi bütünlüğü sağlandı.
+2. **`src/components/finance/check-bordro-workbench.tsx` ve `src/components/imports/v2-async-status.tsx` (Üretim derlemesi `"use client"` → `node:*` sızıntısı):** Sunucu modüllerinden yapılan çalışma zamanı sabit importları `import type` + derleme zamanı tip korumasına dönüştürülerek `next build` Webpack paketleme hatası giderildi.
+3. **5 `page.tsx` Next.js 15 `PageProps` tip imzası (`cashflow/monthly`, `finance/maturities`, `insights/analysis`, `production/capacity`, `production/profitability`):** Üretim `next build` `.next/types` doğrulamasında `TS2344` üreten varsayılan `= {}` parametresi temizlendi (`MonthlyCashflow` için test uyumlu fonksiyon aşırı yüklemesi korundu).
+4. **`src/components/charts/advanced-charts.tsx` (`ExportBar` 13-Hafta Şelale Grafiği Excel/CSV HTTP 400 kusuru):** Kayıtlı sunucu analizi dışındaki özel `exportKey` (`nakit_koprusu_13h`, `varyans_selalesi_h1` vb.) kullanan `WaterfallChart`, `HeatmapChart` ve `TreemapChart` bileşenlerinde kırık `GET /api/analytics/export?analysis=...` (`HTTP 400`) bağlantıları yerine `POST /api/analytics/export` (`.xlsx`) ve UTF-8 BOM `.csv` dışa aktarım düğmeleri bağlandı ve Playwright ile doğrulandı.
+5. **`/data/reconciliation` 4-göz mutabakat imzalama rolü (`F4.4`):** Etkileşim testi ve kanıt kaydı `finance_approver` yetkisiyle hizalandı.
+6. **`src/app/(dashboard)/scenarios/[runId]/page.tsx` (`deleteScenarioRunAction` yetkisiz rol görünürlüğü):** Salt-okunur `viewer` ve silme yetkisi olmayan rollere etkin olarak gösterilen `"Bu çalıştırmayı sil (yalnız senaryo kaydı)"` formu `can(session.role, "scenario_runs", "delete")` yetki kontrolüyle sınırlandırıldı.

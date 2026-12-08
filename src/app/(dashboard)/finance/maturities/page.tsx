@@ -20,7 +20,7 @@ export default async function MaturitiesPage({
   searchParams,
 }: {
   searchParams?: Promise<{ month?: string; kind?: string; bucket?: string; currency?: string }>;
-} = {}) {
+}) {
   const denied = await requireRouteAccess("/finance/maturities");
   if (denied) return denied;
   const sp = searchParams ? await searchParams : {};

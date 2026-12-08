@@ -31,7 +31,7 @@ export default async function ProfitabilityPage({
   searchParams,
 }: {
   searchParams?: Promise<{ modelId?: string; basis?: string; part?: string }>;
-} = {}) {
+}) {
   const denied = await requireRouteAccess("/production/profitability");
   if (denied) return denied;
   const sp = searchParams ? await searchParams : {};

@@ -1,5 +1,8 @@
 import Link from "@/components/ui/app-link";
 import { notFound } from "next/navigation";
+import { getRequestUser } from "@/lib/auth";
+import { can } from "@/lib/authz/matrix";
+import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { getPool } from "@/lib/db";
 import { decimal } from "@/lib/money";
 import {
@@ -14,7 +17,6 @@ import { Panel, fmtTL } from "@/components/ui/panel";
 import { ChartShell, Disclaimer, KpiCard, TableShell } from "@/components/ui/shell";
 import { ScenarioChart, type ScenarioLine } from "@/components/scenarios/chart";
 import { deleteScenarioRunAction } from "../actions";
-import { requireRouteAccess } from "@/lib/authz/route-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +35,9 @@ export default async function ScenarioRunPage({
   const { runId } = await params;
   // FND-08: Validate UUID syntax BEFORE opening DB pool (`0` SQL queries on malformed runId)
   if (!isValidScenarioUuid(runId)) notFound();
+
+  const session = await getRequestUser();
+  const canDeleteRun = session != null && can(session.role, "scenario_runs", "delete");
 
   const pool = getPool();
   const [data, weeks] = await Promise.all([
@@ -416,20 +421,22 @@ export default async function ScenarioRunPage({
         </div>
       </Panel>
 
-      <form action={deleteScenarioRunAction}>
-        <input type="hidden" name="runId" value={run.id} />
-        <button
-          type="submit"
-          className="border px-3 py-1.5 text-xs font-medium hover:text-neg"
-          style={{
-            borderColor: "var(--line-strong)",
-            background: "var(--surface-2)",
-            color: "var(--text-2)",
-          }}
-        >
-          Bu çalıştırmayı sil (yalnız senaryo kaydı)
-        </button>
-      </form>
+      {canDeleteRun ? (
+        <form action={deleteScenarioRunAction}>
+          <input type="hidden" name="runId" value={run.id} />
+          <button
+            type="submit"
+            className="border px-3 py-1.5 text-xs font-medium hover:text-neg"
+            style={{
+              borderColor: "var(--line-strong)",
+              background: "var(--surface-2)",
+              color: "var(--text-2)",
+            }}
+          >
+            Bu çalıştırmayı sil (yalnız senaryo kaydı)
+          </button>
+        </form>
+      ) : null}
     </>
   );
 }

@@ -2465,3 +2465,198 @@ test("[35/35] /finance/profitability — Kuralı kaydet (profitability/rule-save
     await session.context.close();
   }
 });
+
+test("[36/36] /cashflow/close — Dönemini Kilitle ve Kilidi Gerekçeyle Aç (cashflow/lock-period & reopen-period)", async ({
+  browser,
+}) => {
+  const route = "/cashflow/close";
+  const role: SeededRole = "finance_manager";
+  const defaultYm = istanbulTodayIso().slice(0, 7);
+  const monthStart = `${defaultYm}-01`;
+  const [yNum, mNum] = defaultYm.split("-").map(Number);
+  const nextMonthStart =
+    mNum === 12
+      ? `${yNum + 1}-01-01`
+      : `${yNum}-${String(mNum + 1).padStart(2, "0")}-01`;
+  const lockLabel = `${defaultYm} Dönemini Kilitle`;
+  const reopenLabel = "Kilidi Gerekçeyle Aç";
+
+  const savedBlockers = await db(async (c) => {
+    await unlockMonthsForDates(c, [monthStart]);
+    await c.query(
+      `update public.accounting_periods
+          set status = 'reviewed',
+              reopen_reason = 'IX-FIXTURE cashflow close pre-reset'
+        where period_month = $1::date and status = 'locked'`,
+      [monthStart],
+    );
+    const missingPi = (
+      await c.query<{ id: string; amount: string | null; amount_status: string }>(
+        `select id::text as id, amount::text as amount, amount_status
+           from public.payment_instances
+          where due_date >= $1::date and due_date < $2::date
+            and status <> 'cancelled'
+            and (amount is null or amount_status = 'missing')`,
+        [monthStart, nextMonthStart],
+      )
+    ).rows;
+    for (const row of missingPi) {
+      await c.query(
+        `update public.payment_instances
+            set amount = 125.00, amount_status = 'estimated'
+          where id = $1::uuid`,
+        [row.id],
+      );
+    }
+
+    const draftInv = (
+      await c.query<{ id: string; issue_date: string }>(
+        `select id::text as id, to_char(issue_date, 'YYYY-MM-DD') as issue_date
+           from public.invoices
+          where issue_date >= $1::date and issue_date < $2::date
+            and status = 'draft'`,
+        [monthStart, nextMonthStart],
+      )
+    ).rows;
+    for (const row of draftInv) {
+      await c.query(`update public.invoices set issue_date = '2098-06-15'::date where id = $1::uuid`, [row.id]);
+    }
+
+    const unmatchedBt = (
+      await c.query<{ id: string }>(
+        `select id::text as id
+           from public.bank_transactions
+          where txn_date >= $1::date and txn_date < $2::date
+            and status = 'unmatched'`,
+        [monthStart, nextMonthStart],
+      )
+    ).rows;
+    for (const row of unmatchedBt) {
+      await c.query(
+        `update public.bank_transactions
+            set status = 'ignored', ignored_reason = 'IX-TEMP-CLOSE'
+          where id = $1::uuid`,
+        [row.id],
+      );
+    }
+
+    const provFx = (
+      await c.query<{ id: string }>(
+        `select id::text as id
+           from public.management_journal_entries
+          where entry_date >= $1::date and entry_date < $2::date
+            and status = 'provisional_fx'`,
+        [monthStart, nextMonthStart],
+      )
+    ).rows;
+    for (const row of provFx) {
+      await c.query(
+        `update public.management_journal_entries set status = 'posted' where id = $1::uuid`,
+        [row.id],
+      );
+    }
+
+    return { missingPi, draftInv, unmatchedBt, provFx };
+  });
+
+  const session = await openAs(browser, role);
+  try {
+    await gotoReady(session.page, route);
+    const lockBtn = session.page.getByRole("button", { name: lockLabel, exact: true }).first();
+    await expect(lockBtn).toBeVisible({ timeout: 20_000 });
+    await expect(lockBtn).toBeEnabled();
+    const lockSignature = await resolveFinanceSignature(route, lockLabel, session.page);
+
+    await executeAndVerifyMutation({
+      id: "cashflow-close-lock-period",
+      session,
+      route,
+      role,
+      signature: lockSignature,
+      labelForProof: lockLabel,
+      button: lockBtn,
+      readState: async () =>
+        await scalar<string>(
+          `select status || '|fp=' || (lock_fingerprint is not null)::text
+             from public.accounting_periods
+            where period_month = $1::date
+            order by (status = 'locked') desc, updated_at desc
+            limit 1`,
+          [monthStart],
+        ),
+      isCommitted: (_before, cur) => cur === "locked|fp=true",
+      describeState: (s) => `accounting_periods[${monthStart}]=${s ?? "none"}`,
+    });
+
+    const reopenBtn = session.page.getByRole("button", { name: reopenLabel, exact: true }).first();
+    await expect(reopenBtn).toBeVisible({ timeout: 20_000 });
+    const reopenForm = session.page
+      .locator("form")
+      .filter({ has: reopenBtn })
+      .first();
+    await reopenForm
+      .locator('input[name="reason"]')
+      .fill("IX F7.5 dönem kapanışı kilit açma doğrulaması");
+    const reopenSignature = await resolveFinanceSignature(route, reopenLabel, session.page);
+
+    await executeAndVerifyMutation({
+      id: "cashflow-close-reopen-period",
+      session,
+      route,
+      role,
+      signature: reopenSignature,
+      labelForProof: reopenLabel,
+      button: reopenBtn,
+      readState: async () =>
+        await scalar<string>(
+          `select status from public.accounting_periods
+            where period_month = $1::date
+            order by updated_at desc
+            limit 1`,
+          [monthStart],
+        ),
+      isCommitted: (before, cur) => before === "locked" && cur === "reviewed",
+      describeState: (s) => `accounting_periods[${monthStart}]=${s ?? "none"}`,
+    });
+  } finally {
+    await session.context.close().catch(() => {});
+    await db(async (c) => {
+      await unlockMonthsForDates(c, [monthStart]);
+      await c.query(
+        `update public.accounting_periods
+            set status = 'reviewed',
+                reopen_reason = 'IX-FIXTURE cashflow close post-reset'
+          where period_month = $1::date and status = 'locked'`,
+        [monthStart],
+      );
+      for (const row of savedBlockers.missingPi) {
+        await c.query(
+          `update public.payment_instances
+              set amount = $2::numeric, amount_status = $3
+            where id = $1::uuid`,
+          [row.id, row.amount, row.amount_status],
+        );
+      }
+      for (const row of savedBlockers.draftInv) {
+        await c.query(
+          `update public.invoices set issue_date = $2::date where id = $1::uuid`,
+          [row.id, row.issue_date],
+        );
+      }
+      for (const row of savedBlockers.unmatchedBt) {
+        await c.query(
+          `update public.bank_transactions
+              set status = 'unmatched', ignored_reason = null
+            where id = $1::uuid`,
+          [row.id],
+        );
+      }
+      for (const row of savedBlockers.provFx) {
+        await c.query(
+          `update public.management_journal_entries set status = 'provisional_fx' where id = $1::uuid`,
+          [row.id],
+        );
+      }
+    });
+  }
+});

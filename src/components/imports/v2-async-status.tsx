@@ -1,8 +1,14 @@
 "use client";
 
-import type { AsyncPreviewJobStatus } from "@/lib/importers/v2/async-runner";
-import { IMPORT_QUEUE_WARN_SECONDS, IMPORT_STALE_RUNNING_SECONDS } from "@/lib/importers/v2/async-runner";
+import type {
+  AsyncPreviewJobStatus,
+  IMPORT_QUEUE_WARN_SECONDS as ServerQueueWarnSeconds,
+  IMPORT_STALE_RUNNING_SECONDS as ServerStaleRunningSeconds,
+} from "@/lib/importers/v2/async-runner";
 import { Badge, type Tone } from "@/components/ui/badge";
+
+const IMPORT_QUEUE_WARN_SECONDS: typeof ServerQueueWarnSeconds = 15;
+const IMPORT_STALE_RUNNING_SECONDS: typeof ServerStaleRunningSeconds = 120;
 
 export interface AsyncJobSessionMeta {
   jobId: string;

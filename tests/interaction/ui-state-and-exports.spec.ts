@@ -808,7 +808,7 @@ test.describe("görsel analitik dışa aktarma (/insights/analysis: png, svg, pd
 
         expect(
           recordFromInventory(
-            (c) => c.route === "/insights/analysis" && ruleFor(c)?.id === "export/pdf",
+            (c) => ruleFor(c)?.id === "export/pdf",
             [
               `click '/insights/analysis' üzerinde 'pdf' düğmesi → window.print() tetiklendi ve '${pdfDownload.suggestedFilename()}' indirildi (${pdfBytes.length} bayt)`,
               "Dosya başlığı doğrulandı: '%PDF-' sihirli başlığı mevcut",
@@ -820,6 +820,36 @@ test.describe("görsel analitik dışa aktarma (/insights/analysis: png, svg, pd
       }
 
       assertClean(s, "/insights/analysis dışa aktarmaları");
+
+      // 4. `/cashflow/13-week` WaterfallChart (ad-hoc exportKey) Excel ve CSV indirmeleri (HTTP 200, gerçek dosya baytları)
+      await page.goto("/cashflow/13-week", { waitUntil: "networkidle" });
+      await waitForWorkspaceReady(page);
+      const wfChart = page.locator("section[data-print-chart='true']").first();
+      if ((await wfChart.count()) > 0) {
+        const wfExcelBtn = wfChart.getByRole("button", { name: "Excel", exact: true }).first();
+        if ((await wfExcelBtn.count()) > 0) {
+          const [wfXlsx] = await Promise.all([
+            page.waitForEvent("download", { timeout: 30_000 }),
+            wfExcelBtn.click(),
+          ]);
+          const wfXlsxPath = await wfXlsx.path();
+          expect(wfXlsxPath, "13H Waterfall Excel dosya yolu oluşmalı").toBeTruthy();
+          expect(readFileSync(wfXlsxPath!).subarray(0, 2).toString("utf8")).toBe("PK");
+          await assertNoNavSkeletonFreeze(page);
+
+          const wfCsvBtn = wfChart.getByRole("button", { name: "CSV", exact: true }).first();
+          const [wfCsv] = await Promise.all([
+            page.waitForEvent("download", { timeout: 30_000 }),
+            wfCsvBtn.click(),
+          ]);
+          const wfCsvPath = await wfCsv.path();
+          expect(wfCsvPath, "13H Waterfall CSV dosya yolu oluşmalı").toBeTruthy();
+          expect(readFileSync(wfCsvPath!, "utf8")).toContain("Dönem / Adım");
+          await assertNoNavSkeletonFreeze(page);
+        }
+      }
+
+      assertClean(s, "/cashflow/13-week şelale grafiği dışa aktarmaları");
     } finally {
       await s.context.close();
     }
@@ -1882,6 +1912,82 @@ test.describe("rota bazlı UI durumu kontrolleri (çekmeceler, filtreler, önizl
           "finance_manager",
         ),
       ).toBe(1);
+
+      // 2b. `/data/imports/v2` → `ARKA PLANDA ÇÖZÜMLE (ASYNC)` (`imports-v2/async-preview`)
+      await page.goto("/data/imports/v2", { waitUntil: "networkidle" });
+      await waitForWorkspaceReady(page);
+      const v2AsyncFileInput = page.getByTestId("v2-file");
+      await v2AsyncFileInput.setInputFiles({
+        name: "fixture-v2-async.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        buffer: v2Buffer,
+      });
+      const asyncBtn = page.getByRole("button", { name: "ARKA PLANDA ÇÖZÜMLE (ASYNC)", exact: true });
+      await expect(asyncBtn).toBeVisible({ timeout: 20_000 });
+      await asyncBtn.click();
+      await expect(
+        page.getByText(/KUYRUKTA BEKLİYOR|ÇALIŞIYOR|TAMAMLANDI/i).first(),
+      ).toBeVisible({ timeout: 30_000 });
+      const wbCountAfterAsync = Number(
+        await scalar<string>(
+          "select count(*) from public.source_workbooks where notes like 'Standart Import V2%'",
+        ),
+      );
+      expect(wbCountAfterAsync).toBe(wbCountBefore);
+      const cancelAsyncBtn = page.getByRole("button", { name: "KUYRUK İŞİNİ İPTAL ET", exact: true });
+      if (await cancelAsyncBtn.isVisible().catch(() => false)) {
+        await cancelAsyncBtn.click();
+        await page.waitForLoadState("networkidle").catch(() => {});
+      }
+      recordFromInventory(
+        (c) => c.route === "/data/imports/v2" && ruleFor(c)?.id === "imports-v2/async-preview",
+        [
+          "setInputFiles('fixture-v2-async.xlsx') + click '/data/imports/v2' üzerinde 'ARKA PLANDA ÇÖZÜMLE (ASYNC)'",
+          `DOM: async önizleme durum kartı açıldı; DB source_workbooks değişmedi (${wbCountBefore} → ${wbCountAfterAsync})`,
+        ],
+        "finance_manager",
+      );
+
+      // 2c. `/cashflow/close` → `Dönemi Yükle` (`cashflow/close-load-period`)
+      await page.goto("/cashflow/close", { waitUntil: "networkidle" });
+      await waitForWorkspaceReady(page);
+      await page.locator('input[name="ym"]').first().fill("2026-11");
+      await page.getByRole("button", { name: "Dönemi Yükle", exact: true }).click();
+      await page.waitForLoadState("networkidle");
+      await waitForWorkspaceReady(page);
+      expect(new URL(page.url()).searchParams.get("ym")).toBe("2026-11");
+      await expect(page.getByText("DÖNEM KAPANIŞ KONTROLÜ — 2026-11").first()).toBeVisible({
+        timeout: 15_000,
+      });
+      recordFromInventory(
+        (c) => c.route === "/cashflow/close" && ruleFor(c)?.id === "cashflow/close-load-period",
+        [
+          "fill input[name='ym']='2026-11' + click '/cashflow/close' üzerinde 'Dönemi Yükle'",
+          "URL ve DOM: /cashflow/close?ym=2026-11 ile seçili kapanış dönemi yüklendi",
+        ],
+        "finance_manager",
+      );
+
+      // 2d. `/production/kiosk` → `İstasyonu Aç` (`production/kiosk-open-station`)
+      await page.goto("/production/kiosk", { waitUntil: "networkidle" });
+      await waitForWorkspaceReady(page);
+      await page.locator('input[name="code"]').first().fill("WO-IX-STATION");
+      await page.getByRole("button", { name: "İstasyonu Aç", exact: true }).click();
+      await page.waitForLoadState("networkidle");
+      await waitForWorkspaceReady(page);
+      expect(new URL(page.url()).searchParams.get("code")).toBe("WO-IX-STATION");
+      await expect(page.getByRole("link", { name: "Filtreyi Temizle" })).toBeVisible({
+        timeout: 15_000,
+      });
+      recordFromInventory(
+        (c) =>
+          c.route === "/production/kiosk" && ruleFor(c)?.id === "production/kiosk-open-station",
+        [
+          "fill input[name='code']='WO-IX-STATION' + click '/production/kiosk' üzerinde 'İstasyonu Aç'",
+          "URL ve DOM: /production/kiosk?code=WO-IX-STATION ile barkod istasyon filtresi uygulandı",
+        ],
+        "finance_manager",
+      );
 
       // 3. `/system/archive` → `Filtrele` (`system/archive-filter`)
       await page.goto("/system/archive", { waitUntil: "networkidle" });

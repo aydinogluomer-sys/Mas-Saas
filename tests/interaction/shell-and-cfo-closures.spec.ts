@@ -1667,6 +1667,37 @@ test.describe("Dalga 4–7 CFO kritik mutasyonları (DB before/after + audit + r
           terminal_or_provider: `IX iyzico ${tag}`,
         },
       ]);
+      const posCashAcctSelect = posImpForm.locator('select[name="cashAccountId"]');
+      if ((await posCashAcctSelect.count()) > 0) {
+        let firstAcctVal = await posCashAcctSelect
+          .locator('option:not([value=""])')
+          .first()
+          .getAttribute("value")
+          .catch(() => null);
+        if (!firstAcctVal) {
+          firstAcctVal = await db(async (c) => {
+            const ca = await c.query<{ id: string }>(
+              `insert into public.cash_accounts (name, account_type, currency, is_active)
+               values ($1, 'bank_account', 'TRY', true)
+               returning id::text as id`,
+              [`IX POS Banka ${tag}`],
+            );
+            const caId = ca.rows[0]!.id;
+            await c.query(
+              `insert into public.bank_accounts (cash_account_id, bank_name, iban)
+               values ($1::uuid, 'IX Bank', 'TR320010009999901234567890')
+               on conflict (cash_account_id) do nothing`,
+              [caId],
+            );
+            return caId;
+          });
+          await page.goto("/data/integrations", { waitUntil: "networkidle" });
+          await waitForWorkspaceReady(page);
+        }
+        if (firstAcctVal) {
+          await posImpForm.locator('select[name="cashAccountId"]').selectOption(firstAcctVal);
+        }
+      }
       await posImpForm.locator('input[type="file"]').setInputFiles({
         name: `ix-pos-${tag}.json`,
         mimeType: "application/json",

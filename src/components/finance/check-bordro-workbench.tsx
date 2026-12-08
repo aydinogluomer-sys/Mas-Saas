@@ -3,14 +3,49 @@
 import { useMemo, useState } from "react";
 import { executeCheckBordroAction } from "@/app/(dashboard)/finance/actions";
 import { Badge, STATUS_TONE } from "@/components/ui/badge";
-import {
-  CHECK_BORDRO_OPERATIONS,
-  CHECK_BORDRO_OPERATION_LABELS_TR,
-  CHECK_STATUS_LABELS_TR,
-  type CheckBordroOperation,
-  type CheckBordroTargets,
+import type {
+  CheckBordroOperation,
+  CheckBordroTargets,
 } from "@/lib/financing/check-bordro";
 import { formatMoney } from "@/lib/money-format";
+
+const CHECK_BORDRO_OPERATIONS = [
+  "receive_to_portfolio",
+  "endorse_to_vendor",
+  "send_to_bank_collection",
+  "pledge_to_bank_collateral",
+  "issue_own_check",
+  "factor_checks",
+  "mark_cleared",
+  "mark_bounced",
+  "mark_returned",
+] as const satisfies readonly CheckBordroOperation[];
+
+const CHECK_STATUS_LABELS_TR: Record<string, string> = {
+  planned: "planlı",
+  in_portfolio: "portföyde",
+  endorsed_to_vendor: "tedarikçiye cirolu",
+  in_bank_collection: "bankada tahsilde",
+  in_bank_collateral: "bankada teminatta",
+  issued_to_vendor: "keşide (verilen)",
+  cleared: "tahsil / ödendi",
+  bounced: "karşılıksız",
+  returned: "iade edildi",
+  cancelled: "iptal",
+  unknown: "bilinmiyor",
+};
+
+const CHECK_BORDRO_OPERATION_LABELS_TR = {
+  receive_to_portfolio: "Portföye Al / Portföye Geri Çek",
+  endorse_to_vendor: "Tedarikçiye Ciro Et (Alış Faturası Kapat)",
+  send_to_bank_collection: "Bankaya Tahsile Ver",
+  pledge_to_bank_collateral: "Bankaya Kredi Teminatına Ver (LTV)",
+  issue_own_check: "Keşide Borç Çeki/Senedi Çıkışı",
+  factor_checks: "Faktoring / İskonto ile Kırdır (102 + 780)",
+  mark_cleared: "Tahsil Edildi / Ödendi Kapat",
+  mark_bounced: "Karşılıksız (Bounced / Rücu) İşaretle",
+  mark_returned: "İade Edildi İşaretle",
+} as const satisfies Record<CheckBordroOperation, string>;
 
 export interface BordroCandidateCheck {
   id: string;

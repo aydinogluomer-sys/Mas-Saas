@@ -29,7 +29,7 @@ export default async function CapacityPage({
   searchParams,
 }: {
   searchParams?: Promise<{ mode?: string; modelId?: string; op?: string }>;
-} = {}) {
+}) {
   const denied = await requireRouteAccess("/production/capacity");
   if (denied) return denied;
   const sp = searchParams ? await searchParams : {};
