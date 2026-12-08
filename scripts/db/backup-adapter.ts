@@ -144,11 +144,15 @@ export function createBackupAdapter(input: {
  */
 export async function takeVerifiedBackup(
   adapter: Pick<BackupAdapter, "verifyTarget" | "readToolVersions" | "backup">,
-  opts: { dbName: string; systemIdentifier: string; label: string },
+  opts: { dbName: string; systemIdentifier: string; label: string; outDir?: string },
 ): Promise<BackupResult & { toolVersions: PgToolVersions }> {
   adapter.verifyTarget(opts.dbName, opts.systemIdentifier);
   const toolVersions = adapter.readToolVersions(opts.dbName);
-  const result = await adapter.backup({ dbName: opts.dbName, label: opts.label });
+  const result = await adapter.backup({
+    dbName: opts.dbName,
+    label: opts.label,
+    ...(opts.outDir ? { outDir: opts.outDir } : {}),
+  });
   return { ...result, toolVersions };
 }
 

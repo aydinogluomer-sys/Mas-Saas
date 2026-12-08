@@ -252,8 +252,14 @@ export async function createInvoice(
            (direction, invoice_no, party_id, cost_center_id, project_id, department_id, order_id,
             issue_date, due_date, currency, net_amount, tax_amount, gross_amount,
             discount_total, income_tax_withholding_total, payable_amount,
-            dedupe_hash, notes)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12::numeric,$13::numeric,$14::numeric,$15::numeric,$16::numeric,$17,$18)
+            dedupe_hash, notes, legal_entity_id)
+         values (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::numeric,$12::numeric,$13::numeric,$14::numeric,$15::numeric,$16::numeric,$17,$18,
+           coalesce(
+             public.current_legal_entity_id(),
+             (select id from public.legal_entities where is_default = true limit 1)
+           )
+         )
          returning id`,
         [
           input.direction, input.invoiceNo, input.partyId, input.costCenterId ?? null,
@@ -269,7 +275,8 @@ export async function createInvoice(
     } catch (err) {
       await client.query("rollback to savepoint inv_ext_header_sp");
       await client.query("release savepoint inv_ext_header_sp");
-      if ((err as { code?: string })?.code !== "42703") throw err;
+      const code = (err as { code?: string })?.code;
+      if (code !== "42703" && code !== "42883" && code !== "42P01") throw err;
       const insFallback = await client.query<{ id: string }>(
         `insert into public.invoices
            (direction, invoice_no, party_id, cost_center_id, project_id, department_id, order_id,

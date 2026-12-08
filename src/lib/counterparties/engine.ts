@@ -1169,16 +1169,45 @@ export async function createDimension(
     if ((exists.rowCount ?? 0) > 0) throw new DomainError(`"${input.code}" kodu bu tabloda zaten var.`);
 
     // orders carries no name column; its descriptive text goes to notes.
-    const ins =
-      table === "orders"
-        ? await client.query<{ id: string }>(
-            `insert into public.orders (code, notes) values ($1,$2) returning id`,
-            [input.code, input.notes ?? input.name],
-          )
-        : await client.query<{ id: string }>(
-            `insert into public.${table} (code, name, notes) values ($1,$2,$3) returning id`,
-            [input.code, input.name, input.notes ?? null],
-          );
+    // projects & cost_centers carry 0116/0122 RESTRICTIVE legal_entity_id isolation without a DB DEFAULT.
+    let ins: { rows: Array<{ id: string }> };
+    if (table === "orders") {
+      ins = await client.query<{ id: string }>(
+        `insert into public.orders (code, notes) values ($1,$2) returning id`,
+        [input.code, input.notes ?? input.name],
+      );
+    } else if (table === "projects" || table === "cost_centers") {
+      await client.query("savepoint dim_ins_le_sp");
+      try {
+        ins = await client.query<{ id: string }>(
+          `insert into public.${table} (code, name, notes, legal_entity_id)
+           values (
+             $1, $2, $3,
+             coalesce(
+               public.current_legal_entity_id(),
+               (select id from public.legal_entities where is_default = true limit 1)
+             )
+           )
+           returning id`,
+          [input.code, input.name, input.notes ?? null],
+        );
+        await client.query("release savepoint dim_ins_le_sp");
+      } catch (leErr) {
+        await client.query("rollback to savepoint dim_ins_le_sp");
+        await client.query("release savepoint dim_ins_le_sp");
+        const code = (leErr as { code?: string } | null)?.code;
+        if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
+        ins = await client.query<{ id: string }>(
+          `insert into public.${table} (code, name, notes) values ($1,$2,$3) returning id`,
+          [input.code, input.name, input.notes ?? null],
+        );
+      }
+    } else {
+      ins = await client.query<{ id: string }>(
+        `insert into public.${table} (code, name, notes) values ($1,$2,$3) returning id`,
+        [input.code, input.name, input.notes ?? null],
+      );
+    }
 
     await audit(client, {
       actor: actorId, action: `create_${table.replace(/s$/, "")}`, entityTable: table,

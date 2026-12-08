@@ -32,13 +32,18 @@ function safeReadEnvLocal(): Record<string, string> {
 }
 
 function resolveRawOwnerBaseUrl(): string {
-  const fromProcess = process.env.MIGRATION_DATABASE_URL?.trim();
+  const fromProcess =
+    process.env.MIGRATION_DATABASE_URL?.trim() ||
+    process.env.DATABASE_OWNER_URL?.trim() ||
+    process.env.DATABASE_URL?.trim();
   if (fromProcess) return fromProcess;
+  if (process.env.MAS_PG_PORT?.trim()) {
+    return `postgres://postgres:postgres@127.0.0.1:${process.env.MAS_PG_PORT.trim()}/postgres`;
+  }
   const envLocal = safeReadEnvLocal();
   const fromFile = envLocal.MIGRATION_DATABASE_URL?.trim();
   if (fromFile) return fromFile;
-  const port = process.env.MAS_PG_PORT?.trim() || "5432";
-  return `postgres://postgres:postgres@127.0.0.1:${port}/postgres`;
+  return "postgres://postgres:postgres@127.0.0.1:5432/postgres";
 }
 
 export function resolveLocalOwnerUrl(dbName = "postgres"): string {

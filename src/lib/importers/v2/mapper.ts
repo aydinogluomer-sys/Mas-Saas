@@ -3029,16 +3029,19 @@ export async function mapWorkbook(
     result.reviewsOpened++;
   }
 
-  // F2.6 (FND-06 & G08): 14_KAPASITE veya 15_MALIYET yazıldığında V2 kapasite modeli,
-  // makine-dakika tahsisi ve tüm maliyet senaryoları için parça kârlılığı otomatik yenilenir.
-  if (
+  // F2.6 (FND-06 & G08) + F8.1 (ITEM-03): 14_KAPASITE veya 15_MALIYET yazıldığında V2 kapasite modeli,
+  // makine-dakika tahsisi ve tüm maliyet senaryoları için parça kârlılığı tek doğruluk kaynağından yenilenir.
+  const partWritesCount =
     (result.perTable.production_parts?.inserted ?? 0) +
-      (result.perTable.production_parts?.updated ?? 0) +
-      (result.perTable.cost_model_items?.inserted ?? 0) +
-      (result.perTable.cost_model_items?.updated ?? 0) >
-    0
-  ) {
-    await syncV2ProductionModelsWithClient(client, workbookId);
+    (result.perTable.production_parts?.updated ?? 0);
+  const costItemWritesCount =
+    (result.perTable.cost_model_items?.inserted ?? 0) +
+    (result.perTable.cost_model_items?.updated ?? 0);
+  if (partWritesCount + costItemWritesCount > 0) {
+    await syncV2ProductionModelsWithClient(client, workbookId, {
+      partsUpdated: partWritesCount > 0,
+      costItemsUpdated: costItemWritesCount > 0,
+    });
   }
 
   const wbUpd = await client.query("update public.source_workbooks set status = 'mapped' where id = $1", [workbookId]);

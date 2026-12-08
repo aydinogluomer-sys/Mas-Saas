@@ -10,9 +10,113 @@
 // tablosuna (`payments`, `invoices`, `management_journal_*`, `cash_accounts`, `bank_accounts`) dokunmaz.
 
 import type { Pool, PoolClient } from "pg";
-import { decimal, rate, rateOrNull, ratioOrNull } from "@/lib/money";
+import { decimal, mul, rate, rateOrNull, ratioOrNull } from "@/lib/money";
 
 export type CapacityAllocationOp = "torna" | "freze" | "total";
+
+export interface CanonicalMonthlyCapacityInput {
+  itemMaxHours: number | null;
+  itemAvgEff: number | null;
+  partWorkDays: number | null;
+  partShifts: number | null;
+  partAvgEff: number | null;
+  existingHours: number | null;
+  existingMinutes: number | null;
+  existingWorkDays: number | null;
+  existingEff: number | null;
+  /** True when `14_KAPASITE` was re-uploaded alone (`partsUpdated && !costItemsUpdated`). */
+  preferPartShiftDerivation?: boolean;
+}
+
+export interface CanonicalMonthlyCapacityResolution {
+  resolvedHours: number | null;
+  resolvedMinutes: number | null;
+  resolvedWorkDays: number | null;
+  resolvedEff: number | null;
+  source: "cost_model_hours" | "part_shift_derivation" | "existing_capacity_cache" | "none";
+}
+
+/**
+ * F8.1 (`F8.1-ITEM-03`): Single canonical resolver for V2 `capacity_models.monthly_minutes`:
+ *  1) If `15_MALIYET` explicitly provides `monthly_work_hours` (`itemMaxHours != null`) AND this sync
+ *     is NOT a standalone `14_KAPASITE`-only re-upload with explicit `partWorkDays`, `itemMaxHours * 60 * eff` wins.
+ *  2) Otherwise, if `14_KAPASITE` provides `work_days_per_month` (`partWorkDays != null`), live shift/day
+ *     derivation (`partWorkDays * (partShifts ?? 1) * 8 * 60 * eff`) ALWAYS takes precedence over any stale
+ *     cached `existingCap.monthly_minutes`.
+ *  3) Existing cached `monthly_minutes` is used ONLY when neither `15_MALIYET` hours nor `14_KAPASITE`
+ *     workdays are available (e.g. manual capacity parameter row paired with parts that omitted `calisma_gunu`).
+ */
+export function deriveCanonicalMonthlyCapacity(
+  input: CanonicalMonthlyCapacityInput,
+): CanonicalMonthlyCapacityResolution {
+  const preferParts = Boolean(input.preferPartShiftDerivation) && input.partWorkDays != null;
+  const resolvedWorkDays = input.partWorkDays ?? input.existingWorkDays;
+
+  if (!preferParts && input.itemMaxHours != null) {
+    const resolvedEff = input.itemAvgEff ?? input.partAvgEff ?? input.existingEff;
+    return {
+      resolvedHours: input.itemMaxHours,
+      resolvedMinutes: rate(mul(mul(input.itemMaxHours, 60), resolvedEff ?? 1).toString()),
+      resolvedWorkDays,
+      resolvedEff,
+      source: "cost_model_hours",
+    };
+  }
+
+  if (input.partWorkDays != null) {
+    const resolvedEff = input.partAvgEff ?? input.itemAvgEff ?? input.existingEff;
+    const resolvedHours = rate(mul(mul(input.partWorkDays, input.partShifts ?? 1), 8).toString());
+    return {
+      resolvedHours,
+      resolvedMinutes: rate(mul(mul(resolvedHours, 60), resolvedEff ?? 1).toString()),
+      resolvedWorkDays: input.partWorkDays,
+      resolvedEff,
+      source: "part_shift_derivation",
+    };
+  }
+
+  if (input.itemMaxHours != null) {
+    const resolvedEff = input.itemAvgEff ?? input.partAvgEff ?? input.existingEff;
+    return {
+      resolvedHours: input.itemMaxHours,
+      resolvedMinutes: rate(mul(mul(input.itemMaxHours, 60), resolvedEff ?? 1).toString()),
+      resolvedWorkDays,
+      resolvedEff,
+      source: "cost_model_hours",
+    };
+  }
+
+  if (input.existingMinutes != null) {
+    const resolvedEff = input.partAvgEff ?? input.itemAvgEff ?? input.existingEff;
+    return {
+      resolvedHours: input.existingHours,
+      resolvedMinutes: input.existingMinutes,
+      resolvedWorkDays,
+      resolvedEff,
+      source: "existing_capacity_cache",
+    };
+  }
+
+  if (resolvedWorkDays != null) {
+    const resolvedEff = input.partAvgEff ?? input.itemAvgEff ?? input.existingEff;
+    const resolvedHours = rate(mul(mul(resolvedWorkDays, input.partShifts ?? 1), 8).toString());
+    return {
+      resolvedHours,
+      resolvedMinutes: rate(mul(mul(resolvedHours, 60), resolvedEff ?? 1).toString()),
+      resolvedWorkDays,
+      resolvedEff,
+      source: "part_shift_derivation",
+    };
+  }
+
+  return {
+    resolvedHours: null,
+    resolvedMinutes: null,
+    resolvedWorkDays: null,
+    resolvedEff: input.partAvgEff ?? input.itemAvgEff ?? input.existingEff,
+    source: "none",
+  };
+}
 
 export interface CapacityAllocationMetricRow {
   operation_type: string;

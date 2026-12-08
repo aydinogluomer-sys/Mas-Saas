@@ -102,8 +102,17 @@ async function main(): Promise<void> {
     await client.query("set local role mas_radar_admin");
 
     const party = await pool.query<{ id: string }>("select id from public.parties limit 1");
-    if (party.rowCount !== 1) throw new Error("parties boş — referans seed uygulanmamış.");
-    const partyId = party.rows[0].id;
+    const partyId =
+      party.rowCount === 1
+        ? party.rows[0].id
+        : (
+            await pool.query<{ id: string }>(
+              `insert into public.parties (name, normalized_name, party_type)
+               values ($1, $2, 'customer')
+               returning id`,
+              [`${MARK}PARTY`, `${MARK.toLowerCase()}party`],
+            )
+          ).rows[0].id;
 
     // ── Fixture ────────────────────────────────────────────────────────────────────────
     // (a) Sınır vakaları — her biri elle atanmış kovaya düşmeli.

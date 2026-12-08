@@ -427,25 +427,60 @@ export async function mapAcceptedCandidates(pool: Pool, workbookId: string, acto
             : c.amountSource === "ag" || c.flags.includes("negative_amount")
               ? "variable"
               : "known";
-        const ins = await client.query(
-          `insert into public.payments
-             (name, recurrence_type, due_day, default_amount, amount_confidence,
-              direction, priority, status, source_workbook_id, source_sheet_id, source_row_id,
-              source_notes)
-           values ($1,$2,$3,$4,$5,'outflow','normal','active',$6,$7,$8,$9)
-           returning id`,
-          [
-            c.name,
-            recurrence,
-            c.dueDay,
-            c.amountCandidate, // null stays null — never zero
-            amountConfidence,
-            workbookId,
-            sheet.id,
-            row.id,
-            c.flags.length ? `flags: ${c.flags.join(",")}` : null,
-          ],
-        );
+        let ins: { rows: Array<{ id: string }> };
+        await client.query("savepoint map_pay_le_sp");
+        try {
+          ins = await client.query<{ id: string }>(
+            `insert into public.payments
+               (name, recurrence_type, due_day, default_amount, amount_confidence,
+                direction, priority, status, source_workbook_id, source_sheet_id, source_row_id,
+                source_notes, legal_entity_id)
+             values (
+               $1,$2,$3,$4,$5,'outflow','normal','active',$6,$7,$8,$9,
+               coalesce(
+                 public.current_legal_entity_id(),
+                 (select id from public.legal_entities where is_default = true limit 1)
+               )
+             )
+             returning id`,
+            [
+              c.name,
+              recurrence,
+              c.dueDay,
+              c.amountCandidate, // null stays null — never zero
+              amountConfidence,
+              workbookId,
+              sheet.id,
+              row.id,
+              c.flags.length ? `flags: ${c.flags.join(",")}` : null,
+            ],
+          );
+          await client.query("release savepoint map_pay_le_sp");
+        } catch (leErr) {
+          await client.query("rollback to savepoint map_pay_le_sp");
+          await client.query("release savepoint map_pay_le_sp");
+          const code = (leErr as { code?: string } | null)?.code;
+          if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
+          ins = await client.query<{ id: string }>(
+            `insert into public.payments
+               (name, recurrence_type, due_day, default_amount, amount_confidence,
+                direction, priority, status, source_workbook_id, source_sheet_id, source_row_id,
+                source_notes)
+             values ($1,$2,$3,$4,$5,'outflow','normal','active',$6,$7,$8,$9)
+             returning id`,
+            [
+              c.name,
+              recurrence,
+              c.dueDay,
+              c.amountCandidate, // null stays null — never zero
+              amountConfidence,
+              workbookId,
+              sheet.id,
+              row.id,
+              c.flags.length ? `flags: ${c.flags.join(",")}` : null,
+            ],
+          );
+        }
         const paymentId: string = ins.rows[0].id;
         await client.query(
           `update public.import_rows
@@ -780,36 +815,83 @@ export async function createPaymentWithClient(
     actorId,
   );
 
-  const insPay = await client.query<{ id: string }>(
-    `insert into public.payments
-       (name, recurrence_type, due_day, due_date, default_amount, currency, amount_confidence,
-        direction, priority, flexibility_class, status, category_id, provider_party_id, owner_party_id,
-        cash_account_id, cost_center_id, project_id, department_id, description, source_notes)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-     returning id::text as id`,
-    [
-      trimmedName,
-      dbRecurrenceType,
-      dueDay,
-      resolvedTargetDueDate,
-      defaultAmount,
-      currency,
-      amountConfidence,
-      direction,
-      priority,
-      fields.flexibility_class ?? null,
-      status,
-      fields.category_id ?? null,
-      fields.provider_party_id ?? null,
-      fields.owner_party_id ?? null,
-      fields.cash_account_id ?? null,
-      fields.cost_center_id ?? null,
-      fields.project_id ?? null,
-      fields.department_id ?? null,
-      fields.description ?? null,
-      sourceNotes,
-    ],
-  );
+  let insPay: { rows: Array<{ id: string }> };
+  await client.query("savepoint pay_man_le_sp");
+  try {
+    insPay = await client.query<{ id: string }>(
+      `insert into public.payments
+         (name, recurrence_type, due_day, due_date, default_amount, currency, amount_confidence,
+          direction, priority, flexibility_class, status, category_id, provider_party_id, owner_party_id,
+          cash_account_id, cost_center_id, project_id, department_id, description, source_notes,
+          legal_entity_id)
+       values (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+         coalesce(
+           public.current_legal_entity_id(),
+           (select id from public.legal_entities where is_default = true limit 1)
+         )
+       )
+       returning id::text as id`,
+      [
+        trimmedName,
+        dbRecurrenceType,
+        dueDay,
+        resolvedTargetDueDate,
+        defaultAmount,
+        currency,
+        amountConfidence,
+        direction,
+        priority,
+        fields.flexibility_class ?? null,
+        status,
+        fields.category_id ?? null,
+        fields.provider_party_id ?? null,
+        fields.owner_party_id ?? null,
+        fields.cash_account_id ?? null,
+        fields.cost_center_id ?? null,
+        fields.project_id ?? null,
+        fields.department_id ?? null,
+        fields.description ?? null,
+        sourceNotes,
+      ],
+    );
+    await client.query("release savepoint pay_man_le_sp");
+  } catch (leErr) {
+    await client.query("rollback to savepoint pay_man_le_sp");
+    await client.query("release savepoint pay_man_le_sp");
+    const code = (leErr as { code?: string } | null)?.code;
+    if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
+    insPay = await client.query<{ id: string }>(
+      `insert into public.payments
+         (name, recurrence_type, due_day, due_date, default_amount, currency, amount_confidence,
+          direction, priority, flexibility_class, status, category_id, provider_party_id, owner_party_id,
+          cash_account_id, cost_center_id, project_id, department_id, description, source_notes)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+       returning id::text as id`,
+      [
+        trimmedName,
+        dbRecurrenceType,
+        dueDay,
+        resolvedTargetDueDate,
+        defaultAmount,
+        currency,
+        amountConfidence,
+        direction,
+        priority,
+        fields.flexibility_class ?? null,
+        status,
+        fields.category_id ?? null,
+        fields.provider_party_id ?? null,
+        fields.owner_party_id ?? null,
+        fields.cash_account_id ?? null,
+        fields.cost_center_id ?? null,
+        fields.project_id ?? null,
+        fields.department_id ?? null,
+        fields.description ?? null,
+        sourceNotes,
+      ],
+    );
+  }
   const paymentId = insPay.rows[0].id;
 
   if (fields.iban !== undefined || fields.tdhp_expense_code !== undefined || fields.auto_match_vkn !== undefined) {

@@ -79,7 +79,7 @@ function runMigrateAgainstUrl(url: string): RunResult {
 }
 
 function findLatestManagedFixtureDump(): string {
-  const dir = path.join(ROOT, "backups");
+  const dir = process.env.MAS_MANAGED_FIXTURE_DUMP_DIR?.trim() || path.join(ROOT, "backups");
   const files = readdirSync(dir)
     .filter((f) => f.startsWith("p0b-managed-baseline-") && f.endsWith(".dump"))
     .sort();

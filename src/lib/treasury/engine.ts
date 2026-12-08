@@ -682,21 +682,52 @@ export async function upsertCashOrBankAccountWithClient(
     effectiveIsActive = input.isActive ?? true;
 
     try {
-      const insRes = await client.query<{ id: string }>(
-        `insert into public.cash_accounts
-           (name, account_type, currency, opening_balance, opening_balance_date, is_active, notes)
-         values ($1, $2, $3, $4::numeric, $5::date, $6, $7)
-         returning id::text as id`,
-        [
-          effectiveName,
-          effectiveAccountType,
-          effectiveCurrency,
-          effectiveOpeningBalance,
-          effectiveOpeningBalanceDate,
-          effectiveIsActive,
-          cleanOptionalText(input.notes),
-        ],
-      );
+      let insRes: { rows: Array<{ id: string }> };
+      await client.query("savepoint ca_ins_le_sp");
+      try {
+        insRes = await client.query<{ id: string }>(
+          `insert into public.cash_accounts
+             (name, account_type, currency, opening_balance, opening_balance_date, is_active, notes, legal_entity_id)
+           values (
+             $1, $2, $3, $4::numeric, $5::date, $6, $7,
+             coalesce(
+               public.current_legal_entity_id(),
+               (select id from public.legal_entities where is_default = true limit 1)
+             )
+           )
+           returning id::text as id`,
+          [
+            effectiveName,
+            effectiveAccountType,
+            effectiveCurrency,
+            effectiveOpeningBalance,
+            effectiveOpeningBalanceDate,
+            effectiveIsActive,
+            cleanOptionalText(input.notes),
+          ],
+        );
+        await client.query("release savepoint ca_ins_le_sp");
+      } catch (leErr) {
+        await client.query("rollback to savepoint ca_ins_le_sp");
+        await client.query("release savepoint ca_ins_le_sp");
+        const leCode = (leErr as { code?: string } | null)?.code;
+        if (leCode !== "42703" && leCode !== "42883" && leCode !== "42P01") throw leErr;
+        insRes = await client.query<{ id: string }>(
+          `insert into public.cash_accounts
+             (name, account_type, currency, opening_balance, opening_balance_date, is_active, notes)
+           values ($1, $2, $3, $4::numeric, $5::date, $6, $7)
+           returning id::text as id`,
+          [
+            effectiveName,
+            effectiveAccountType,
+            effectiveCurrency,
+            effectiveOpeningBalance,
+            effectiveOpeningBalanceDate,
+            effectiveIsActive,
+            cleanOptionalText(input.notes),
+          ],
+        );
+      }
       cashAccountId = insRes.rows[0].id;
     } catch (err: unknown) {
       const code = (err as { code?: string } | null)?.code;

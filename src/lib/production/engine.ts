@@ -22,9 +22,12 @@ import {
   mul,
   rate,
   rateOrNull,
-  ratioOrNull,
   sumDecimal,
 } from "@/lib/money";
+import {
+  computeAllocationUtilization,
+  deriveCanonicalMonthlyCapacity,
+} from "./shopfloor-capacity";
 import {
   breakEvenTLPerMin,
   evaluateMachineAnnualizedRoi,
@@ -2656,6 +2659,7 @@ export interface CostModelRollupSummary {
 export async function recomputeCostModelRollup(
   client: PoolClient,
   costModelId: string,
+  opts?: { preferCapacityModelMinutes?: boolean },
 ): Promise<CostModelRollupSummary> {
   const [itemsRes, metaRes] = await Promise.all([
     client.query<{
@@ -2737,9 +2741,11 @@ export async function recomputeCostModelRollup(
   const capMinutes = rateOrNull(metaRow?.cap_minutes ?? null);
   const existingEffMinutes = rateOrNull(metaRow?.existing_eff_minutes ?? null);
   const effectiveMinutes =
-    maxHours != null
-      ? rate(mul(mul(maxHours, 60), avgEff ?? 1).toString())
-      : (capMinutes ?? existingEffMinutes);
+    opts?.preferCapacityModelMinutes && capMinutes != null
+      ? capMinutes
+      : maxHours != null
+        ? rate(mul(mul(maxHours, 60), avgEff ?? 1).toString())
+        : (capMinutes ?? existingEffMinutes);
 
   const breakEvenDec =
     totalFixed != null && effectiveMinutes != null && effectiveMinutes > 0
@@ -2769,27 +2775,16 @@ export async function recomputeCostModelRollup(
   };
 }
 
-function v2UtilizationFields(demand: number | null, available: number | null) {
-  if (demand == null || available == null || available <= 0) {
-    return { utilization: null, idle: null, over: null };
-  }
-  const gapDec = decimal(available).minus(demand);
-  const gap = rate(gapDec.toString());
-  return {
-    utilization: ratioOrNull(demand, available),
-    idle: gap > 0 ? gap : 0,
-    over: gap < 0 ? Math.abs(gap) : 0,
-  };
-}
-
 /**
- * F2.6 (`FND-06` + `G08`): Synchronizes V2 `capacity_models`, `cost_models.capacity_model_id`,
- * `machine_minute_allocations`, and `part_profitability_runs` inside the caller's transaction
- * whenever `14_KAPASITE` (`production_parts`) or `15_MALIYET` (`cost_model_items`) is written.
+ * F2.6 (`FND-06` + `G08`) + F8.1 (`F8.1-ITEM-03`): Synchronizes V2 `capacity_models`,
+ * `cost_models.capacity_model_id`, `machine_minute_allocations`, and `part_profitability_runs`
+ * inside the caller's transaction whenever `14_KAPASITE` (`production_parts`) or `15_MALIYET`
+ * (`cost_model_items`) is written.
  */
 export async function syncV2ProductionModelsWithClient(
   client: PoolClient,
   workbookId?: string | null,
+  opts?: { partsUpdated?: boolean; costItemsUpdated?: boolean },
 ): Promise<{
   capacityModelIds: string[];
   costModelIds: string[];
@@ -2921,24 +2916,26 @@ export async function syncV2ProductionModelsWithClient(
     );
     const existingCap = existingCapRes.rows[0] ?? null;
 
-    const resolvedWorkDays =
-      partWorkDays ?? rateOrNull(existingCap?.work_days_per_month ?? null);
-    const resolvedEff =
-      itemAvgEff ?? partAvgEff ?? rateOrNull(existingCap?.efficiency_rate ?? null);
-
-    let resolvedHours: number | null = null;
-    let resolvedMinutes: number | null = null;
-
-    if (itemMaxHours != null) {
-      resolvedHours = itemMaxHours;
-      resolvedMinutes = rate(mul(mul(itemMaxHours, 60), resolvedEff ?? 1).toString());
-    } else if (existingCap?.monthly_minutes != null) {
-      resolvedHours = rateOrNull(existingCap.monthly_hours);
-      resolvedMinutes = rateOrNull(existingCap.monthly_minutes);
-    } else if (resolvedWorkDays != null) {
-      resolvedHours = rate(mul(mul(resolvedWorkDays, partShifts ?? 1), 8).toString());
-      resolvedMinutes = rate(mul(mul(resolvedHours, 60), resolvedEff ?? 1).toString());
-    }
+    const preferPartShiftDerivation =
+      opts?.partsUpdated === true && opts?.costItemsUpdated === false && partWorkDays != null;
+    const {
+      resolvedHours,
+      resolvedMinutes,
+      resolvedWorkDays,
+      resolvedEff,
+      source: capacitySource,
+    } = deriveCanonicalMonthlyCapacity({
+      itemMaxHours,
+      itemAvgEff,
+      partWorkDays,
+      partShifts,
+      partAvgEff,
+      existingHours: rateOrNull(existingCap?.monthly_hours ?? null),
+      existingMinutes: rateOrNull(existingCap?.monthly_minutes ?? null),
+      existingWorkDays: rateOrNull(existingCap?.work_days_per_month ?? null),
+      existingEff: rateOrNull(existingCap?.efficiency_rate ?? null),
+      preferPartShiftDerivation,
+    });
 
     const resolvedWorkbookId =
       workbookId ?? primaryCostModel?.source_workbook_id ?? existingCap?.source_workbook_id ?? null;
@@ -2986,6 +2983,8 @@ export async function syncV2ProductionModelsWithClient(
     capacityModelByScenario.set(scenario, capacityModelId);
     capacityMinutesByScenario.set(scenario, resolvedMinutes);
 
+    const preferCapacityModelMinutes =
+      preferPartShiftDerivation && capacitySource === "part_shift_derivation";
     for (const cm of scenarioCostModels) {
       await client.query(
         `update public.cost_models
@@ -2994,7 +2993,7 @@ export async function syncV2ProductionModelsWithClient(
             and capacity_model_id is distinct from $2`,
         [cm.id, capacityModelId],
       );
-      await recomputeCostModelRollup(client, cm.id);
+      await recomputeCostModelRollup(client, cm.id, { preferCapacityModelMinutes });
     }
 
     const allocRows: Array<{
@@ -3024,7 +3023,7 @@ export async function syncV2ProductionModelsWithClient(
     ];
 
     for (const row of allocRows) {
-      const m = v2UtilizationFields(row.demand, row.available);
+      const m = computeAllocationUtilization(row.demand, row.available);
       await client.query(
         `insert into public.machine_minute_allocations
            (capacity_model_id, operation_type, machine_count, demand_minutes, available_minutes,

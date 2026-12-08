@@ -1,0 +1,331 @@
+{
+  "schemaVersion": "mas-f8.1-data-architecture-evidence-v1",
+  "metadata": {
+    "feature": "F8.1",
+    "title": "MAS Nakit Radar — Veri Mimarisi, Tek Doğruluk Kaynakları, İkincil Şirket (CSG-04) Yazıcı Uyumu, Dönem Kilidi/Transaction/Invalidation Paritesi, Boş DB Kurulumu (0001..0125) ve Veri Taşıyan Eski Kopyada Yükseltme (0114 -> 0125) Kanıtı",
+    "generated_at": "2026-12-08T04:52:00+03:00",
+    "base_sha": "446b3d0fe514f7a42825605301a9ab3ca7e103de",
+    "branch": "release/production-readiness-2026-11-28",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md",
+      "docs/database-schema.md",
+      "docs/release-evidence/pr-2026-11-28/F0.2-schema-and-test-baseline.md",
+      "docs/release-evidence/pr-2026-11-28/F4.4-smmm-and-four-way-reconciliation.json",
+      "docs/release-evidence/pr-2026-11-28/F4.5-integrations-and-f4-gate.json",
+      "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.json",
+      "docs/release-evidence/pr-2026-11-28/F5.5-optimization-and-f5-gate.json"
+    ],
+    "data_class": [
+      "DISPOSABLE_SYNTHETIC"
+    ],
+    "status": "PASS"
+  },
+  "safety_and_isolation_guarantees": {
+    "live_host_5432_target": "mas_radar_dev",
+    "live_host_5432_connections": 0,
+    "live_host_5432_queries": 0,
+    "live_host_5432_mutations": 0,
+    "isolated_pg16_cluster": {
+      "server_version": "16.14",
+      "host": "127.0.0.1",
+      "port": 55481,
+      "fresh_verify_db": "mas_radar_f81_fresh_verify",
+      "upgrade_verify_db": "mas_radar_f81_upgrade_verify",
+      "disposable_dbs_dropped_with_force": true,
+      "remaining_disposable_dbs_in_pg_database": 0,
+      "pg_ctl_stopped_immediate": true,
+      "scratch_directory_deleted": true
+    },
+    "historical_migrations_0001_0125_modified": 0,
+    "pnpm_install_executed": false,
+    "secrets_or_connection_strings_logged": 0,
+    "workstation_user_paths_logged": 0
+  },
+  "carryover_items_and_defects_closed": [
+    {
+      "id": "F8.1-ITEM-01",
+      "origin_phase": "F5.5",
+      "files": [
+        "src/lib/optimization/execution.ts",
+        "src/lib/approvals/engine.ts"
+      ],
+      "defect": "`src/lib/approvals/engine.ts#applyApprovedOptimizationRecommendationsInTx` içinde `/data/approvals` üzerinden 4-göz onayıyla tetiklenen ~380 satırlık eski doğrudan SQL kopyası bulunuyordu. Bu kopya: (1) `payment_instances.due_day` (`GENERATED ALWAYS AS STORED`) kolonunu doğrudan güncelleyerek PG16 `428C9` hatası üretiyor, (2) var olmayan `payments.counterparty_id` kolonuna başvurarak PG16 `42703` hatası üretiyor, (3) düzenlenmiş (`open`/`partial`) faturalarda `invoices.due_date` alanını doğrudan güncelleyerek VUK `0044`/`0104` `invoices_content_immutability_guard` (`P0001`) tetikleyicisine çarpıyor ve (4) `assertRunDatesNotInClosedPeriod` kontrolünü atlıyordu.",
+      "resolution": "`src/lib/optimization/execution.ts` içinde işlem-içi kanonik yürütücü `executeApprovedOptimizationRunWithClient` dışa açıldı; `src/lib/approvals/engine.ts` içindeki 380 satırlık çift hesaplayan/çelişen kopya tamamen silinerek hem `applySubjectWriteback` (`decideApproval`) hem de `executeApprovedOptimizationRun` doğrudan bu tek kanonik yürütücüye bağlandı.",
+      "measured_proof": "Canlı PG16 (`127.0.0.1:55481`) üzerinde `mas_radar_app` -> `mas_radar_finance_operator` (maker) ve `mas_radar_finance_manager` (checker) rolleriyle `decideApproval` çağrıldığında: `payment_instances` (`due_date: 2026-11-12 -> 2026-11-24`, STORED `due_day: 12 -> 24`), `open` alış faturası (belge tarihi `2026-11-14` korunarak `payment_run_items.due_date = 2026-11-26` planlandı) ve `draft` alış faturası (`2026-11-20 -> 2026-11-15`) hatasız uygulandı; `82.000,00 TRY` (`3` kalem) taslak `payment_runs` ve tam `audit_logs` zinciri üretildi; tekrar çağrılarda `alreadyExecuted: true` döndü."
+    },
+    {
+      "id": "F8.1-ITEM-02",
+      "origin_phase": "F4.4 / F4.5 / F5.2 (CSG-04)",
+      "files": [
+        "src/lib/ledger/posting-engine.ts",
+        "src/lib/treasury/engine.ts",
+        "src/lib/invoices/engine.ts",
+        "src/lib/radar/engine.ts",
+        "src/lib/counterparties/engine.ts"
+      ],
+      "defect": "`0116` migration'ı ile `legal_entity_id` eklenen tablolarda (`0122` tablolarının aksine) DB-seviyesi `DEFAULT public.current_legal_entity_id()` tanımlı olmadığından, ikincil tüzel kişilik (`MAS-SUB`, `is_default = false`) aktifken `management_journal_entries`, `cash_accounts`, `invoices`, `payments`, `projects` ve `cost_centers` tablolarına `legal_entity_id` belirtmeden yazan çekirdek yazıcılar `NULL` üretip `0122` `RESTRICTIVE` RLS (`matches_active_legal_entity`) politikası tarafından `SQLSTATE 42501` ile reddediliyordu.",
+      "resolution": "Tüm çekirdek yazıcılarda aktif oturum tüzel kişiliği `coalesce(public.current_legal_entity_id(), ..., (select id from public.legal_entities where is_default = true limit 1))` ile açıkça bağlandı; `posting-engine.ts` konsolide arka plan senkronunda ayrıca kaynak belgenin (`invoice`, `bank_transaction`, `loan_installment`, `payment_instance`, `check_bordro`, `cash_accounts`) kendi `legal_entity_id` kimliğini miras alır; `0116` öncesi şemalar için yalnızca `legal_entity_id`/`current_legal_entity_id` eksikliğine daraltılmış savepoint geri dönüşü korundu.",
+      "measured_proof": "Canlı PG16 (`127.0.0.1:55481`) üzerinde düşük yetkili `mas_radar_app` oturumunda `MAS-SUB` (`is_default = false`) aktifken `upsertCashOrBankAccountWithOpeningBalance`, `createDimension` (`projects`, `cost_centers`), `createInvoice` + `changeInvoiceStatus`, `createPayment`, `postManualManagementAdjustment`, `reverseManagementEntry` ve `rebuildOrSyncManagementLedger` **0 RLS hatası** (`42501` = `0`, `23502` = `0`) ile yazdı; tüm satırların `legal_entity_id = MAS-SUB` olduğu ve `MAS-HQ` oturumundan `0` satır göründüğü doğrulandı."
+    },
+    {
+      "id": "F8.1-ITEM-03",
+      "origin_phase": "F5.1",
+      "files": [
+        "src/lib/production/shopfloor-capacity.ts",
+        "src/lib/production/engine.ts",
+        "src/lib/importers/v2/mapper.ts"
+      ],
+      "defect": "`src/lib/production/engine.ts#syncV2ProductionModelsWithClient` içinde `existingCap?.monthly_minutes != null` dalı `14_KAPASITE` parça bazlı vardiya/gün türetiminden (`work_days_per_month * shift_count * 8 * 60 * efficiency_rate`) önce kontrol ediliyordu ve `v2UtilizationFields` `shopfloor-capacity.ts#computeAllocationUtilization` ile tekrarlanıyordu; bu nedenle `15_MALIYET` olmadan yalnız `14_KAPASITE` yeniden yüklendiğinde eski `monthly_minutes` önbelleği yeni vardiya kapasitesini gölgeliyordu.",
+      "resolution": "`shopfloor-capacity.ts` içinde tek kanonik `deriveCanonicalMonthlyCapacity` fonksiyonu tanımlandı; `mapper.ts` `syncV2ProductionModelsWithClient` çağrısına `{ partsUpdated, costItemsUpdated }` bağlamını iletti; `engine.ts` içindeki mükerrer `v2UtilizationFields` kaldırılarak `computeAllocationUtilization` ve `deriveCanonicalMonthlyCapacity` tek doğruluk kaynağına bağlandı.",
+      "measured_proof": "Canlı V2 içe aktarımda yalnız `14_KAPASITE` 1 vardiyadan (`20 gün × 1 × %80 = 7.680 dk`) 2 vardiyaya (`22 gün × 2 × %85 = 17.952 dk`) yeniden yüklendiğinde `capacity_models.monthly_minutes` ve `machine_minute_allocations.available_minutes` deterministik olarak `7.680 -> 17.952` oldu; ardından `15_MALIYET` (`230.400 TRY`, `200 saat`, `%90 = 10.800 dk`) sonrası yalnız `14_KAPASITE` 3 vardiyaya (`20 gün × 3 × %80 = 23.040 dk`) güncellendiğinde `capacity_models.monthly_minutes`, `cost_models.effective_monthly_minutes` (`23.040 dk`) ve `break_even_tl_per_min` (`10,0000 TRY/dk`) tek değere yakınsadı."
+    },
+    {
+      "id": "F8.1-ITEM-04",
+      "origin_phase": "F4.3 / F4.5",
+      "files": [
+        "tests/integrations/closed-loop-daily-pipeline.test.ts"
+      ],
+      "defect": "`F4.3` kapsamında `posting-engine.ts` içine eklenen `pg_advisory_xact_lock(hashtext('mas_nakit_radar:management_ledger_sync'))`, `accounting_periods`/`cashflow_months` dönem kilidi ön-kontrolü ve `where je.status = 'provisional_fx'` alias sorgusu katı SQL beyaz listeli mock havuzda tanımlı değildi.",
+      "resolution": "`createInMemoryFinancialPool` içine transaction `savepoint`, `pg_advisory_xact_lock`, dönem kilidi `select status from public.accounting_periods/cashflow_months` ve `where je.status = 'provisional_fx'` desteği eklendi.",
+      "measured_proof": "`tests/integrations/closed-loop-daily-pipeline.test.ts` **4/4 PASS** (`209–229 ms`)."
+    },
+    {
+      "id": "F8.1-ARCH-05",
+      "origin_phase": "F8.1",
+      "files": [
+        "src/lib/revalidate-financial-views.ts",
+        "scripts/db/pg-local-admin.ts",
+        "scripts/db/backup-adapter.ts",
+        "scripts/db/migrate.ts",
+        "scripts/db/constraints-verify.ts",
+        "scripts/db/transitions-verify.ts",
+        "scripts/db/reconciliation-verify.ts",
+        "scripts/db/receivable-totals-verify.ts"
+      ],
+      "defect": "(1) `CANONICAL_FINANCIAL_VIEWS` yalnız 24 rotayı kapsıyor; `/data/*`, `/insights/analysis`, `/insights/reports`, `/production/*`, `/scenarios/*`, `/cashflow/close` vb. güncel ekranları içermiyordu. (2) `pg-local-admin.ts` süreç ortamındaki `DATABASE_OWNER_URL`/`DATABASE_URL`/`MAS_PG_PORT` değerlerinden önce `.env.local` dosyasına düşebiliyordu; `reconciliation-verify.ts:1020` yerelleştirilmiş Türkçe `Ödeme örneği bulunamadı.` hatasını eski İngilizce regex ile arıyordu; `receivable-totals-verify.ts` sıfırdan kurulan boş DB'de rollback-içi referans cari oluşturmuyordu.",
+      "resolution": "`CANONICAL_FINANCIAL_VIEWS` 47 gerçek `page.tsx` rotasına genişletildi (`0` hayalet rota); `pg-local-admin.ts`, `migrate.ts`, `backup-adapter.ts`, `reconciliation-verify.ts` ve `receivable-totals-verify.ts` izole PG16 kümesiyle tam uyumlu hale getirildi.",
+      "measured_proof": "47/47 `CANONICAL_FINANCIAL_VIEWS` rotasının disk varlığı ve izole `127.0.0.1:55481` üzerinde 6/6 DB verify betiğinin (`88/88`, `263/263`, `77/77`, `16/16`, `22/22`, `27/27`) eksiksiz geçtiği kanıtlandı."
+    }
+  ],
+  "fresh_db_and_data_carrying_upgrade_proof": {
+    "fresh_db_install": {
+      "database": "mas_radar_f81_fresh_verify",
+      "migrations_applied": 125,
+      "first_version": "0001",
+      "last_version": "0125",
+      "second_run_idempotent": true,
+      "checksum_parity": "125/125",
+      "not_valid_constraints_count": 0,
+      "tables_without_rls_excluding_ledger": 0,
+      "views_without_security_invoker": 0,
+      "mas_radar_app_least_privilege": {
+        "rolsuper": false,
+        "rolbypassrls": false,
+        "rolinherit": false
+      }
+    },
+    "data_carrying_upgrade": {
+      "database": "mas_radar_f81_upgrade_verify",
+      "pre_upgrade_schema_point": "0114",
+      "upgrade_range_executed_via_migrate_ts": "0115..0125",
+      "migrate_state_detected": "LEDGER_MANAGED",
+      "mandatory_pre_upgrade_backup_taken": true,
+      "uuid_and_row_counts_preserved": {
+        "parties": { "before": 4, "after": 4, "uuid_set_identical": true },
+        "ibans": { "before": 1, "after": 1, "uuid_set_identical": true },
+        "cash_accounts": { "before": 3, "after": 3, "uuid_set_identical": true },
+        "bank_accounts": { "before": 1, "after": 1, "uuid_set_identical": true },
+        "bank_transactions": { "before": 3, "after": 3, "uuid_set_identical": true },
+        "invoices": { "before": 5, "after": 5, "uuid_set_identical": true },
+        "invoice_allocations": { "before": 1, "after": 1, "uuid_set_identical": true },
+        "invoice_reversals": { "before": 1, "after": 1, "uuid_set_identical": true },
+        "payments": { "before": 3, "after": 3, "uuid_set_identical": true },
+        "payment_instances": { "before": 5, "after": 5, "uuid_set_identical": true },
+        "checks": { "before": 3, "after": 3, "uuid_set_identical": true },
+        "loans": { "before": 1, "after": 1, "uuid_set_identical": true },
+        "loan_installments": { "before": 3, "after": 3, "uuid_set_identical": true },
+        "cashflow_months": { "before": 2, "after": 2, "uuid_set_identical": true }
+      },
+      "null_preservation_blank_not_zero": {
+        "cash_accounts_opening_null": { "before": 1, "after": 1 },
+        "payments_default_amount_null": { "before": 1, "after": 1 },
+        "payment_instances_amount_null": { "before": 1, "after": 1 }
+      },
+      "kurus_totals_before_vs_after": {
+        "cashOpeningSumKurus": { "before": "26845075", "after": "26845075", "delta": "0" },
+        "bankTransactionsNetSumKurus": { "before": "5417425", "after": "5417425", "delta": "0" },
+        "bankTransactionsInflowSumKurus": { "before": "8850000", "after": "8850000", "delta": "0" },
+        "bankTransactionsOutflowAbsSumKurus": { "before": "3432575", "after": "3432575", "delta": "0" },
+        "invoicesGrossSumKurus": { "before": "33920000", "after": "33920000", "delta": "0" },
+        "invoicesAllocatedSumKurus": { "before": "2500000", "after": "2500000", "delta": "0" },
+        "invoicesActiveOpenSumKurus": { "before": "20020000", "after": "20020000", "delta": "0" },
+        "paymentInstancesKnownSumKurus": { "before": "19850050", "after": "19850050", "delta": "0" },
+        "paymentInstancesPaidSumKurus": { "before": "6200000", "after": "6200000", "delta": "0" },
+        "paymentInstancesActiveRemainingSumKurus": { "before": "6150050", "after": "6150050", "delta": "0" },
+        "checksAmountSumKurus": { "before": "10580000", "after": "10580000", "delta": "0" },
+        "checksSignedAmountSumKurus": { "before": "2220000", "after": "2220000", "delta": "0" },
+        "loansPrincipalSumKurus": { "before": "36000000", "after": "36000000", "delta": "0" },
+        "loansTotalPaymentSumKurus": { "before": "39600000", "after": "39600000", "delta": "0" },
+        "loanInstallmentsAmountSumKurus": { "before": "9900000", "after": "9900000", "delta": "0" },
+        "loanInstallmentsPrincipalSumKurus": { "before": "9000000", "after": "9000000", "delta": "0" },
+        "loanInstallmentsInterestSumKurus": { "before": "900000", "after": "900000", "delta": "0" }
+      },
+      "post_upgrade_entity_and_engine_checks": {
+        "default_hq_entity_code": "MAS-HQ",
+        "unbackfilled_rows_across_core_tables": 0,
+        "locked_2026_09_carried_to_accounting_periods": "locked",
+        "not_valid_constraints_after_upgrade": 0,
+        "radar_dashboard_open_known_kurus": "6150050",
+        "radar_dashboard_unknown_count": 1,
+        "management_ledger_debit_equals_credit": true,
+        "management_ledger_assets_equals_liabilities_plus_equity": true,
+        "rolling_13w_opening_cash_kurus": "32262500"
+      }
+    }
+  },
+  "data_architecture_inventory": {
+    "connection_and_transaction_boundaries": [
+      {
+        "component": "src/lib/db.ts#getPool",
+        "role": "Kanonik rol-kapsamlı uygulama havuzu (`mas_radar_app` -> `set_config('app.user_id', ...)` + `set_config('app.current_legal_entity_id', ...)` + `SET ROLE mas_radar_<tier>`). Havuz kilitlenmesini önlemek için bağlamı `connectWithRetry` öncesinde çözer; `prepare()` hatasında fiziksel bağlantıyı yok eder (`client.release(err)`)."
+      },
+      {
+        "component": "src/lib/db.ts#getRawPool",
+        "role": "Yalnız kimlik doğrulama/oturum açma (`users`/`sessions`) havuzu; iş tablolarında `0058` sonrası `mas_radar_app` politikası bulunmadığından yanlış kullanımda fail-closed reddeder."
+      },
+      {
+        "component": "src/lib/db.ts#withReadConnection",
+        "role": "Salt-okunur sayfa render sorgularını tek fiziksel bağlantıya sabitler; iç içe `.connect()` açılmasını çalışma zamanında reddeder."
+      },
+      {
+        "component": "src/lib/audit.ts#audit + rowCount===1 kuralı",
+        "role": "Tek kanonik `audit_logs` yazıcısı (`phase18:verify` 13/13); her mutasyon kendi `BEGIN...COMMIT` sınırında `rowCount === 1` doğrulandıktan sonra `audit()` çağırır; hata halinde `ROLLBACK` hem veri hem denetim satırını atomik geri alır."
+      },
+      {
+        "component": "0100 + 0116 Dönem Kilidi (`assert_date_not_in_locked_period` + motor ön-kontrolleri)",
+        "role": "`accounting_periods` ve `cashflow_months` üzerinde `status = 'locked'` olan dönemlere fatura, ödeme, banka hareketi, çek bordrosu, yönetim defteri fişi ve optimizasyon icrasını hem uygulama motoru hem PG16 `BEFORE` trigger (`SQLSTATE P0001`) düzeyinde reddeder."
+      }
+    ],
+    "loaders_and_importers": [
+      {
+        "path": "src/lib/importers/v2/**",
+        "classification": "CANONICAL_PRIMARY",
+        "callers": [
+          "src/app/(dashboard)/data/imports/v2/**",
+          "src/app/api/imports/v2/**"
+        ],
+        "notes": "17 sekmeli Standart Import V2; `import_external_keys` soykütüğü, `CSG-01..06` çapraz kaynak kalkanları, `CSG-04` `legal_entity_id` bağlaması ve `syncV2ProductionModelsWithClient` tek-kaynak kapasite/maliyet senkronizasyonunun birincil sahibi."
+      },
+      {
+        "path": "src/lib/importers/{workbook-importer,workbook-parser,extractors,row-utils,zip-guard}.ts + scripts/import-real.ts",
+        "classification": "ACTIVE_COMPATIBILITY_DUAL_FORMAT",
+        "callers": [
+          "src/app/(dashboard)/data/imports/**",
+          "src/lib/ledger/statutory-mizan-importer.ts",
+          "scripts/import-real.ts (assertDisposableTargetDb korumalı)"
+        ],
+        "notes": "Serbest biçimli eski MAS Excel çalışma kitapları için ikili-format uyumluluk katmanı (`F2.8` dual-format sözleşmesi) ve SMMM mizan XLSX hücre ayrıştırıcısı. Domain yazımlarını `radar/engine.ts` (`CSG-04` uyumlu), `financing/engine.ts` (`CSG-04` uyumlu), `cashflow/engine.ts` ve `production/engine.ts` motorlarına delege eder."
+      },
+      {
+        "path": "src/lib/importers/{statement-parser,csv-parser,mt940-camt053-parser}.ts + src/lib/importers/bank-formats/mt940-camt053-parasut.ts",
+        "classification": "CANONICAL_PRIMARY",
+        "callers": [
+          "src/lib/bank/engine.ts",
+          "src/app/(dashboard)/data/integrations/actions.ts",
+          "src/lib/jobs/dispatcher.ts",
+          "src/lib/ledger/statutory-mizan-importer.ts"
+        ],
+        "notes": "Banka ekstresi (CSV/XLSX/MT940/CAMT.053/Paraşüt) ve SMMM mizan CSV içe aktarımının aktif kanonik ayrıştırıcıları."
+      }
+    ],
+    "entity_scope_design_notes": [
+      "20 çekirdek finansal/raporlama tablosu (`0116` + `0122`) `RESTRICTIVE` `*_legal_entity_isolation` (`matches_active_legal_entity`) politikası altındadır ve F8.1 ile tüm `0116` çekirdek yazıcıları aktif `legal_entity_id` değerini açıkça bağlar.",
+      "`cashflow_months`, `forecasts`, `forecast_snapshots_13w` ve `payroll_tax_accruals` dondurulmuş `0125` şemasında grup-geneli konsolide nakit/tahmin tabloları olarak tasarlanmıştır (`F4.1`/`F4.2`/`F6.1` tasarım kaydı).",
+      "`0118` ile eklenen `inventory_items` ve `work_centers` üretim referans tablolarının doğrudan yönetim eylemlerinde ikincil şirket `legal_entity_id` yazımı `F8.2` rol/RLS matrisi doğrulamasına not edilmiştir."
+    ]
+  },
+  "verification_gates": [
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run tests/architecture/f81-data-architecture-and-upgrade.test.ts (on isolated 127.0.0.1:55481)",
+      "exit_code": 0,
+      "assertions": "8/8 tests PASS (fresh 125/125 install + 0114->0125 data-carrying upgrade 0 kurus drift + ITEM-01..03 + period lock & rollback atomicity + 47/47 canonical views)"
+    },
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run tests/integrations/closed-loop-daily-pipeline.test.ts",
+      "exit_code": 0,
+      "assertions": "4/4 tests PASS (F8.1-ITEM-04)"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/db/constraints-verify.ts (on isolated 127.0.0.1:55481)",
+      "exit_code": 0,
+      "assertions": "88/88 checks PASS"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/db/transitions-verify.ts (on isolated 127.0.0.1:55481)",
+      "exit_code": 0,
+      "assertions": "263/263 checks PASS"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/db/reconciliation-verify.ts (on isolated 127.0.0.1:55481)",
+      "exit_code": 0,
+      "assertions": "77/77 checks PASS"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/db/receivable-totals-verify.ts (on isolated 127.0.0.1:55481 / mas_radar_f81_fresh_verify)",
+      "exit_code": 0,
+      "assertions": "16/16 checks PASS (0 leftover rows)"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/db/payment-day-flags-verify.ts (on isolated 127.0.0.1:55481 / mas_radar_f81_fresh_verify)",
+      "exit_code": 0,
+      "assertions": "22/22 checks PASS (0 leftover rows)"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/db/cancelled-kpi-verify.ts (on isolated 127.0.0.1:55481 / mas_radar_f81_fresh_verify)",
+      "exit_code": 0,
+      "assertions": "27/27 checks PASS (0 leftover rows)"
+    },
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run --no-file-parallelism tests/perf/phase03-readonly-get-pages.test.ts tests/importers/f26-capacity-and-cost-mapping.test.ts tests/production/f51-capacity-and-kiosk.test.ts tests/scenarios/f55-optimization-and-f5-gate.test.ts",
+      "exit_code": 0,
+      "assertions": "21/21 tests PASS across 4 domain/perf suites"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/phase17-verify.ts && scripts/phase18-verify.ts && scripts/boundary-verify.ts",
+      "exit_code": 0,
+      "assertions": "9/9 (phase17) + 13/13 (phase18) + 8/8 (boundary) = 30/30 checks PASS"
+    },
+    {
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 <20 changed/added files>",
+      "exit_code": 0,
+      "assertions": "0 errors, 0 warnings across 20 files"
+    },
+    {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit --incremental false",
+      "exit_code": 0,
+      "assertions": "0 TypeScript errors"
+    },
+    {
+      "command": "node ./node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "assertions": "SECRET EXPOSURE SCAN: ALL PASS (0 leaks)"
+    }
+  ],
+  "external_verification": {
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Yerel RFC1918 çalışma ortamındaki birleştirilmemiş F8.1 worktree değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz."
+    }
+  },
+  "residuals": [
+    {
+      "target_card": "F8.2",
+      "summary": "`0118` ile eklenen `inventory_items` (`src/lib/production/inventory.ts`) ve `work_centers` (`src/lib/production/work-centers.ts`) üretim referans yazıcılarının ikincil tüzel kişilik oturumlarında `legal_entity_id` bağlaması ve 5-rol RLS matrisinin `db:roles:verify` / `db:roles-rls:verify` / `db:security-matrix:verify` / `db:export-leakage:verify` kapılarıyla uçtan uca doğrulanması."
+    },
+    {
+      "target_card": "F8.4",
+      "summary": "`tests/unit/wave4a-engines.test.ts` içindeki `cancelJob` mock testinin (`src/lib/jobs/queue.ts`, F8.1 yazma kapsamı dışı) güncel kuyruk SQL sözleşmesiyle hizalanması."
+    }
+  ]
+}

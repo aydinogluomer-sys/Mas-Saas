@@ -250,8 +250,19 @@ function createInMemoryFinancialPool(state: InMemoryFinancialState): Pool {
   const executeQuery = async (sqlRaw: string, values: unknown[] = []) => {
     const sql = sqlRaw.replace(/\s+/g, " ").trim().toLowerCase();
 
-    if (sql === "begin" || sql === "commit" || sql === "rollback") {
+    if (
+      sql === "begin" ||
+      sql === "commit" ||
+      sql === "rollback" ||
+      sql.startsWith("savepoint ") ||
+      sql.startsWith("release savepoint ") ||
+      sql.startsWith("rollback to savepoint ")
+    ) {
       return { rows: [], rowCount: 0 };
+    }
+
+    if (sql.includes("pg_advisory_xact_lock")) {
+      return { rows: [{ pg_advisory_xact_lock: "" }], rowCount: 1 };
     }
 
     if (
@@ -415,11 +426,12 @@ function createInMemoryFinancialPool(state: InMemoryFinancialState): Pool {
     // 9. Select provisional_fx entries for revaluation
     if (
       sql.includes("from public.management_journal_entries") &&
-      sql.includes("where status = 'provisional_fx'")
+      (sql.includes("where status = 'provisional_fx'") ||
+        sql.includes("where je.status = 'provisional_fx'"))
     ) {
       const rows = state.journalEntries
         .filter((e) => e.status === "provisional_fx")
-        .map((e) => ({ id: e.id, entry_date: e.entry_date }));
+        .map((e) => ({ id: e.id, entry_date: e.entry_date, period_locked: false }));
       return { rows, rowCount: rows.length };
     }
 
@@ -500,8 +512,15 @@ function createInMemoryFinancialPool(state: InMemoryFinancialState): Pool {
       return { rows: [], rowCount: 0 };
     }
 
-    // 15. Control alerts snooze wake-up (M-67)
+    // 15. Control alerts snooze wake-up (M-67) & period-lock preflight checks
     if (sql.includes("update public.control_alerts") && sql.includes("snooze_until")) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (
+      sql.startsWith("select status from public.accounting_periods") ||
+      sql.startsWith("select status from public.cashflow_months") ||
+      sql.startsWith("select ca.id::text from public.cash_accounts ca")
+    ) {
       return { rows: [], rowCount: 0 };
     }
 

@@ -256,6 +256,7 @@ async function takeMandatoryBackup(
     dbName: backupTarget.dbName,
     systemIdentifier: backupTarget.systemIdentifier,
     label: `migrate-${backupTarget.dbName}`,
+    outDir: process.env.MAS_BACKUP_OUT_DIR?.trim() || undefined,
   });
 }
 

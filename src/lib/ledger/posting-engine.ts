@@ -139,6 +139,7 @@ export interface PostJournalEntrySpec {
   fxRate?: number | null;
   status?: "draft" | "posted";
   needsTaxSplitReview?: boolean;
+  legalEntityId?: string | null;
   lines: JournalLineInput[];
 }
 
@@ -444,23 +445,97 @@ export async function postJournalEntryWithClient(
     }
   }
 
-  const entryIns = await client.query<{ id: string; entry_no: string; status: JournalEntryStatus }>(
-    `insert into public.management_journal_entries
-       (entry_date, source_type, source_id, idempotency_key, status,
-        needs_tax_split_review, description, created_by)
-     values ($1::date, $2, $3, $4, $5, $6, $7, $8)
-     returning id::text, entry_no::text, status`,
-    [
-      spec.entryDate,
-      spec.sourceType,
-      spec.sourceId ?? null,
-      idemKey,
-      effectiveStatus,
-      needsTaxSplitReview,
-      spec.description.trim(),
-      actorId,
-    ],
-  );
+  let entryIns: { rows: Array<{ id: string; entry_no: string; status: JournalEntryStatus }> };
+  await client.query("savepoint mje_ins_le_sp");
+  try {
+    entryIns = await client.query<{ id: string; entry_no: string; status: JournalEntryStatus }>(
+      `insert into public.management_journal_entries
+         (entry_date, source_type, source_id, idempotency_key, status,
+          needs_tax_split_review, description, created_by, legal_entity_id)
+       values (
+         $1::date, $2::text, $3::uuid, $4, $5, $6, $7, $8::uuid,
+         coalesce(
+           public.current_legal_entity_id(),
+           $9::uuid,
+           case
+             when $2::text = 'invoice' and $3::uuid is not null then (
+               select inv.legal_entity_id from public.invoices inv where inv.id = $3::uuid
+             )
+             when $2::text = 'bank_transaction' and $3::uuid is not null then (
+               select coalesce(bt.legal_entity_id, ca.legal_entity_id)
+                 from public.bank_transactions bt
+                 left join public.cash_accounts ca on ca.id = bt.bank_account_id
+                where bt.id = $3::uuid
+             )
+             when $2::text = 'loan_installment' and $3::uuid is not null then (
+               select l.legal_entity_id
+                 from public.loan_installments li
+                 join public.loans l on l.id = li.loan_id
+                where li.id = $3::uuid
+             )
+             when $2::text = 'payment_instance' and $3::uuid is not null then (
+               select coalesce(pi.legal_entity_id, p.legal_entity_id)
+                 from public.payment_instances pi
+                 left join public.payments p on p.id = pi.payment_id
+                where pi.id = $3::uuid
+             )
+             when $2::text = 'check_bordro' and $3::uuid is not null then (
+               select c.legal_entity_id
+                 from public.check_events ce
+                 join public.checks c on c.id = ce.check_id
+                where ce.bordro_id = $3::uuid
+                  and c.legal_entity_id is not null
+                limit 1
+             )
+             when $2::text in ('manual_adjustment', 'opening_balance') and $3::uuid is not null then (
+               select ca.legal_entity_id from public.cash_accounts ca where ca.id = $3::uuid
+             )
+             else null
+           end,
+           (select id from public.legal_entities where is_default = true limit 1)
+         )
+       )
+       returning id::text, entry_no::text, status`,
+      [
+        spec.entryDate,
+        spec.sourceType,
+        spec.sourceId ?? null,
+        idemKey,
+        effectiveStatus,
+        needsTaxSplitReview,
+        spec.description.trim(),
+        actorId,
+        spec.legalEntityId ?? null,
+      ],
+    );
+    await client.query("release savepoint mje_ins_le_sp");
+  } catch (leErr) {
+    await client.query("rollback to savepoint mje_ins_le_sp");
+    await client.query("release savepoint mje_ins_le_sp");
+    const code = (leErr as { code?: string } | null)?.code;
+    const msg = String((leErr as { message?: string } | null)?.message ?? "");
+    const isPre0116SchemaErr =
+      (code === "42703" || code === "42883" || code === "42P01") &&
+      /legal_entit|current_legal_entity_id/i.test(msg);
+    if (!isPre0116SchemaErr) throw leErr;
+    entryIns = await client.query<{ id: string; entry_no: string; status: JournalEntryStatus }>(
+      `insert into public.management_journal_entries
+         (entry_date, source_type, source_id, idempotency_key, status,
+          needs_tax_split_review, description, created_by)
+       values ($1::date, $2, $3, $4, $5, $6, $7, $8)
+       returning id::text, entry_no::text, status`,
+      [
+        spec.entryDate,
+        spec.sourceType,
+        spec.sourceId ?? null,
+        idemKey,
+        effectiveStatus,
+        needsTaxSplitReview,
+        spec.description.trim(),
+        actorId,
+      ],
+    );
+  }
   const entryId = entryIns.rows[0].id;
   const entryNo = Number(entryIns.rows[0].entry_no);
 
@@ -2181,20 +2256,55 @@ export async function reverseManagementEntryWithClient(
     [entryId],
   );
 
-  const revIns = await client.query<{ id: string; entry_no: string }>(
-    `insert into public.management_journal_entries
-       (entry_date, source_type, source_id, idempotency_key, status,
-        description, reversal_of_entry_id, created_by)
-     values ($1::date, 'reversal', $2, $3, 'posted', $4, $2, $5)
-     returning id::text, entry_no::text`,
-    [
-      effDate,
-      orig.id,
-      `reversal:${orig.id}`,
-      `TERS KAYIT (#${orig.entry_no}): ${cleanReason}`,
-      actorId,
-    ],
-  );
+  let revIns: { rows: Array<{ id: string; entry_no: string }> };
+  await client.query("savepoint mje_rev_le_sp");
+  try {
+    revIns = await client.query<{ id: string; entry_no: string }>(
+      `insert into public.management_journal_entries
+         (entry_date, source_type, source_id, idempotency_key, status,
+          description, reversal_of_entry_id, created_by, legal_entity_id)
+       values (
+         $1::date, 'reversal', $2, $3, 'posted', $4, $2, $5,
+         coalesce(
+           public.current_legal_entity_id(),
+           (select je_orig.legal_entity_id from public.management_journal_entries je_orig where je_orig.id = $2::uuid),
+           (select id from public.legal_entities where is_default = true limit 1)
+         )
+       )
+       returning id::text, entry_no::text`,
+      [
+        effDate,
+        orig.id,
+        `reversal:${orig.id}`,
+        `TERS KAYIT (#${orig.entry_no}): ${cleanReason}`,
+        actorId,
+      ],
+    );
+    await client.query("release savepoint mje_rev_le_sp");
+  } catch (leErr) {
+    await client.query("rollback to savepoint mje_rev_le_sp");
+    await client.query("release savepoint mje_rev_le_sp");
+    const code = (leErr as { code?: string } | null)?.code;
+    const msg = String((leErr as { message?: string } | null)?.message ?? "");
+    const isPre0116SchemaErr =
+      (code === "42703" || code === "42883" || code === "42P01") &&
+      /legal_entit|current_legal_entity_id/i.test(msg);
+    if (!isPre0116SchemaErr) throw leErr;
+    revIns = await client.query<{ id: string; entry_no: string }>(
+      `insert into public.management_journal_entries
+         (entry_date, source_type, source_id, idempotency_key, status,
+          description, reversal_of_entry_id, created_by)
+       values ($1::date, 'reversal', $2, $3, 'posted', $4, $2, $5)
+       returning id::text, entry_no::text`,
+      [
+        effDate,
+        orig.id,
+        `reversal:${orig.id}`,
+        `TERS KAYIT (#${orig.entry_no}): ${cleanReason}`,
+        actorId,
+      ],
+    );
+  }
   const reversalEntryId = revIns.rows[0].id;
   const reversalEntryNo = Number(revIns.rows[0].entry_no);
 
