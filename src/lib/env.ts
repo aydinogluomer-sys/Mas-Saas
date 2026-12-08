@@ -185,6 +185,9 @@ export const env = Object.freeze({
     return v === "1" || v?.toLowerCase() === "true";
   },
   get qaBypassAuth(): boolean {
+    if (process.env.NODE_ENV === "production") {
+      return false;
+    }
     return process.env.MAS_QA_BYPASS_AUTH === "1";
   },
   get localPasswordless(): boolean {
@@ -205,7 +208,7 @@ export const env = Object.freeze({
     }
   },
   get localWorkstationAutologin(): boolean {
-    if (process.env.NODE_ENV === "test") {
+    if (process.env.NODE_ENV === "production" || process.env.NODE_ENV === "test") {
       return false;
     }
     if (process.env.MAS_LOCAL_WORKSTATION_AUTOLOGIN !== "1") {
@@ -262,6 +265,7 @@ export function envPresence(): EnvPresence[] {
     { name: "MAS_TRUST_PROXY", required: false, set: isSet(process.env.MAS_TRUST_PROXY), note: "Varsayılan kapalı; yalnız güvenilir ters vekil arkasında 1 yapılır" },
     { name: "MAS_QA_BYPASS_AUTH", required: false, set: isSet(process.env.MAS_QA_BYPASS_AUTH), note: "Yalnız TestSprite; production'da etkisiz" },
     { name: "MAS_LOCAL_PASSWORDLESS", required: false, set: isSet(process.env.MAS_LOCAL_PASSWORDLESS), note: "Yalnız loopback (127.0.0.1/localhost/::1) yerel geliştirme; varsayılan kapalı" },
+    { name: "MAS_LOCAL_WORKSTATION_AUTOLOGIN", required: false, set: isSet(process.env.MAS_LOCAL_WORKSTATION_AUTOLOGIN), note: "Yalnız loopback yerel iş istasyonu geliştirmesi; production ve test modunda kesin devre dışı (G-05)" },
     { name: "MAS_PERF_PROBE", required: false, set: isSet(process.env.MAS_PERF_PROBE), note: "Yalnız route SLO ölçüm sunucusu; 1 değilse /api/perf-probe 404" },
     { name: "APP_COMMIT_SHA", required: false, set: isSet(process.env.APP_COMMIT_SHA), note: "Sürüm izlenebilirliği" },
     { name: "APP_BUILD_TIME", required: false, set: isSet(process.env.APP_BUILD_TIME), note: "Sürüm izlenebilirliği" },

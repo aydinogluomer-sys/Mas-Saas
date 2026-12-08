@@ -61,6 +61,9 @@ export async function logoutAction(): Promise<void> {
 
 export async function localWorkstationAutoLoginAction(rawNext: string): Promise<void> {
   const next = safeRedirectPath(rawNext, "/");
+  if (process.env.NODE_ENV === "production") {
+    redirect(`/login?error=1&next=${encodeURIComponent(next)}`);
+  }
   const userId = await resolveLocalWorkstationAutoLoginUserId();
   if (!userId) {
     redirect(`/login?error=1&next=${encodeURIComponent(next)}`);

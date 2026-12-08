@@ -1,0 +1,210 @@
+{
+  "schemaVersion": "mas-f8.2-defense-and-roles-evidence-v1",
+  "metadata": {
+    "feature": "F8.2",
+    "title": "MAS Nakit Radar — Savunma ve Roller (G-05 Üretim Oturum Bypass Kalkanı, F8.1-RES-01 Üretim İkincil Şirket RLS Bağlaması, Login/Oturum/Parola/Hesap Kilidi, 5+1 Rol Matrisi, 132 Tablo RLS + 91 Görünüm security_invoker, 9 API/Export Çapraz-Şirket Yalıtımı ve 4 DB Savunma Kapısı) Kanıtı",
+    "generated_at": "2026-12-08T09:20:00+03:00",
+    "base_sha": "afb9122967a9f5f7203d311863bf5d094752ba68",
+    "branch": "release/production-readiness-2026-11-28",
+    "master_plan_path": "docs/production-readiness-plan.md",
+    "upstream_contracts": [
+      "docs/production-readiness-plan.md",
+      "docs/database-schema.md",
+      "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.md",
+      "docs/release-evidence/pr-2026-11-28/F8.1-data-architecture.json"
+    ],
+    "data_class": [
+      "DISPOSABLE_SYNTHETIC"
+    ],
+    "status": "PASS"
+  },
+  "safety_and_isolation_guarantees": {
+    "live_host_5432_target": "mas_radar_dev",
+    "live_host_5432_connections": 0,
+    "live_host_5432_queries": 0,
+    "live_host_5432_mutations": 0,
+    "isolated_pg16_cluster": {
+      "server_version": "16.14",
+      "host": "127.0.0.1",
+      "port": 55482,
+      "defense_verify_db": "mas_radar_f82_defense_verify",
+      "suite_verify_db": "mas_radar_f82_suite_verify",
+      "export_leakage_verify_db": "mas_radar_export_leakage_verify",
+      "disposable_dbs_dropped_with_force": true,
+      "remaining_disposable_dbs_in_pg_database": 0,
+      "pg_ctl_stopped_immediate": true,
+      "scratch_directory_deleted": true
+    },
+    "historical_migrations_0001_0125_modified": 0,
+    "pnpm_install_executed": false,
+    "secrets_or_connection_strings_logged": 0,
+    "workstation_user_paths_logged": 0
+  },
+  "carryover_items_and_defects_closed": [
+    {
+      "id": "G-05",
+      "origin_phase": "F0.3 / F8.2",
+      "files": [
+        "src/lib/env.ts",
+        "src/lib/auth.ts",
+        "src/lib/auth.test.ts",
+        "src/app/login/page.tsx",
+        "src/app/login/actions.ts"
+      ],
+      "defect": "`src/lib/env.ts` içindeki `localWorkstationAutologin` getter'ı yalnız `NODE_ENV === 'test'` altında `false` dönüyordu; `NODE_ENV === 'production'` altında loopback host üzerinde `MAS_LOCAL_WORKSTATION_AUTOLOGIN=1` açık unutulursa `/login?autologin=1` ve `localWorkstationAutoLoginAction` üzerinden parolasız `admin` oturumu üretilebiliyor ve `must_change_password = true` kontrolü atlanabiliyordu. Ayrıca `env.qaBypassAuth` doğrudan okunduğunda `NODE_ENV === 'production'` kontrolünü yalnız `auth.ts`'e bırakıyordu ve `envPresence()` listesinde `MAS_LOCAL_WORKSTATION_AUTOLOGIN` görünmüyordu.",
+      "resolution": "`env.localWorkstationAutologin` (`NODE_ENV === 'production' || NODE_ENV === 'test' -> false`) ve `env.qaBypassAuth` (`NODE_ENV === 'production' -> false`) fail-closed sertleştirildi; `envPresence()` içine `MAS_LOCAL_WORKSTATION_AUTOLOGIN` kaydı eklendi; savunma derinliği için `resolveLocalWorkstationAutoLoginUserId`, `getCurrentUser` (`bypassForcedChange`), `requireSession`, `LoginPage` ve `localWorkstationAutoLoginAction` içinde de açık `NODE_ENV !== 'production'` kalkanı uygulandı.",
+      "measured_proof": "Canlı PG16 (`127.0.0.1:55482`) üzerinde `NODE_ENV=production` ve loopback `Host: 127.0.0.1:3000` altında `MAS_LOCAL_WORKSTATION_AUTOLOGIN=1`, `MAS_LOCAL_PASSWORDLESS=1` ve `MAS_QA_BYPASS_AUTH=1` aynı anda açıkken üç getter da `false`, `resolveLocalWorkstationAutoLoginUserId()` ve `getCurrentUser()` `null` döndü; `/login?autologin=1` parola formunu render etti ve `localWorkstationAutoLoginAction` `0` oturum satırı üreterek `/login?error=1` ile reddetti.",
+      "operator_hygiene_note": "Kod düzeyi üretim bypass riski tamamen kapatılmıştır (`NODE_ENV=production` altında etkisiz). F9.1/F10.4 canlı host kesiminde (`.env.local` temizliği) operatör yine de `MAS_LOCAL_WORKSTATION_AUTOLOGIN=0` ve `MAS_LOCAL_PASSWORDLESS=0` değerlerini açıkça tutmalıdır."
+    },
+    {
+      "id": "F8.1-RES-01",
+      "origin_phase": "F8.1 (0118 / 0122 CSG-04)",
+      "files": [
+        "src/lib/production/work-centers.ts",
+        "src/lib/production/inventory.ts"
+      ],
+      "defect": "`0118` ile eklenen `public.work_centers` ve `public.inventory_items` tablolarında `legal_entity_id` kolonu DB `DEFAULT` taşımadığından, ikincil şirket (`MAS-SUB`, `is_default = false`) aktifken `upsertWorkCenter` ve `upsertInventoryItem` `INSERT` sorguları `legal_entity_id = NULL` yazıyor ve `0122` `RESTRICTIVE` RLS (`matches_active_legal_entity`) tarafından `SQLSTATE 42501` ile reddediliyordu.",
+      "resolution": "`upsertWorkCenter` (`src/lib/production/work-centers.ts`) ve `upsertInventoryItem` (`src/lib/production/inventory.ts`) içindeki `INSERT` ifadelerine `coalesce(public.current_legal_entity_id(), nullif(btrim(current_setting('app.active_legal_entity_id', true)), '')::uuid, (select id from public.legal_entities where is_default = true limit 1))` ile aktif tüzel kişilik bağlaması eklendi (`42703/42883/42P01` daraltmalı savepoint uyumluluğu korunarak, `42501` RLS hataları asla yutulmadan).",
+      "measured_proof": "Canlı PG16 (`127.0.0.1:55482`) düşük yetkili `mas_radar_app` -> `mas_radar_finance_manager` oturumunda `MAS-SUB` aktifken `WC-SUB-LAZER01` ve `SKU-SUB-150-ALU` `0` RLS hatasıyla kaydedildi (`legal_entity_id = MAS-SUB`); `loadWorkCenters` ve `loadOverheadPoolAndInventorySnapshot` `MAS-SUB` (`24.000 TRY`) ile `MAS-HQ` (`25.100 TRY`) değerlerini sıfır çapraz sızıntıyla ayırdı; `MAS-SUB` altından `MAS-HQ` kod/SKU üzerine yazma ve açık `legal_entity_id = MAS-HQ` yazma denemelerinin tamamı `SQLSTATE 42501` ile reddedildi."
+    }
+  ],
+  "security_domains_verified": {
+    "auth_session_and_password_lifecycle": {
+      "password_kdf": "Argon2id (memoryCost=19456, timeCost=2, parallelism=1)",
+      "unknown_user_timing_shield": "getDummyPasswordHash() unconditional Argon2id verify before not-found branch",
+      "lockout_policy": "SELECT ... FOR UPDATE race-free counter; 5 failed attempts -> 15 minutes locked_until; correct password refused while locked",
+      "open_redirect_guard": "safeRedirectPath rejects //evil.com, https://evil.com, /\\evil.com, /%2fevil.com, /%5cevil.com, control chars, /login, /change-password",
+      "session_storage": "32-byte CSPRNG opaque cookie (HttpOnly, SameSite=Lax, Secure in production); DB stores only 64-hex SHA-256 token_hash, zero role snapshot column",
+      "timeouts_and_logout": "60-minute IDLE_TIMEOUT_MS actively sets revoked_at = now(); 7-day absolute expires_at; logout revokes DB row immediately (0 replay access)",
+      "forced_password_change": "must_change_password = true redirects pages to /change-password, sets getDbContext().dbRole = null, blocks all 9 /api/* routes with 401/403, revokes other open sessions on changeOwnPassword, and writes 0096 viewer-scoped audit_logs without secret leakage"
+    },
+    "system_security_administration": {
+      "non_admin_refusal": "viewer, finance_operator, finance_approver, and finance_manager refused at canAccessRoute, requireRouteAccess, requireAdmin, and PostgreSQL RLS (0 rows affected)",
+      "admin_mutations_audited": [
+        "create_user",
+        "set_user_role",
+        "reset_user_password",
+        "unlock_user",
+        "deactivate_user",
+        "activate_user"
+      ],
+      "self_and_last_admin_guards": "deactivateUserAction & setRoleAction block self-lockout (?flash=user_self); 0031 DB trigger blocks deactivating/demoting the sole active admin"
+    },
+    "catalog_rls_views_and_role_matrix": {
+      "public_tables_total": 132,
+      "public_tables_rls_enabled": 132,
+      "public_views_total": 91,
+      "public_views_security_invoker_true": 91,
+      "writable_views_across_5_tiers": 0,
+      "core_tiers_verified": [
+        "viewer",
+        "finance_operator",
+        "finance_approver",
+        "finance_manager",
+        "admin"
+      ],
+      "kiosk_role_verified": {
+        "role": "kiosk_operator",
+        "allowed_dashboard_routes": [
+          "/production/kiosk"
+        ],
+        "total_dashboard_routes_checked": 80,
+        "financial_db_role": null,
+        "financial_api_status": 403
+      },
+      "insert_matrix_combinations_verified": 660,
+      "update_delete_populated_probes_verified": 250,
+      "audit_logs_append_only": "0 rows updated/deleted across all 5 DB roles + 0022 BEFORE trigger blocks superuser/owner DELETE/UPDATE"
+    },
+    "entity_branch_and_export_isolation": {
+      "entities_tested": [
+        "MAS-HQ (is_default=true, HQ-SUBE-1, HQ-SUBE-2)",
+        "MAS-SUB (is_default=false, SUB-SUBE-1)"
+      ],
+      "user_legal_entities_pinning": "Assigned non-manager user tampering mas_active_legal_entity cookie to MAS-HQ or consolidated is pinned back to MAS-SUB; cross-entity mas_active_branch cookie resolves to branchId=null",
+      "behavioral_api_and_export_routes_verified": [
+        "GET /api/analytics/export",
+        "POST /api/analytics/export",
+        "GET /api/reports/[reportId]/export",
+        "GET /api/ledger/reconciliation/[runId]/export",
+        "GET /api/payments/runs/[runId]/export",
+        "GET /api/documents/[documentId]/download",
+        "GET /api/jobs/[jobId]/artifact",
+        "GET /api/search",
+        "GET /api/facts",
+        "GET /api/payments/dashboard-chart"
+      ],
+      "cross_entity_leaks_observed": 0
+    }
+  },
+  "verification_gates": [
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run tests/security/f82-defense-roles-and-rls.test.ts (on isolated 127.0.0.1:55482)",
+      "exit_code": 0,
+      "assertions": "7/7 comprehensive end-to-end tests PASS (G-05, F8.1-RES-01, login/lockout/session, forced password change across 9 APIs, /system/security lifecycle, 132 RLS + 91 security_invoker views + 5+1 roles, entity/branch + 9 API/export zero-leakage probes)"
+    },
+    {
+      "command": "node --import tsx scripts/db/roles-verify.ts (db:roles:verify on isolated 127.0.0.1:55482)",
+      "exit_code": 0,
+      "assertions": "8/8 checks PASS (mas_radar_app NOSUPERUSER/NOBYPASSRLS, schema_migrations 42501, auth policies intact)"
+    },
+    {
+      "command": "node --import tsx scripts/db/roles-rls-verify.ts (db:roles-rls:verify on isolated 127.0.0.1:55482)",
+      "exit_code": 0,
+      "assertions": "40/40 checks PASS (5 tiers x 132 tables = 660 INSERT probes, 91/91 security_invoker views, maker-checker, 0096 own-password audit, 0098 admin session revoke & spoofing refusal)"
+    },
+    {
+      "command": "node --import tsx scripts/db/security-matrix-verify.ts (db:security-matrix:verify on isolated 127.0.0.1:55482)",
+      "exit_code": 0,
+      "assertions": "17/17 checks PASS (250 UPDATE/DELETE probes, 48/48 server-action files gated, 2/2 mutating API routes checkOrigin, getRawPool confined to 6 files)"
+    },
+    {
+      "command": "node --import tsx scripts/db/export-leakage-verify.ts (db:export-leakage:verify on isolated 127.0.0.1:55482)",
+      "exit_code": 0,
+      "assertions": "43/43 checks PASS (owner-scoped direct-ID & saved-views & search & pareto/rolling export parity, multi-entity behavioral HTTP route probes + mandatory negative-control self-test)"
+    },
+    {
+      "command": "node ./node_modules/vitest/vitest.mjs run src/lib/auth.test.ts + 17 auth/security unit & live RLS suites + tests/production/f51-capacity-and-kiosk.test.ts + tests/production/f52-cost-and-profitability.test.ts",
+      "exit_code": 0,
+      "assertions": "20/20 suites PASS (751 passing tests including 14/14 auth.test.ts, 500/500 route-access.test.ts, 11/11 v2-rls-maker-checker.test.ts, 15/15 f51+f52 production regression)"
+    },
+    {
+      "command": "node --import tsx scripts/phase16-verify.ts && scripts/phase17-verify.ts && scripts/phase18-verify.ts && scripts/boundary-verify.ts",
+      "exit_code": 0,
+      "assertions": "phase16 (18/18 live production HTTP server probes) + phase17 (9/9) + phase18 (13/13) + boundary (8/8) = 48/48 checks PASS"
+    },
+    {
+      "command": "node ./node_modules/eslint/bin/eslint.js --max-warnings=0 src/lib/env.ts src/lib/auth.ts src/lib/auth.test.ts src/app/login/page.tsx src/app/login/actions.ts src/lib/production/work-centers.ts src/lib/production/inventory.ts tests/security/f82-defense-roles-and-rls.test.ts",
+      "exit_code": 0,
+      "assertions": "0 errors, 0 warnings across all 8 changed/added files"
+    },
+    {
+      "command": "node ./node_modules/typescript/bin/tsc --noEmit --incremental false",
+      "exit_code": 0,
+      "assertions": "0 TypeScript errors"
+    },
+    {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "assertions": "SECRET EXPOSURE SCAN: ALL PASS (0 leaks)"
+    }
+  ],
+  "external_verification": {
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Yerel RFC1918 çalışma ortamındaki birleştirilmemiş F8.2 worktree değişiklikleri kamuya açık bir staging URL'sine deploy edilmemiştir; Master Plan §2.6 gereği finans şemalı yerel host dış test tünellerine açılmaz."
+    }
+  },
+  "residuals": [
+    {
+      "id": "F8.2-RES-01",
+      "target_card": "F8.4",
+      "summary": "`tests/security/write-gates.test.ts` ve `scripts/phase16-verify.ts` (F8.2 yazma kapsamı dışı) küçük CI hizalama kalemleri: (1) `src/app/api/payments/runs/[runId]/export/route.ts` (`F3.2`) içinde `authModule.requireApiSession()` ad-alanı çağrısının doğrudan `requireApiSession()` kimliğine dönüştürülmesi, (2) `scripts/ops/run-second-operator-drill.ts` (`F9.3`) dosyasının `runAsUser` izin listesine eklenmesi, (3) `src/lib/telegram/assistant.ts` (`F6.3`) içindeki saf `@/lib/money` yardımcı importunun Telegram salt-okunur modül listesine eklenmesi, (4) `scripts/phase16-verify.ts:70` içinde Windows `shell: true` ile boşluklu `process.execPath` (`Program Files`) çağrısının tırnaklanması veya `shell: false` yapılması (`8.3` kısa yol ile çalıştırılarak `18/18 PASS` doğrulandı)."
+    },
+    {
+      "id": "G-05-OPS-NOTE",
+      "target_card": "F9.1 / F10.4",
+      "summary": "Kod düzeyinde `NODE_ENV=production` altında `MAS_LOCAL_WORKSTATION_AUTOLOGIN`, `MAS_LOCAL_PASSWORDLESS` ve `MAS_QA_BYPASS_AUTH` tamamen etkisizleştirilmiştir; yetkili canlı Windows kesiminde operatör `.env.local` dosyasında `MAS_LOCAL_WORKSTATION_AUTOLOGIN=0` ve `MAS_LOCAL_PASSWORDLESS=0` değerlerini açıkça ayarlayarak `verify-windows-host-startup` duruş uyarısını da temizlemelidir."
+    }
+  ]
+}

@@ -183,7 +183,7 @@ export async function isStrictLoopbackRequest(): Promise<boolean> {
 }
 
 export async function resolveLocalWorkstationAutoLoginUserId(): Promise<string | null> {
-  if (!env.localWorkstationAutologin) return null;
+  if (!env.localWorkstationAutologin || process.env.NODE_ENV === "production") return null;
   if (!(await isStrictLoopbackRequest())) return null;
   const res = await getRawPool().query<{ id: string }>(
     `select id
@@ -338,6 +338,7 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   }
 
   const bypassForcedChange =
+    process.env.NODE_ENV !== "production" &&
     Boolean(row.must_change_password) &&
     env.localWorkstationAutologin &&
     (await isStrictLoopbackRequest());
@@ -426,7 +427,11 @@ export interface RequireSessionOptions {
 export async function requireSession(options?: RequireSessionOptions): Promise<SessionUser> {
   const user = await getRequestUser();
   if (!user) {
-    if (env.localWorkstationAutologin && (await isStrictLoopbackRequest())) {
+    if (
+      process.env.NODE_ENV !== "production" &&
+      env.localWorkstationAutologin &&
+      (await isStrictLoopbackRequest())
+    ) {
       redirect("/login?autologin=1");
     }
     redirect("/login");

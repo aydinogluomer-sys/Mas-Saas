@@ -296,38 +296,90 @@ export async function upsertWorkCenter(
       return { id: upd.rows[0].id };
     }
 
-    const ins = await client.query<{ id: string }>(
-      `insert into public.work_centers
-         (code, name, operation_type, machine_count, shifts_per_day, shift_minutes,
-          working_days_per_month, target_oee_pct, hourly_power_kw, standard_rate_per_min_try, is_active)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-       on conflict (code) do update
-         set name = excluded.name,
-             operation_type = excluded.operation_type,
-             machine_count = excluded.machine_count,
-             shifts_per_day = excluded.shifts_per_day,
-             shift_minutes = excluded.shift_minutes,
-             working_days_per_month = excluded.working_days_per_month,
-             target_oee_pct = excluded.target_oee_pct,
-             hourly_power_kw = excluded.hourly_power_kw,
-             standard_rate_per_min_try = excluded.standard_rate_per_min_try,
-             is_active = excluded.is_active,
-             updated_at = now()
-       returning id::text`,
-      [
-        normalizedCode,
-        input.name,
-        input.operationType,
-        input.machineCount,
-        input.shiftsPerDay,
-        input.shiftMinutes,
-        input.workingDaysPerMonth,
-        input.targetOeePct,
-        input.hourlyPowerKw ?? 0,
-        input.standardRatePerMinTry ?? null,
-        input.isActive,
-      ],
-    );
+    let ins: { rowCount: number | null; rows: Array<{ id: string }> };
+    await client.query("savepoint wc_ins_le_sp");
+    try {
+      ins = await client.query<{ id: string }>(
+        `insert into public.work_centers
+           (code, name, operation_type, machine_count, shifts_per_day, shift_minutes,
+            working_days_per_month, target_oee_pct, hourly_power_kw, standard_rate_per_min_try,
+            is_active, legal_entity_id)
+         values (
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+           coalesce(
+             public.current_legal_entity_id(),
+             nullif(btrim(current_setting('app.active_legal_entity_id', true)), '')::uuid,
+             (select id from public.legal_entities where is_default = true limit 1)
+           )
+         )
+         on conflict (code) do update
+           set name = excluded.name,
+               operation_type = excluded.operation_type,
+               machine_count = excluded.machine_count,
+               shifts_per_day = excluded.shifts_per_day,
+               shift_minutes = excluded.shift_minutes,
+               working_days_per_month = excluded.working_days_per_month,
+               target_oee_pct = excluded.target_oee_pct,
+               hourly_power_kw = excluded.hourly_power_kw,
+               standard_rate_per_min_try = excluded.standard_rate_per_min_try,
+               is_active = excluded.is_active,
+               updated_at = now()
+         returning id::text`,
+        [
+          normalizedCode,
+          input.name,
+          input.operationType,
+          input.machineCount,
+          input.shiftsPerDay,
+          input.shiftMinutes,
+          input.workingDaysPerMonth,
+          input.targetOeePct,
+          input.hourlyPowerKw ?? 0,
+          input.standardRatePerMinTry ?? null,
+          input.isActive,
+        ],
+      );
+      await client.query("release savepoint wc_ins_le_sp");
+    } catch (leErr) {
+      await client.query("rollback to savepoint wc_ins_le_sp");
+      await client.query("release savepoint wc_ins_le_sp");
+      const leCode = (leErr as { code?: string } | null)?.code;
+      if (leCode !== "42703" && leCode !== "42883" && leCode !== "42P01") {
+        throw leErr;
+      }
+      ins = await client.query<{ id: string }>(
+        `insert into public.work_centers
+           (code, name, operation_type, machine_count, shifts_per_day, shift_minutes,
+            working_days_per_month, target_oee_pct, hourly_power_kw, standard_rate_per_min_try, is_active)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         on conflict (code) do update
+           set name = excluded.name,
+               operation_type = excluded.operation_type,
+               machine_count = excluded.machine_count,
+               shifts_per_day = excluded.shifts_per_day,
+               shift_minutes = excluded.shift_minutes,
+               working_days_per_month = excluded.working_days_per_month,
+               target_oee_pct = excluded.target_oee_pct,
+               hourly_power_kw = excluded.hourly_power_kw,
+               standard_rate_per_min_try = excluded.standard_rate_per_min_try,
+               is_active = excluded.is_active,
+               updated_at = now()
+         returning id::text`,
+        [
+          normalizedCode,
+          input.name,
+          input.operationType,
+          input.machineCount,
+          input.shiftsPerDay,
+          input.shiftMinutes,
+          input.workingDaysPerMonth,
+          input.targetOeePct,
+          input.hourlyPowerKw ?? 0,
+          input.standardRatePerMinTry ?? null,
+          input.isActive,
+        ],
+      );
+    }
     if (ins.rowCount !== 1) {
       throw new DomainError("İş istasyonu kaydedilemedi.");
     }

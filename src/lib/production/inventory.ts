@@ -507,39 +507,91 @@ export async function upsertInventoryItem(
       return { id: upd.rows[0].id };
     }
 
-    const ins = await client.query<{ id: string }>(
-      `insert into public.inventory_items
-         (sku, name, item_type, tdhp_account_code, unit, currency, standard_unit_cost,
-          on_hand_qty, reorder_point, lead_time_days, linked_part_id, is_active)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       on conflict (sku) do update
-         set name = excluded.name,
-             item_type = excluded.item_type,
-             tdhp_account_code = excluded.tdhp_account_code,
-             unit = excluded.unit,
-             currency = excluded.currency,
-             standard_unit_cost = excluded.standard_unit_cost,
-             reorder_point = excluded.reorder_point,
-             lead_time_days = excluded.lead_time_days,
-             linked_part_id = excluded.linked_part_id,
-             is_active = excluded.is_active,
-             updated_at = now()
-       returning id::text`,
-      [
-        sku,
-        input.name,
-        input.itemType,
-        input.tdhpAccountCode,
-        input.unit,
-        currency,
-        input.standardUnitCost,
-        input.onHandQty,
-        input.reorderPoint,
-        input.leadTimeDays,
-        input.linkedPartId ?? null,
-        input.isActive,
-      ],
-    );
+    let ins: { rowCount: number | null; rows: Array<{ id: string }> };
+    await client.query("savepoint inv_ins_le_sp");
+    try {
+      ins = await client.query<{ id: string }>(
+        `insert into public.inventory_items
+           (sku, name, item_type, tdhp_account_code, unit, currency, standard_unit_cost,
+            on_hand_qty, reorder_point, lead_time_days, linked_part_id, is_active, legal_entity_id)
+         values (
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+           coalesce(
+             public.current_legal_entity_id(),
+             nullif(btrim(current_setting('app.active_legal_entity_id', true)), '')::uuid,
+             (select id from public.legal_entities where is_default = true limit 1)
+           )
+         )
+         on conflict (sku) do update
+           set name = excluded.name,
+               item_type = excluded.item_type,
+               tdhp_account_code = excluded.tdhp_account_code,
+               unit = excluded.unit,
+               currency = excluded.currency,
+               standard_unit_cost = excluded.standard_unit_cost,
+               reorder_point = excluded.reorder_point,
+               lead_time_days = excluded.lead_time_days,
+               linked_part_id = excluded.linked_part_id,
+               is_active = excluded.is_active,
+               updated_at = now()
+         returning id::text`,
+        [
+          sku,
+          input.name,
+          input.itemType,
+          input.tdhpAccountCode,
+          input.unit,
+          currency,
+          input.standardUnitCost,
+          input.onHandQty,
+          input.reorderPoint,
+          input.leadTimeDays,
+          input.linkedPartId ?? null,
+          input.isActive,
+        ],
+      );
+      await client.query("release savepoint inv_ins_le_sp");
+    } catch (leErr) {
+      await client.query("rollback to savepoint inv_ins_le_sp");
+      await client.query("release savepoint inv_ins_le_sp");
+      const leCode = (leErr as { code?: string } | null)?.code;
+      if (leCode !== "42703" && leCode !== "42883" && leCode !== "42P01") {
+        throw leErr;
+      }
+      ins = await client.query<{ id: string }>(
+        `insert into public.inventory_items
+           (sku, name, item_type, tdhp_account_code, unit, currency, standard_unit_cost,
+            on_hand_qty, reorder_point, lead_time_days, linked_part_id, is_active)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         on conflict (sku) do update
+           set name = excluded.name,
+               item_type = excluded.item_type,
+               tdhp_account_code = excluded.tdhp_account_code,
+               unit = excluded.unit,
+               currency = excluded.currency,
+               standard_unit_cost = excluded.standard_unit_cost,
+               reorder_point = excluded.reorder_point,
+               lead_time_days = excluded.lead_time_days,
+               linked_part_id = excluded.linked_part_id,
+               is_active = excluded.is_active,
+               updated_at = now()
+         returning id::text`,
+        [
+          sku,
+          input.name,
+          input.itemType,
+          input.tdhpAccountCode,
+          input.unit,
+          currency,
+          input.standardUnitCost,
+          input.onHandQty,
+          input.reorderPoint,
+          input.leadTimeDays,
+          input.linkedPartId ?? null,
+          input.isActive,
+        ],
+      );
+    }
     if (ins.rowCount !== 1) {
       throw new DomainError("Stok kalemi kaydedilemedi.");
     }

@@ -29,6 +29,7 @@ export default async function LoginPage({
   if (await getCurrentUser()) redirect(next);
 
   if (
+    process.env.NODE_ENV !== "production" &&
     !sp.error &&
     sp.autologin === "1" &&
     env.localWorkstationAutologin &&

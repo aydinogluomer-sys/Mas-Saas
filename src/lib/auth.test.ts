@@ -10,6 +10,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => {
   const state = {
     token: "oturum-belirteci" as string | null,
+    headers: { host: "127.0.0.1:3000" } as Record<string, string>,
+    envFlags: {
+      qaBypassAuth: false,
+      localPasswordless: false,
+      localWorkstationAutologin: false,
+    },
     row: null as null | {
       id: string;
       username: string;
@@ -43,6 +49,15 @@ vi.mock("next/headers", () => ({
     set: () => {},
     delete: () => {},
   }),
+  headers: async () => ({
+    get: (name: string) => {
+      const lower = name.toLowerCase();
+      for (const [k, v] of Object.entries(h.state.headers)) {
+        if (k.toLowerCase() === lower) return v;
+      }
+      return null;
+    },
+  }),
 }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
@@ -50,17 +65,41 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("@/lib/db", () => ({ getRawPool: () => h.pool }));
-vi.mock("@/lib/env", () => ({ env: { qaBypassAuth: false } }));
+vi.mock("@/lib/env", () => ({
+  env: {
+    get qaBypassAuth() {
+      return h.state.envFlags.qaBypassAuth;
+    },
+    get localPasswordless() {
+      return h.state.envFlags.localPasswordless;
+    },
+    get localWorkstationAutologin() {
+      return h.state.envFlags.localWorkstationAutologin;
+    },
+  },
+}));
 // The real argon2 binding is irrelevant here and slow to load; nothing below hashes a password.
 vi.mock("@node-rs/argon2", () => ({ hash: async () => "x", verify: async () => false }));
 
-import { getCurrentUser, requireApiSession, requireSession } from "./auth";
+import {
+  getCurrentUser,
+  requireApiSession,
+  requireSession,
+  resolveLocalWorkstationAutoLoginUserId,
+} from "./auth";
 
 const sessionLookups = () => h.state.calls.filter((t) => t.includes("from public.sessions s join public.users u"));
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
 beforeEach(() => {
+  vi.unstubAllEnvs();
   h.state.token = "oturum-belirteci";
+  h.state.headers = { host: "127.0.0.1:3000" };
+  h.state.envFlags = {
+    qaBypassAuth: false,
+    localPasswordless: false,
+    localWorkstationAutologin: false,
+  };
   h.state.calls = [];
   h.state.failBump = false;
   h.state.row = {
@@ -149,5 +188,28 @@ describe("requireSession — zorunlu parola değişikliği (0095) sayfalarda da 
   it("oturumsuz isteği /login'e yönlendirir", async () => {
     h.state.token = null;
     await expect(requireSession()).rejects.toThrow("REDIRECT /login");
+  });
+
+  it("G-05: NODE_ENV=production iken localWorkstationAutologin/localPasswordless/qaBypassAuth açık kalsa dahi tüm bypass yolları devre dışıdır", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    h.state.envFlags = {
+      qaBypassAuth: true,
+      localPasswordless: true,
+      localWorkstationAutologin: true,
+    };
+
+    // 1. Oturumsuz istekte asla otomatik kullanıcı veya /login?autologin=1 üretmez
+    h.state.token = null;
+    expect(await resolveLocalWorkstationAutoLoginUserId()).toBeNull();
+    expect(await getCurrentUser()).toBeNull();
+    await expect(requireSession()).rejects.toThrow(/^REDIRECT \/login$/);
+
+    // 2. must_change_password=true iken loopback autologin zorunlu şifre değişimini atlayamaz
+    h.state.token = "oturum-belirteci";
+    h.state.row = { ...h.state.row!, must_change_password: true };
+    const prodUser = await getCurrentUser();
+    expect(prodUser?.mustChangePassword).toBe(true);
+    expect(await requireApiSession()).toBeNull();
+    await expect(requireSession()).rejects.toThrow("REDIRECT /change-password");
   });
 });
