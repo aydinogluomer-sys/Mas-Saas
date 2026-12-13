@@ -507,14 +507,11 @@ export async function loadReportProvenance(
       }),
     pool
       .query<ProvenanceBtRow>(
-        `select to_char(max(txn_date), 'YYYY-MM-DD') as last_bt_at,
-                (select count(*)::int from public.bank_transactions where status <> 'ignored') as bt_total_count,
-                (select to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-                   from public.bank_transactions
-                  where status <> 'ignored') as last_bt_imported_at
+        `select to_char(max(txn_date) filter (where txn_date <= $1::date), 'YYYY-MM-DD') as last_bt_at,
+                count(*)::int as bt_total_count,
+                to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as last_bt_imported_at
            from public.bank_transactions
-          where status <> 'ignored'
-            and txn_date <= $1::date`,
+          where status <> 'ignored'`,
         [asOfDateISO],
       )
       .catch((err: unknown) => {

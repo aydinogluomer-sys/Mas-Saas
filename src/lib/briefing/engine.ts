@@ -80,20 +80,24 @@ async function loadSpotFxRatesToTry(
  * `consolidatedGap7Try`, `todayConsolidatedOutflowTry`, `overdueConsolidatedOutflowTry`) so USD/EUR/GBP
  * obligations are neither raw-summed nor silently dropped.
  */
-async function loadBriefingCore(pool: Pool, todayISO: string) {
+async function loadBriefingCore(
+  lanes: { laneA: Pool; laneB: Pool; laneC: Pool },
+  todayISO: string,
+) {
+  const { laneA, laneB, laneC } = lanes;
   const [summary, gaps, floorCurrencies, working, controls, alerts, promises, todayInstances, overdue, fxSnap, fin03MetaRes] =
     await Promise.all([
-      loadPositionSummary(pool),
-      loadLiquidityGap(pool),
-      loadConfiguredFloorCurrencies(pool),
-      loadWorkingCapital(pool),
-      loadControlDashboard(pool),
-      loadAlerts(pool, 200),
-      loadOpenPromises(pool, 200),
-      instancesOn(pool, todayISO),
-      overdueOpen(pool, todayISO),
-      loadSpotFxRatesToTry(pool, todayISO),
-      pool
+      loadPositionSummary(laneB),
+      loadLiquidityGap(laneC),
+      loadConfiguredFloorCurrencies(laneC),
+      loadWorkingCapital(laneB),
+      loadControlDashboard(laneA, { onlyCritical: true }),
+      loadAlerts(laneA, 200),
+      loadOpenPromises(laneA, 200),
+      instancesOn(laneB, todayISO),
+      overdueOpen(laneB, todayISO, { summaryOnly: true }),
+      loadSpotFxRatesToTry(laneC, todayISO),
+      laneC
         .query<{ unknown_opening_n?: number; stored_briefing_id?: string | null }>(
           `select
              (select count(*) filter (where opening_balance is null)::int
@@ -196,11 +200,16 @@ async function loadBriefingCore(pool: Pool, todayISO: string) {
     })),
     fxRates,
   );
+  const overdueTotalCount = overdue.reduce(
+    (acc, i) => acc + ((i as { rowCount?: number }).rowCount ?? 1),
+    0,
+  );
   const late = summariseDay(
     overdue.map((i) => ({
       amount: i.amount,
       direction: (i as { direction?: string }).direction ?? "outflow",
       currency: (i as { currency?: string | null }).currency ?? null,
+      rowCount: (i as { rowCount?: number }).rowCount,
     })),
     fxRates,
   );
@@ -210,29 +219,30 @@ async function loadBriefingCore(pool: Pool, todayISO: string) {
   const liquidityGap7 = gap7 ? gap7.financingNeed : null;
   const effectiveDeltaCash = summaryHasUnknownOpening ? null : (consolidatedCashTry ?? availableCash);
   const effectiveDeltaGap7 = summaryHasUnknownOpening ? null : (consolidatedGap7Try ?? liquidityGap7);
-  const overnightDelta = await loadOvernightDeltaAttribution(pool, todayISO, {
-    currency: "TRY",
-    currentAvailableCash: effectiveDeltaCash,
-    currentLiquidityGap7: effectiveDeltaGap7,
-    fxRates,
-  });
-
   const storedBriefingId =
     typeof fin03MetaRes.rows[0]?.stored_briefing_id === "string" &&
     fin03MetaRes.rows[0].stored_briefing_id.length > 0
       ? fin03MetaRes.rows[0].stored_briefing_id
       : undefined;
-  const provenance = await loadReportProvenance(pool, todayISO, {
-    snapshotId: storedBriefingId,
-    contentForHash: JSON.stringify({
-      todayISO,
-      availableCash,
-      consolidatedCashTry,
-      liquidityGap7,
-      todayCount: todayInstances.length,
-      overdueCount: overdue.length,
+  const [overnightDelta, provenance] = await Promise.all([
+    loadOvernightDeltaAttribution(laneA, todayISO, {
+      currency: "TRY",
+      currentAvailableCash: effectiveDeltaCash,
+      currentLiquidityGap7: effectiveDeltaGap7,
+      fxRates,
     }),
-  });
+    loadReportProvenance(laneB, todayISO, {
+      snapshotId: storedBriefingId,
+      contentForHash: JSON.stringify({
+        todayISO,
+        availableCash,
+        consolidatedCashTry,
+        liquidityGap7,
+        todayCount: todayInstances.length,
+        overdueCount: overdueTotalCount,
+      }),
+    }),
+  ]);
 
   const facts: BriefingFacts = {
     todayISO,
@@ -247,7 +257,7 @@ async function loadBriefingCore(pool: Pool, todayISO: string) {
     todayUnknownAmountCount: today.unknownCount,
     todayForeignCurrencyCount: today.foreignCount,
     overdueForeignCurrencyCount: late.foreignCount,
-    overdueCount: overdue.length,
+    overdueCount: overdueTotalCount,
     overdueKnownOutflow: late.knownOutflow,
     criticalControls: controls.filter((c) => c.state === "CRITICAL").map((c) => c.title),
     openAlertCount: alerts.filter((a) => a.status === "open").length,
@@ -279,11 +289,22 @@ async function loadBriefingCore(pool: Pool, todayISO: string) {
   return { facts, working, controls, alerts };
 }
 
-export async function loadBriefingFacts(pool: Pool, todayISO: string): Promise<BriefingFacts> {
-  if (isPool(pool)) {
-    return withPinnedRead(pool, async (pinned) => (await loadBriefingCore(pinned, todayISO)).facts);
+async function withBriefingReadLanes<T>(
+  pool: Pool,
+  fn: (lanes: { laneA: Pool; laneB: Pool; laneC: Pool }) => Promise<T>,
+): Promise<T> {
+  if (!isPool(pool)) {
+    return fn({ laneA: pool, laneB: pool, laneC: pool });
   }
-  return (await loadBriefingCore(pool, todayISO)).facts;
+  return withPinnedRead(pool, (laneA) =>
+    withPinnedRead(pool, (laneB) =>
+      withPinnedRead(pool, (laneC) => fn({ laneA, laneB, laneC })),
+    ),
+  );
+}
+
+export async function loadBriefingFacts(pool: Pool, todayISO: string): Promise<BriefingFacts> {
+  return withBriefingReadLanes(pool, async (lanes) => (await loadBriefingCore(lanes, todayISO)).facts);
 }
 
 /**
@@ -293,15 +314,17 @@ async function gatherWidgetFacts(
   pool: Pool,
   todayISO: string,
 ): Promise<{ briefingFacts: BriefingFacts; widgetFacts: CockpitWidgetFacts }> {
-  return withPinnedRead(pool, async (pinned) => {
-    const [core, extraRes] = await Promise.all([
-      loadBriefingCore(pinned, todayISO),
-      pinned.query<{
+  return withBriefingReadLanes(pool, async (lanes) => {
+    const [core, budgetRes, extraRes] = await Promise.all([
+      loadBriefingCore(lanes, todayISO),
+      lanes.laneB.query<{ over_budget_n: number }>(
+        `select count(*)::int as over_budget_n from public.budget_vs_actual where variance_verdict = 'over_budget'`,
+      ),
+      lanes.laneC.query<{
         due30: string | null;
         available: string | null;
         drawn: string | null;
         worst: string | null;
-        over_budget_n: number;
         top_late: string | null;
       }>(
         `select
@@ -309,8 +332,35 @@ async function gatherWidgetFacts(
            fac.available::text as available,
            fac.drawn::text as drawn,
            (select sum(worst_case_20_delta) from public.fx_exposure_summary)::text as worst,
-           (select count(*)::int from public.budget_vs_actual where variance_verdict = 'over_budget') as over_budget_n,
-           (select max(late_ratio) from public.counterparty_collection_profile)::text as top_late
+           (
+             select max(h_party.late_ratio)::text
+             from (
+               select h.party_id,
+                      round((count(*) filter (where h.settled_late))::numeric / nullif(count(*), 0)::numeric, 4) as late_ratio
+               from (
+                 select inv.party_id,
+                        inv.id,
+                        (max(a.allocated_on) > inv.due_date) as settled_late
+                 from public.invoices inv
+                 join public.invoice_allocations a
+                   on a.invoice_id = inv.id and a.reversed_at is null
+                 where inv.direction = 'sales'
+                   and inv.status <> 'cancelled'
+                   and inv.due_date is not null
+                 group by inv.party_id, inv.id, inv.due_date
+               ) h
+               where exists (
+                 select 1
+                 from public.invoices i_open
+                 join public.parties pa on pa.id = i_open.party_id
+                 where i_open.party_id = h.party_id
+                   and i_open.direction = 'sales'
+                   and i_open.status in ('open', 'partial')
+                   and i_open.gross_amount > i_open.allocated_amount
+               )
+               group by h.party_id
+             ) h_party
+           ) as top_late
          from (
            select coalesce(
                     sum(
@@ -342,6 +392,7 @@ async function gatherWidgetFacts(
 
     const { facts, working, controls, alerts } = core;
     const extra = extraRes.rows[0];
+    const overBudgetCount = budgetRes.rows[0]?.over_budget_n ?? null;
     const drawn = moneyOrNull(extra?.drawn) ?? 0;
     const effectiveCash = facts.consolidatedCashTry ?? facts.availableCash;
 
@@ -363,7 +414,7 @@ async function gatherWidgetFacts(
         facilityAvailable: moneyOrNull(extra?.available),
         debtDue30: moneyOrNull(extra?.due30),
         fxWorstCase20: moneyOrNull(extra?.worst),
-        budgetVarianceOverCount: Number(extra?.over_budget_n ?? 0),
+        budgetVarianceOverCount: Number(overBudgetCount ?? 0),
         cycleExcludingInventory: working?.cycleExcludingInventory ?? null,
         criticalControlCount: controls.filter((c) => c.state === "CRITICAL").length,
         openAlertCount: alerts.filter((a) => a.status === "open").length,

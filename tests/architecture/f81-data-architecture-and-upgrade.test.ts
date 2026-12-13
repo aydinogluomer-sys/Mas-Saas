@@ -679,16 +679,16 @@ describeIsolatedPg(
         freshOwnerPool = new Pool({ connectionString: freshOwnerUrl, max: 6 });
 
         const diskFiles = validateFileSet(MIGRATIONS_DIR).files;
-        expect(diskFiles.length).toBe(125);
+        expect(diskFiles.length).toBe(126);
 
         const ledgerRes = await freshOwnerPool.query<{
           version: string;
           name: string;
           checksum: string;
         }>(`select version, name, checksum from public.schema_migrations order by version asc`);
-        expect(ledgerRes.rowCount).toBe(125);
+        expect(ledgerRes.rowCount).toBe(126);
         expect(ledgerRes.rows[0]?.version).toBe("0001");
-        expect(ledgerRes.rows[124]?.version).toBe("0125");
+        expect(ledgerRes.rows[125]?.version).toBe("0126");
 
         for (let i = 0; i < diskFiles.length; i++) {
           expect(ledgerRes.rows[i]?.version).toBe(diskFiles[i]!.version);
@@ -797,7 +797,7 @@ describeIsolatedPg(
         const preUpgradeFiles = diskFiles.filter((f) => f.version <= "0114");
         const pendingUpgradeFiles = diskFiles.filter((f) => f.version > "0114");
         expect(preUpgradeFiles.length).toBe(114);
-        expect(pendingUpgradeFiles.length).toBe(11); // 0115..0125
+        expect(pendingUpgradeFiles.length).toBe(12); // 0115..0126
 
         // Adım 1: 0001..0114 migrasyonlarını sırayla uygula (0020 schema_migrations oluşturulduktan sonra defteri de doldur)
         const setupClient = await upgradeOwnerPool.connect();
@@ -1106,6 +1106,7 @@ describeIsolatedPg(
         expect(upgradeRun.stdout).toContain("0116_group_entities_and_period_authority.sql");
         expect(upgradeRun.stdout).toContain("0122_audit_hardening_schema_outbox_controls_entity_rls.sql");
         expect(upgradeRun.stdout).toContain("0125_perf_fk_covering_indexes.sql");
+        expect(upgradeRun.stdout).toContain("0126_f83b_inlinable_rls_and_route_slo_perf.sql");
 
         // Adım 5: Yükseltme SONRASI tüm UUID kümeleri, satır sayıları, NULL bayrakları ve BigInt kuruş toplamlarını karşılaştır
         const postSnap = await captureFinancialSnapshot(upgradeOwnerPool);

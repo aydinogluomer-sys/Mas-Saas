@@ -33,11 +33,14 @@ import { can, canSeeRoute, type AppRole } from "@/lib/authz/matrix";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { foreignNote, isComparableCurrency } from "@/lib/currency-policy";
 import { getPool } from "@/lib/db";
+import { withPinnedRead } from "@/lib/pg-concurrency";
 import { getActiveEntityScope, type ActiveEntityScope } from "@/lib/entities/engine";
 import { closingTrend } from "@/lib/home/cockpit";
 import {
+  computeOverviewSecondary,
+  fetchOverviewSecondaryFast,
+  fetchOverviewSecondaryRaw,
   loadOverviewPrimary,
-  loadOverviewSecondary,
   type OverviewPrimarySnapshot,
   type OverviewSecondarySnapshot,
 } from "@/lib/home/overview-snapshot";
@@ -1199,12 +1202,20 @@ export default async function AnaEkranPage() {
   const canMutateCashAccounts = can(session.role, "cash_accounts", "update");
   const today = istanbulDateISO();
   const pool = getPool();
-  const [scope, primary] = await Promise.all([
-    getActiveEntityScope(pool),
-    loadOverviewPrimary(pool, today),
-  ]);
-  const secondaryPromise = primary.hasData ? loadOverviewSecondary(pool, primary) : null;
-  const secondary = secondaryPromise ? await secondaryPromise : null;
+  const [scope, primary, rawSecondary] = await withPinnedRead(pool, (laneA) =>
+    withPinnedRead(pool, async (laneB) => {
+      const primAndSecA = (async () => {
+        const prim = await loadOverviewPrimary(laneA, today);
+        return prim;
+      })();
+      const scopePromise = getActiveEntityScope(laneB);
+      const [prim, sc] = await Promise.all([primAndSecA, scopePromise]);
+      const secRaw = await fetchOverviewSecondaryFast(laneA, laneB);
+      return [sc, prim, secRaw] as const;
+    }),
+  );
+  const secondary = primary.hasData ? computeOverviewSecondary(primary, rawSecondary) : null;
+  const secondaryPromise = secondary ? Promise.resolve(secondary) : null;
 
   return (
     <AnaEkranView

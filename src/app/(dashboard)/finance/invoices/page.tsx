@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import Link from "@/components/ui/app-link";
 import { getCurrentUser } from "@/lib/auth";
 import { getPool, withReadConnection } from "@/lib/db";
-import { documentsForEntity } from "@/lib/documents/engine";
+import { documentsForEntityBatch } from "@/lib/documents/engine";
 import {
   countInvoices, listInvoices, loadDuplicateSuspects, loadInvoiceParties,
   loadLineMismatches, loadOpenItems,
@@ -399,10 +399,11 @@ async function InvoicesBottomSection({ page }: { page: number }) {
   );
 
   const docTargetInvoices = invoices.slice(0, 25);
-  const docEntries = await Promise.all(
-    docTargetInvoices.map(async (inv) => [inv.id, await documentsForEntity(pool, "invoices", inv.id)] as const),
+  const docsByInvoiceId = await documentsForEntityBatch(
+    pool,
+    "invoices",
+    docTargetInvoices.map((inv) => inv.id),
   );
-  const docsByInvoiceId = new Map(docEntries);
 
   return (
     <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">

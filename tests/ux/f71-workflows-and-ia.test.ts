@@ -560,12 +560,12 @@ describe("F7.1 · Gerçek Tarayıcıda (Chromium) Rol Menüsü & 4 Uçtan Uca Ku
     );
     await ownerPool.query(`GRANT CONNECT ON DATABASE ${DB_NAME} TO mas_radar_app`);
 
-    // 125 migration paritesi kontrolü
+    // 126 migration paritesi kontrolü
     const migCountRes = await ownerPool.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM public.schema_migrations`,
     );
-    expect(migCountRes.rows[0]?.n).toBe(125);
-    console.log("[F71_BOOT] 125/125 migrations applied");
+    expect(migCountRes.rows[0]?.n).toBe(126);
+    console.log("[F71_BOOT] 126/126 migrations applied");
 
     // Çalışma zamanı hazırlığı (scripts/prepare-runtime.ts)
     execFileSync(

@@ -180,7 +180,11 @@ export async function loadFourWaySubledgerHealth(pool: Pool): Promise<FourWaySub
              left join public.management_journal_entries je
                on je.id = jl.entry_id
               and je.status in ('posted', 'reversed', 'provisional_fx')
-              and coalesce(public.matches_active_legal_entity(je.legal_entity_id), false)
+              and (
+                (select public.current_legal_entity_id()) is null
+                or je.legal_entity_id = (select public.current_legal_entity_id())
+                or (je.legal_entity_id is null and (select public.current_legal_entity_is_default()))
+              )
             where ma.tdhp_root_code in ('100','101','102','103','120','121','300','320','321','400')
          ),
          fx_by_root_ccy as (
@@ -227,23 +231,38 @@ export async function loadFourWaySubledgerHealth(pool: Pool): Promise<FourWaySub
         fx_unknown_n?: number;
         fx_json?: unknown;
       }>(
-        `with acct_balances as (
+        `with tx_by_acct as materialized (
+           select bt.bank_account_id,
+                  bt.currency,
+                  sum(bt.amount) as tx_sum
+             from public.bank_transactions bt
+            where bt.status <> 'ignored'
+              and bt.bank_account_id is not null
+              and (
+                (select public.current_legal_entity_id()) is null
+                or bt.legal_entity_id = (select public.current_legal_entity_id())
+                or (bt.legal_entity_id is null and (select public.current_legal_entity_is_default()))
+              )
+            group by bt.bank_account_id, bt.currency
+         ),
+         acct_balances as (
            select ca.id,
                   ca.currency,
                   ca.opening_balance,
-                  coalesce(tx.tx_sum, 0) as tx_sum
+                  coalesce((
+                    select sum(t.tx_sum)
+                      from tx_by_acct t
+                     where t.bank_account_id = ca.id
+                       and coalesce(t.currency, ca.currency) = ca.currency
+                  ), 0) as tx_sum
              from public.cash_accounts ca
-             left join lateral (
-               select sum(bt.amount) as tx_sum
-                 from public.bank_transactions bt
-                where bt.bank_account_id = ca.id
-                  and bt.status <> 'ignored'
-                  and coalesce(bt.currency, ca.currency) = ca.currency
-                  and coalesce(public.matches_active_legal_entity(bt.legal_entity_id), false)
-             ) tx on true
             where ca.is_active = true
               and ca.archived_at is null
-              and coalesce(public.matches_active_legal_entity(ca.legal_entity_id), false)
+              and (
+                (select public.current_legal_entity_id()) is null
+                or ca.legal_entity_id = (select public.current_legal_entity_id())
+                or (ca.legal_entity_id is null and (select public.current_legal_entity_is_default()))
+              )
          ),
          fx_grouped as (
            select ab.currency as ccy,
@@ -319,7 +338,11 @@ export async function loadFourWaySubledgerHealth(pool: Pool): Promise<FourWaySub
             where i.status in ('open', 'partial')
               and i.archived_at is null
               and i.bad_debt_at is null
-              and coalesce(public.matches_active_legal_entity(i.legal_entity_id), false)
+              and (
+                (select public.current_legal_entity_id()) is null
+                or i.legal_entity_id = (select public.current_legal_entity_id())
+                or (i.legal_entity_id is null and (select public.current_legal_entity_is_default()))
+              )
          ),
          fx_grouped as (
            select oi.currency as ccy,
@@ -375,7 +398,11 @@ export async function loadFourWaySubledgerHealth(pool: Pool): Promise<FourWaySub
              from public.checks c
             where c.archived_at is null
               and c.status in ('planned', 'in_portfolio', 'in_bank_collection', 'in_bank_collateral', 'issued_to_vendor')
-              and coalesce(public.matches_active_legal_entity(c.legal_entity_id), false)
+              and (
+                (select public.current_legal_entity_id()) is null
+                or c.legal_entity_id = (select public.current_legal_entity_id())
+                or (c.legal_entity_id is null and (select public.current_legal_entity_is_default()))
+              )
          ),
          fx_grouped as (
            select ac.currency as ccy,
@@ -466,7 +493,11 @@ export async function loadFourWaySubledgerHealth(pool: Pool): Promise<FourWaySub
             where l.archived_at is null
               and coalesce(l.loan_kind, 'installment') <> 'leasing'
               and li.status in ('planned', 'unpaid', 'late', 'partial')
-              and coalesce(public.matches_active_legal_entity(l.legal_entity_id), false)
+              and (
+                (select public.current_legal_entity_id()) is null
+                or l.legal_entity_id = (select public.current_legal_entity_id())
+                or (l.legal_entity_id is null and (select public.current_legal_entity_is_default()))
+              )
          ),
          fx_grouped as (
            select oi.currency as ccy,

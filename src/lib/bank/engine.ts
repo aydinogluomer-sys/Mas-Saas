@@ -2038,63 +2038,101 @@ export async function loadOpenManualMatchTargets(
       due_date: string | null;
     }>(
       `select * from (
-         select 'invoices'::text as target_table,
-                inv.id::text as target_id,
-                ('Fatura ' || inv.invoice_no) as reference_label,
-                pa.name as counterparty_name,
-                greatest(0, coalesce(inv.payable_amount, inv.gross_amount) - greatest(coalesce(inv.paid_amount, 0), coalesce(inv.allocated_amount, 0)))::text as open_amount,
-                inv.currency as currency,
-                case when inv.direction = 'sales' then 'inflow' else 'outflow' end as direction,
-                to_char(coalesce(inv.due_date, inv.issue_date), 'YYYY-MM-DD') as due_date
-           from public.invoices inv
-           join public.parties pa on pa.id = inv.party_id
-          where inv.status in ('open','partial')
-            and not (inv.direction = 'purchase' and inv.approval_status in ('pending_approval','rejected'))
-            and coalesce(inv.payable_amount, inv.gross_amount) > greatest(coalesce(inv.paid_amount, 0), coalesce(inv.allocated_amount, 0))
+         (select 'invoices'::text as target_table,
+                 inv.id::text as target_id,
+                 ('Fatura ' || inv.invoice_no) as reference_label,
+                 pa.name as counterparty_name,
+                 inv.open_amount,
+                 inv.currency,
+                 inv.direction,
+                 inv.due_date
+            from (
+              select i.id,
+                     i.invoice_no,
+                     i.party_id,
+                     greatest(0, coalesce(i.payable_amount, i.gross_amount) - greatest(coalesce(i.paid_amount, 0), coalesce(i.allocated_amount, 0)))::text as open_amount,
+                     i.currency as currency,
+                     case when i.direction = 'sales' then 'inflow' else 'outflow' end as direction,
+                     coalesce(i.due_date, i.issue_date)::text as due_date
+                from public.invoices i
+               where i.status in ('open','partial')
+                 and i.party_id is not null
+                 and not (i.direction = 'purchase' and i.approval_status in ('pending_approval','rejected'))
+                 and coalesce(i.payable_amount, i.gross_amount) > greatest(coalesce(i.paid_amount, 0), coalesce(i.allocated_amount, 0))
+               order by coalesce(i.due_date, i.issue_date) desc nulls last
+               limit $1
+            ) inv
+            join public.parties pa on pa.id = inv.party_id)
          union all
-         select 'payment_instances'::text as target_table,
-                pi.id::text as target_id,
-                coalesce(p.name, 'Ödeme kalemi') as reference_label,
-                pa.name as counterparty_name,
-                case when pi.amount is null then null else (pi.amount - coalesce(pi.paid_amount, 0))::text end as open_amount,
-                pi.currency as currency,
-                coalesce(pi.direction, p.direction, 'outflow')::text as direction,
-                to_char(pi.due_date, 'YYYY-MM-DD') as due_date
-           from public.payment_instances pi
-           left join public.payments p on p.id = pi.payment_id
-           left join public.parties pa on pa.id = p.provider_party_id
-          where pi.status in ('unpaid','partial','planned','late')
-            and not (coalesce(pi.direction, p.direction, 'outflow') = 'outflow' and pi.approval_status in ('pending_approval','rejected'))
-            and (pi.amount is null or pi.amount > coalesce(pi.paid_amount, 0))
+         (select 'payment_instances'::text as target_table,
+                 sub.id::text as target_id,
+                 sub.reference_label,
+                 pa.name as counterparty_name,
+                 sub.open_amount,
+                 sub.currency,
+                 sub.direction,
+                 sub.due_date
+            from (
+              select pi.id,
+                     coalesce(p.name, 'Ödeme kalemi') as reference_label,
+                     p.provider_party_id,
+                     case when pi.amount is null then null else (pi.amount - coalesce(pi.paid_amount, 0))::text end as open_amount,
+                     pi.currency as currency,
+                     coalesce(pi.direction, p.direction, 'outflow')::text as direction,
+                     pi.due_date::text as due_date
+                from public.payment_instances pi
+                left join public.payments p on p.id = pi.payment_id
+               where pi.status in ('unpaid','partial','planned','late')
+                 and not (coalesce(pi.direction, p.direction, 'outflow') = 'outflow' and pi.approval_status in ('pending_approval','rejected'))
+                 and (pi.amount is null or pi.amount > coalesce(pi.paid_amount, 0))
+               order by pi.due_date desc nulls last
+               limit $1
+            ) sub
+            left join public.parties pa on pa.id = sub.provider_party_id)
          union all
-         select 'checks'::text as target_table,
-                c.id::text as target_id,
-                case when c.serial_no is not null then ('Çek ' || c.serial_no) else 'Çek' end as reference_label,
-                coalesce(pa_in.name, pa_out.name, c.counterparty_label) as counterparty_name,
-                c.amount::text as open_amount,
-                c.currency as currency,
-                c.direction::text as direction,
-                to_char(c.maturity_date, 'YYYY-MM-DD') as due_date
-           from public.checks c
-           left join public.parties pa_in on pa_in.id = c.payer_party_id
-           left join public.parties pa_out on pa_out.id = c.payee_party_id
-          where c.status in ('planned','bounced','in_portfolio','in_bank_collection','in_bank_collateral','issued_to_vendor')
-            and c.archived_at is null
+         (select 'checks'::text as target_table,
+                 sub.id::text as target_id,
+                 case when sub.serial_no is not null then ('Çek ' || sub.serial_no) else 'Çek' end as reference_label,
+                 coalesce(pa_in.name, pa_out.name, sub.counterparty_label) as counterparty_name,
+                 sub.open_amount,
+                 sub.currency,
+                 sub.direction,
+                 sub.due_date
+            from (
+              select c.id,
+                     c.serial_no,
+                     c.payer_party_id,
+                     c.payee_party_id,
+                     c.counterparty_label,
+                     c.amount::text as open_amount,
+                     c.currency as currency,
+                     c.direction::text as direction,
+                     c.maturity_date::text as due_date
+                from public.checks c
+               where c.status in ('planned','bounced','in_portfolio','in_bank_collection','in_bank_collateral','issued_to_vendor')
+                 and c.archived_at is null
+               order by c.maturity_date desc nulls last
+               limit $1
+            ) sub
+            left join public.parties pa_in on pa_in.id = sub.payer_party_id
+            left join public.parties pa_out on pa_out.id = sub.payee_party_id)
          union all
-         select 'loan_installments'::text as target_table,
-                li.id::text as target_id,
-                (l.name || ' #' || li.installment_no::text) as reference_label,
-                coalesce(pa.name, l.name) as counterparty_name,
-                case when li.amount is null then null else (li.amount - coalesce(li.paid_amount, 0))::text end as open_amount,
-                l.currency as currency,
-                'outflow'::text as direction,
-                to_char(li.due_date, 'YYYY-MM-DD') as due_date
-           from public.loan_installments li
-           join public.loans l on l.id = li.loan_id
-           left join public.parties pa on pa.id = l.lender_party_id
-          where li.status in ('planned','late','unpaid','partial')
-            and l.archived_at is null
-            and (li.amount is null or li.amount > coalesce(li.paid_amount, 0))
+         (select 'loan_installments'::text as target_table,
+                 li.id::text as target_id,
+                 (l.name || ' #' || li.installment_no::text) as reference_label,
+                 coalesce(pa.name, l.name) as counterparty_name,
+                 case when li.amount is null then null else (li.amount - coalesce(li.paid_amount, 0))::text end as open_amount,
+                 l.currency as currency,
+                 'outflow'::text as direction,
+                 li.due_date::text as due_date
+            from public.loan_installments li
+            join public.loans l on l.id = li.loan_id
+            left join public.parties pa on pa.id = l.lender_party_id
+           where li.status in ('planned','late','unpaid','partial')
+             and l.archived_at is null
+             and (li.amount is null or li.amount > coalesce(li.paid_amount, 0))
+           order by li.due_date desc nulls last
+           limit $1)
        ) open_targets
        order by due_date desc nulls last, target_table asc
        limit $1`,
@@ -2325,39 +2363,53 @@ export async function loadReconciliationSummary(
       last_statement_date: string | null;
       last_reconciled_at: string | null;
     }>(
-      `select s.bank_account_id::text,
-              s.account_name,
-              s.iban_normalized,
-              s.account_currency,
-              s.transaction_count,
-              s.unmatched_count,
-              s.suggested_count,
-              s.matched_count,
-              s.reconciled_count,
-              s.ignored_count,
-              s.inflow_total,
-              s.outflow_total,
-              s.net_total,
-              to_char(s.first_txn_date,'YYYY-MM-DD') as first_txn_date,
-              to_char(s.last_txn_date,'YYYY-MM-DD') as last_txn_date,
-              s.available_balance,
-              to_char(p.balance_as_of,'YYYY-MM-DD') as balance_as_of,
-              p.derived_balance,
-              p.opening_known,
-              p.stated_minus_derived,
-              s.foreign_currency_count,
-              to_char(s.last_statement_date,'YYYY-MM-DD') as last_statement_date,
-              to_char(
-                (select max(bt.reconciled_at)
-                   from public.bank_transactions bt
-                  where bt.bank_account_id = s.bank_account_id
-                    and bt.reconciled_at is not null)
-                at time zone 'Europe/Istanbul',
-                'YYYY-MM-DD HH24:MI'
-              ) as last_reconciled_at
-         from public.bank_reconciliation_summary s
-         left join public.bank_cash_position p on p.cash_account_id = s.bank_account_id
-        order by s.account_name`,
+      `select ba.cash_account_id::text as bank_account_id,
+              ca.name as account_name,
+              ba.iban_normalized,
+              ca.currency as account_currency,
+              coalesce(agg.transaction_count, 0)::bigint as transaction_count,
+              coalesce(agg.unmatched_count, 0)::bigint as unmatched_count,
+              coalesce(agg.suggested_count, 0)::bigint as suggested_count,
+              coalesce(agg.matched_count, 0)::bigint as matched_count,
+              coalesce(agg.reconciled_count, 0)::bigint as reconciled_count,
+              coalesce(agg.ignored_count, 0)::bigint as ignored_count,
+              coalesce(agg.inflow_total, 0::numeric) as inflow_total,
+              coalesce(agg.outflow_total, 0::numeric) as outflow_total,
+              coalesce(agg.net_total, 0::numeric) as net_total,
+              to_char(agg.first_txn_date,'YYYY-MM-DD') as first_txn_date,
+              to_char(agg.last_txn_date,'YYYY-MM-DD') as last_txn_date,
+              ba.available_balance,
+              to_char(ba.balance_as_of,'YYYY-MM-DD') as balance_as_of,
+              ca.opening_balance + coalesce(agg.non_ignored_same_ccy_sum, 0::numeric) as derived_balance,
+              (ca.opening_balance is not null) as opening_known,
+              case
+                when ba.available_balance is null or ca.opening_balance is null then null::numeric
+                else ba.available_balance - (ca.opening_balance + coalesce(agg.non_ignored_same_ccy_sum, 0::numeric))
+              end as stated_minus_derived,
+              coalesce(agg.foreign_currency_count, 0)::bigint as foreign_currency_count,
+              to_char(ba.last_statement_date,'YYYY-MM-DD') as last_statement_date,
+              to_char(agg.max_reconciled_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as last_reconciled_at
+         from public.bank_accounts ba
+         join public.cash_accounts ca on ca.id = ba.cash_account_id
+         left join lateral (
+           select count(*) as transaction_count,
+                  count(*) filter (where t.status = 'unmatched') as unmatched_count,
+                  count(*) filter (where t.status = 'suggested') as suggested_count,
+                  count(*) filter (where t.status = 'matched') as matched_count,
+                  count(*) filter (where t.status = 'reconciled') as reconciled_count,
+                  count(*) filter (where t.status = 'ignored') as ignored_count,
+                  coalesce(sum(t.amount) filter (where t.direction = 'inflow' and t.currency = ca.currency), 0::numeric) as inflow_total,
+                  coalesce(sum(t.amount) filter (where t.direction = 'outflow' and t.currency = ca.currency), 0::numeric) as outflow_total,
+                  coalesce(sum(t.amount) filter (where t.currency = ca.currency), 0::numeric) as net_total,
+                  coalesce(sum(t.amount) filter (where t.status <> 'ignored' and t.currency = ca.currency), 0::numeric) as non_ignored_same_ccy_sum,
+                  min(t.txn_date) as first_txn_date,
+                  max(t.txn_date) as last_txn_date,
+                  count(*) filter (where t.currency <> ca.currency) as foreign_currency_count,
+                  max(t.reconciled_at) filter (where t.reconciled_at is not null) as max_reconciled_at
+             from public.bank_transactions t
+            where t.bank_account_id = ba.cash_account_id
+         ) agg on true
+        order by ca.name`,
     )
     .catch((err: unknown) => {
       const code = (err as { code?: string } | null)?.code;

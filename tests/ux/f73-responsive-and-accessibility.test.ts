@@ -563,8 +563,8 @@ describe("F7.3 · Çapraz Tarayıcı (Playwright Chromium + Windows Microsoft Ed
     const migCountRes = await ownerPool.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM public.schema_migrations`,
     );
-    expect(migCountRes.rows[0]?.n).toBe(125);
-    console.log("[F73_BOOT] 125/125 migrations applied");
+    expect(migCountRes.rows[0]?.n).toBe(126);
+    console.log("[F73_BOOT] 126/126 migrations applied");
 
     execFileSync(
       process.execPath,

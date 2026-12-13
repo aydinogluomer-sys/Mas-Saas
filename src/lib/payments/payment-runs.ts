@@ -310,89 +310,143 @@ export async function loadPayableRunCandidates(
     iban_normalized: string | null;
     iban_approval_status: string | null;
   }>(
-    `with raw_targets as (
+    `with active_payments as materialized (
+       select p.id, p.name, p.provider_party_id, p.direction
+         from public.payments p
+        where p.status = 'active' and p.archived_at is null
+     ),
+     archived_or_inactive_payments as materialized (
+       select p.id
+         from public.payments p
+        where p.status <> 'active' or p.archived_at is not null
+     ),
+     inv_top as (
        select 'invoice'::text as target_type,
               inv.id as target_id,
-              ('Fatura ' || inv.invoice_no) as reference_label,
+              ('Fatura ' || inv.invoice_no) as base_label,
               inv.party_id as party_id,
-              pa.name as party_name,
+              null::text as fallback_party_name,
               greatest(0, coalesce(inv.payable_amount, inv.gross_amount) - greatest(coalesce(inv.paid_amount, 0), coalesce(inv.allocated_amount, 0))) as open_amount,
               inv.currency as currency,
               coalesce(inv.due_date, inv.issue_date) as due_date,
               inv.approval_status as approval_status
          from public.invoices inv
-         join public.parties pa on pa.id = inv.party_id
         where inv.direction = 'purchase'
           and inv.status in ('open', 'partial')
+          and inv.party_id is not null
           and coalesce(inv.payable_amount, inv.gross_amount) > greatest(coalesce(inv.paid_amount, 0), coalesce(inv.allocated_amount, 0))
           and inv.currency = $1
-
-       union all
-
+          and not exists (
+            select 1
+              from public.payment_run_items pri
+             where pri.target_type = 'invoice'
+               and pri.target_id = inv.id
+               and pri.status = 'included'
+          )
+        order by coalesce(inv.due_date, inv.issue_date) asc nulls last,
+                 greatest(0, coalesce(inv.payable_amount, inv.gross_amount) - greatest(coalesce(inv.paid_amount, 0), coalesce(inv.allocated_amount, 0))) desc
+        limit $2
+     ),
+     pi_top as (
        select 'payment_instance'::text as target_type,
               pi.id as target_id,
-              coalesce(p.name, 'Ödeme kalemi') as reference_label,
-              p.provider_party_id as party_id,
-              coalesce(pa.name, p.name, 'Belirtilmemiş Alacaklı') as party_name,
+              coalesce(ap.name, 'Ödeme kalemi') as base_label,
+              ap.provider_party_id as party_id,
+              coalesce(ap.name, 'Belirtilmemiş Alacaklı') as fallback_party_name,
               (pi.amount - coalesce(pi.paid_amount, 0)) as open_amount,
               pi.currency as currency,
               pi.due_date as due_date,
               pi.approval_status as approval_status
          from public.payment_instances pi
-         left join public.payments p on p.id = pi.payment_id
-         left join public.parties pa on pa.id = p.provider_party_id
-        where coalesce(pi.direction, p.direction, 'outflow') = 'outflow'
-          and pi.status in ('unpaid', 'partial', 'planned', 'late')
-          and (p.id is null or (p.status = 'active' and p.archived_at is null))
+         left join active_payments ap on ap.id = pi.payment_id
+        where pi.status in ('unpaid', 'partial', 'planned', 'late')
           and pi.amount is not null
           and pi.amount > coalesce(pi.paid_amount, 0)
           and pi.currency = $1
-
-       union all
-
+          and (pi.payment_id is null or not exists (select 1 from archived_or_inactive_payments aip where aip.id = pi.payment_id))
+          and coalesce(pi.direction, ap.direction, 'outflow') = 'outflow'
+          and not exists (
+            select 1
+              from public.payment_run_items pri
+             where pri.target_type = 'payment_instance'
+               and pri.target_id = pi.id
+               and pri.status = 'included'
+          )
+        order by pi.due_date asc nulls last, (pi.amount - coalesce(pi.paid_amount, 0)) desc
+        limit $2
+     ),
+     chk_top as (
        select 'check'::text as target_type,
               c.id as target_id,
-              coalesce('Çek ' || c.serial_no, 'Verilen Çek') as reference_label,
+              coalesce('Çek ' || c.serial_no, 'Verilen Çek') as base_label,
               c.payee_party_id as party_id,
-              coalesce(pa.name, c.counterparty_label, 'Çek Alacaklısı') as party_name,
+              coalesce(c.counterparty_label, 'Çek Alacaklısı') as fallback_party_name,
               c.amount as open_amount,
               c.currency as currency,
               c.maturity_date as due_date,
               'not_required'::text as approval_status
          from public.checks c
-         left join public.parties pa on pa.id = c.payee_party_id
         where c.direction = 'outflow'
           and c.status in ('planned', 'issued_to_vendor')
           and c.archived_at is null
           and c.amount is not null
           and c.amount > 0
           and c.currency = $1
-
-       union all
-
+          and not exists (
+            select 1
+              from public.payment_run_items pri
+             where pri.target_type = 'check'
+               and pri.target_id = c.id
+               and pri.status = 'included'
+          )
+        order by c.maturity_date asc nulls last, c.amount desc
+        limit $2
+     ),
+     li_top as (
        select 'loan_installment'::text as target_type,
               li.id as target_id,
-              (l.name || ' #' || li.installment_no::text) as reference_label,
+              (l.name || ' #' || li.installment_no::text) as base_label,
               l.lender_party_id as party_id,
-              coalesce(pa.name, l.name) as party_name,
+              l.name as fallback_party_name,
               li.amount as open_amount,
               l.currency as currency,
               li.due_date as due_date,
               'not_required'::text as approval_status
          from public.loan_installments li
          join public.loans l on l.id = li.loan_id
-         left join public.parties pa on pa.id = l.lender_party_id
         where li.status in ('planned', 'late')
           and l.archived_at is null
           and li.amount is not null
           and li.amount > 0
           and l.currency = $1
+          and not exists (
+            select 1
+              from public.payment_run_items pri
+             where pri.target_type = 'loan_installment'
+               and pri.target_id = li.id
+               and pri.status = 'included'
+          )
+        order by li.due_date asc nulls last, li.amount desc
+        limit $2
+     ),
+     raw_targets as (
+       select * from (
+         select * from inv_top
+         union all
+         select * from pi_top
+         union all
+         select * from chk_top
+         union all
+         select * from li_top
+       ) u
+       order by (u.due_date is null), u.due_date asc, u.open_amount desc, u.target_type asc, u.target_id asc
+       limit $2
      )
      select rt.target_type,
             rt.target_id::text as target_id,
-            rt.reference_label,
+            rt.base_label as reference_label,
             rt.party_id::text as party_id,
-            rt.party_name,
+            coalesce(pa.name, rt.fallback_party_name) as party_name,
             rt.open_amount::text as open_amount,
             rt.currency,
             to_char(rt.due_date, 'YYYY-MM-DD') as due_date,
@@ -401,6 +455,7 @@ export async function loadPayableRunCandidates(
             ib.iban_normalized,
             ib.approval_status as iban_approval_status
        from raw_targets rt
+       left join public.parties pa on pa.id = rt.party_id
        left join lateral (
          select i.id, i.iban_normalized, i.approval_status
            from public.ibans i
@@ -410,15 +465,7 @@ export async function loadPayableRunCandidates(
           order by i.is_primary desc, (i.approval_status = 'approved') desc, i.created_at asc
           limit 1
        ) ib on true
-      where not exists (
-        select 1
-          from public.payment_run_items pri
-         where pri.target_type = rt.target_type
-           and pri.target_id = rt.target_id
-           and pri.status = 'included'
-      )
-      order by (rt.due_date is null), rt.due_date asc, rt.open_amount desc
-      limit $2`,
+      order by (rt.due_date is null), rt.due_date asc, rt.open_amount desc, rt.target_type asc, rt.target_id asc`,
     [currency, limit],
   ).catch((err: unknown) => {
     if (isMissingSchemaError(err)) return { rows: [], rowCount: 0 };

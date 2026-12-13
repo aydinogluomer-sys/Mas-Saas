@@ -754,7 +754,7 @@ export async function runSecondOperatorDrill(opts: {
         });
 
         assertions.push({
-          check: "GET /health -> HTTP 200, db='up', runtimeRoleSafe=true, schema='125/0125', workerHeartbeatFresh=true",
+          check: "GET /health -> HTTP 200, db='up', runtimeRoleSafe=true, schema='126/0126', workerHeartbeatFresh=true",
           pass:
             healthResp.status === 200 &&
             healthBodyParsed.status === "ok" &&
@@ -762,20 +762,20 @@ export async function runSecondOperatorDrill(opts: {
             healthBodyParsed.db === "up" &&
             healthChecks.runtimeRoleSafe === true &&
             schemaParityObj.aligned === true &&
-            schemaParityObj.actualCount === 125 &&
-            schemaParityObj.actualLatestVersion === "0125" &&
+            schemaParityObj.actualCount === 126 &&
+            schemaParityObj.actualLatestVersion === "0126" &&
             healthChecks.workerHeartbeatFresh === true &&
             healthChecks.workerTelemetryState === "OK",
           detail: `status=${healthResp.status} telemetryState=${String(healthBodyParsed.telemetryState)} roleSafe=${String(healthChecks.runtimeRoleSafe)}`,
         });
 
         assertions.push({
-          check: "GET /version -> HTTP 200, 40-karakter commit SHA ve expectedSchemaLedger='125/0125'",
+          check: "GET /version -> HTTP 200, 40-karakter commit SHA ve expectedSchemaLedger='126/0126'",
           pass:
             versionResp.status === 200 &&
             typeof versionBodyParsed.commit === "string" &&
             /^[0-9a-f]{40}$/i.test(versionBodyParsed.commit) &&
-            versionBodyParsed.expectedSchemaLedger === "125/0125",
+            versionBodyParsed.expectedSchemaLedger === "126/0126",
           detail: `status=${versionResp.status} commit=${String(versionBodyParsed.commit).slice(0, 12)} expectedLedger=${String(versionBodyParsed.expectedSchemaLedger)}`,
         });
 
@@ -1046,11 +1046,11 @@ export async function runSecondOperatorDrill(opts: {
           }>(`select storage_path, file_sha256, byte_size::text as byte_size from public.attachments order by id asc`);
 
           assertions.push({
-            check: "Geri yüklenen DB şema defteri (125/0125), RLS (132/132), security_invoker (91/91) ve parasal toplamlar kaynak DB ile birebir eşleşti",
+            check: "Geri yüklenen DB şema defteri (126/0126), RLS (132/132), security_invoker (91/91) ve parasal toplamlar kaynak DB ile birebir eşleşti",
             pass:
               parityCheck.aligned === true &&
-              s.mig_cnt === 125 &&
-              s.max_ver === "0125" &&
+              s.mig_cnt === 126 &&
+              s.max_ver === "0126" &&
               s.total_tbl === 132 &&
               s.rls_tbl === 132 &&
               s.total_vw === 91 &&

@@ -136,6 +136,8 @@ export interface SummariseDayRow {
   status?: string;
   direction?: string;
   currency?: string | null;
+  /** Optional pre-aggregated group count (`1` when omitted); exact in arbitrary-precision `big.js`. */
+  rowCount?: number;
 }
 
 function resolveSummariseRowAmount(r: SummariseDayRow): number | null {
@@ -167,10 +169,12 @@ export function summariseDay(
   let unknown = 0;
   let convertedForeignCount = 0;
   let unconvertibleForeignCount = 0;
-  const { comparable, foreign, foreignCount } = partitionByCurrency(rows);
+  const { comparable, foreign } = partitionByCurrency(rows);
+  const foreignCount = foreign.reduce((acc, r) => acc + (r.rowCount ?? 1), 0);
   for (const r of comparable) {
+    const cnt = r.rowCount ?? 1;
     const amt = resolveSummariseRowAmount(r);
-    if (amt === null) { unknown += 1; continue; }
+    if (amt === null) { unknown += cnt; continue; }
     if (r.direction === "inflow") {
       inflow = inflow.plus(decimal(amt));
       consInflow = consInflow.plus(decimal(amt));
@@ -180,17 +184,18 @@ export function summariseDay(
     }
   }
   for (const r of foreign) {
+    const cnt = r.rowCount ?? 1;
     const amt = resolveSummariseRowAmount(r);
-    if (amt === null) { unknown += 1; continue; }
+    if (amt === null) { unknown += cnt; continue; }
     const ccy = (r.currency ?? "").trim().toUpperCase();
     const rate = ccy && fxRates ? fxRates[ccy] : undefined;
     if (rate != null && rate > 0) {
       const tryAmt = decimal(amt).times(decimal(rate));
       if (r.direction === "inflow") consInflow = consInflow.plus(tryAmt);
       else consOut = consOut.plus(tryAmt);
-      convertedForeignCount += 1;
+      convertedForeignCount += cnt;
     } else {
-      unconvertibleForeignCount += 1;
+      unconvertibleForeignCount += cnt;
     }
   }
   return {

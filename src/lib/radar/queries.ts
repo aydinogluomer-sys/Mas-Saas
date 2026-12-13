@@ -8,6 +8,7 @@
 import type { Pool } from "pg";
 import { computeObligationAmounts } from "@/lib/contracts/remediation-contracts";
 import { decimal, moneyOrNull, intOrNull, round2 } from "@/lib/money";
+import { gather } from "@/lib/pg-concurrency";
 import {
   addMonths, dayFlags, dayFlagsFromAggregate, type RiskInputInstance, type RiskThresholds,
 } from "./rules";
@@ -48,8 +49,8 @@ const BASE = `
          i.paid_amount, i.risk_level, i.risk_reasons, i.note,
          i.currency, i.direction, p.priority, p.flexibility_class as flexibility, c.name as category,
          (i.source_row_id is not null or p.source_row_id is not null) as source_linked,
-         to_jsonb(i)->>'linked_invoice_id' as linked_invoice_id,
-         to_jsonb(i)->>'paid_from_account_id' as paid_from_account_id
+         i.linked_invoice_id::text as linked_invoice_id,
+         i.paid_from_account_id::text as paid_from_account_id
   from public.payment_instances i
   left join public.payments p on p.id = i.payment_id
   left join public.categories c on c.id = p.category_id
@@ -96,7 +97,49 @@ export async function instancesBetween(pool: Pool, fromISO: string, toISO: strin
   ).rows.map(mapInstanceRow);
 }
 
-export async function overdueOpen(pool: Pick<Pool, "query">, todayISO: string): Promise<InstanceRow[]> {
+export async function overdueOpen(
+  pool: Pick<Pool, "query">,
+  todayISO: string,
+  opts?: { summaryOnly?: boolean },
+): Promise<Array<InstanceRow & { rowCount?: number }>> {
+  if (opts?.summaryOnly) {
+    const agg = await pool.query<{
+      currency: string | null;
+      direction: string;
+      is_missing: boolean;
+      row_count: number;
+      sum_amount: string | null;
+    }>(
+      `select i.currency,
+              coalesce(i.direction, 'outflow') as direction,
+              (i.amount is null) as is_missing,
+              count(*)::int as row_count,
+              sum(i.amount)::text as sum_amount
+         from public.payment_instances i
+        where i.due_date < $1::date
+          and i.status in ('unpaid','partial','planned','late')
+          and i.status <> 'cancelled'
+          and i.cancelled_at is null
+        group by i.currency, coalesce(i.direction, 'outflow'), (i.amount is null)`,
+      [todayISO],
+    );
+    return agg.rows.map((r, idx) => ({
+      id: `ovd-agg-${idx}`,
+      payment_id: null,
+      name: "(özet)",
+      due_date: todayISO,
+      amount: r.is_missing ? null : moneyOrNull(r.sum_amount),
+      amount_status: r.is_missing ? "unknown" : "known",
+      status: "late",
+      paid_amount: null,
+      risk_level: "none",
+      risk_reasons: [],
+      note: null,
+      currency: (r.currency ?? null) as unknown as string,
+      direction: r.direction,
+      rowCount: Number(r.row_count),
+    }));
+  }
   return (
     await pool.query(
       BASE +
@@ -203,125 +246,198 @@ export async function loadPaymentDashboard(
   priorities: Array<InstanceRow & { remaining: number | null }>;
 }> {
   const tomorrowISO = new Date(Date.parse(todayISO) + 86400000).toISOString().slice(0, 10);
-  const result = await pool.query(`
-    with active as materialized (
-      select i.*, p.name as payment_name, p.priority, p.flexibility_class,
-             c.name as category,
-             case when i.amount is null then null else greatest(i.amount-coalesce(i.paid_amount,0),0) end as remaining,
-             case when p.flexibility_class in ('critical','flexible','optional') then p.flexibility_class
-                  when p.priority in ('critical','high') or i.risk_level='critical' then 'critical'
-                  when p.priority='low' then 'optional' else 'unclassified' end as decision_flexibility
-      from public.payment_instances i
-      left join public.payments p on p.id=i.payment_id
-      left join public.categories c on c.id=p.category_id
-      where i.due_date <= $2::date
-        and (i.due_date >= $1::date or i.status in ('unpaid','partial','planned','late'))
-        and i.status in ('unpaid','partial','planned','late','unknown')
-        -- ═══ IPTAL EDILMIS KAYITLAR ODEME YUKUNUN DISINDADIR ═══════════════════════════
-        --
-        -- KURAL. status='cancelled' ya da cancelled_at dolu bir odeme ornegi; bugun/yarin/
-        -- 7 gunluk cikisa, gecikmis ve acik toplamlara, oncelikli odemelere, riskli gun
-        -- hesabina ve grafigin acik odeme serisine GIRMEZ. /payments/history uzerinde
-        -- gorunmeye devam eder — orasi denetim izidir, yuk gostergesi degil.
-        --
-        -- KAYNAKLAR (bu kural burada icat edilmiyor):
-        --   src/lib/radar/rules.ts        OPEN_STATUSES = unpaid|partial|planned|late
-        --   docs/calculation-rules.md     "Odenmis/iptal kayitlar risk almaz."
-        --   tests/visual/golden-ui-smoke  OPEN = "status <> 'paid' and cancelled_at is null"
-        --
-        -- BU IKI SATIR BUGUN TEK BASINA IS GORMUYOR — ve bu bilerek boyle.
-        -- Ustteki izin listesi 'cancelled' ICERMIYOR, yani dislama zaten oluyor. Fark su:
-        -- orada dislama bir YAN ETKI, burada bir BEYAN. Izin listesine bir gun 'cancelled'
-        -- eklenirse (ornegin "iptalleri de sayalim" denip geri alinmazsa) kural burada
-        -- ayakta kalir. Ayrica sorguyu okuyan biri, kuralin uygulandigini bir listede
-        -- OLMAYAN bir degeri fark ederek degil, yazili olarak gorur.
-        --
-        -- IKI YUKLEM DE YAZILDI, CUNKU SORGU GORMEDIGI BIR GARANTIYE DAYANMAMALI.
-        -- public.payment_instances uzerindeki payment_instances_cancel_consistency
-        -- kisiti ((status = 'cancelled') = (cancelled_at IS NOT NULL)) esdegerligini
-        -- ZATEN garanti ediyor; yani bugun ikisi ayni satirlari eliyor. Kisit sorgunun
-        -- icinde gorunmedigi icin, tek yuklem yazip digerini "nasilsa kisit tutuyor"
-        -- diye atlamak, sessiz bir bagimlilik olurdu.
-        and i.status <> 'cancelled'
-        and i.cancelled_at is null
-    ), buckets as (
-      select to_char(due_date,'YYYY-MM-DD') as due_date,
-             case when due_date < $1::date then 'overdue' when status='partial' then 'partial' else 'planned' end as pressure_status,
-             count(*)::int as record_count,
-             -- PHASE 2.2 (#3): goruntuleme toplamlari da yalniz TRY; TRY-disi kalem toplama girmez,
-             -- foreign_currency_count ile ekranda sayilir (plan §2.3).
-             coalesce(sum(remaining) filter (where remaining is not null and currency = 'TRY'),0) as known_amount,
-             count(*) filter (where remaining is null)::int as unknown_count,
-             max(remaining) filter (where remaining is not null and currency = 'TRY') as max_amount,
-             count(*) filter (where currency <> 'TRY')::int as foreign_currency_count,
-             count(*) filter (where decision_flexibility='critical')::int as critical_count,
-             count(*) filter (where decision_flexibility='flexible')::int as flexible_count,
-             count(*) filter (where decision_flexibility='optional')::int as optional_count,
-             count(*) filter (where decision_flexibility='unclassified')::int as unclassified_count,
-             -- ── RISK BAYRAKLARI ICIN AYRI ALANLAR — dayFlags() ile BIREBIR ────────────
-             -- Yukaridaki known_amount/max_amount GORUNTULEME icindir ve remaining
-             -- uzerinden hesaplanir ("baski" = hala borclu olunan). Risk KARARI ise
-             -- src/lib/radar/rules.ts'teki dayFlags()'in tanimini kullanmak ZORUNDA;
-             -- performans icin is kurali degistirilemez. Bu yuzden ayri alanlar:
-             --   open_count        dayFlags'in open.lengthi — OPEN_STATUSES, 'unknown' HARIC
-             --   flag_known_sum    dayFlags'in knownSum'i — amount, remaining DEGIL,
-             --                     ve yalniz amount > 0 olanlar
-             --   flag_max_amount   dayFlags'in anyLarge/anyCritical'i — per-instance amount
-             --                     maksimumu; max >= esik ile some(i => i.amount >= esik)
-             --                     ayni onermedir
-             --   flag_foreign_count dayFlags'in foreignCount'u — acik ve TRY-disi kalemler
-             --
-             -- PHASE 2.2 (T1-a): esikler *_threshold_try; flag_known_sum ve flag_max_amount
-             -- YALNIZ currency = 'TRY' satirlardan gelir (dayFlags'teki "comparable" suzgeci).
-             -- TRY-disi acik kalemler sessizce dusmez: flag_foreign_count onlari sayar.
-             -- open_count para biriminden bagimsizdir (yigilma sayim kuralidir).
-             count(*) filter (where status in ('unpaid','partial','planned','late'))::int as open_count,
-             coalesce(sum(amount) filter (
-               where status in ('unpaid','partial','planned','late') and currency = 'TRY'
-                 and amount is not null and amount > 0
-             ),0) as flag_known_sum,
-             max(amount) filter (
-               where status in ('unpaid','partial','planned','late') and currency = 'TRY' and amount is not null
-             ) as flag_max_amount,
-             count(*) filter (
-               where status in ('unpaid','partial','planned','late') and currency <> 'TRY'
-             )::int as flag_foreign_count
-      from active group by due_date, pressure_status
-    ), flexibility as (
-      select decision_flexibility, count(*)::int as record_count,
-             count(distinct coalesce(payment_id,id))::int as template_count,
-             coalesce(sum(remaining) filter (where remaining is not null and currency = 'TRY'),0) as known_amount,
-             count(*) filter (where remaining is null)::int as unknown_count,
-             count(*) filter (where currency <> 'TRY')::int as foreign_currency_count
-      from active group by decision_flexibility
-    ), watch_list as (
-      select id, payment_id, coalesce(payment_name,'(silinmiş kalem)') as name,
-             to_char(due_date,'YYYY-MM-DD') as due_date, amount, amount_status, status,
-             paid_amount, risk_level, risk_reasons, note, currency, direction, priority,
-             category, flexibility_class as flexibility, (source_row_id is not null) as source_linked,
-             remaining, greatest(0,($1::date-due_date))::int as days_overdue, decision_flexibility
-      from active order by greatest(0,($1::date-due_date)) desc,
-               (decision_flexibility='critical') desc, remaining desc nulls last limit 8
-    ), priorities as (
-      select id, payment_id, coalesce(payment_name,'(silinmiş kalem)') as name,
-             to_char(due_date,'YYYY-MM-DD') as due_date, amount, amount_status, status,
-             paid_amount, risk_level, risk_reasons, note, currency, direction, priority,
-             category, flexibility_class as flexibility, (source_row_id is not null) as source_linked, remaining
-      from active where due_date <= $3::date
-      order by (due_date < $1::date) desc, due_date, (decision_flexibility='critical') desc,
-               -- PHASE 2.2 (T1-b): 'unsupported_currency' = esik degerlendirilemedi; merdivende
-               -- high ile medium arasinda (rules.ts riskLevelOf ile ayni sira).
-               case risk_level when 'critical' then 5 when 'high' then 4 when 'unsupported_currency' then 3
-                               when 'medium' then 2 when 'low' then 1 else 0 end desc,
-               remaining desc nulls last limit 5
-    )
-    select
-      coalesce((select jsonb_agg(to_jsonb(b) order by b.due_date,b.pressure_status) from buckets b),'[]'::jsonb) buckets,
-      coalesce((select jsonb_agg(to_jsonb(f) order by f.decision_flexibility) from flexibility f),'[]'::jsonb) flexibility,
-      coalesce((select jsonb_agg(to_jsonb(w)) from watch_list w),'[]'::jsonb) watch_list,
-      coalesce((select jsonb_agg(to_jsonb(p)) from priorities p),'[]'::jsonb) priorities`,
-    [todayISO, futureEndISO, tomorrowISO]);
-  const payload = result.rows[0] as { buckets: Record<string, unknown>[]; flexibility: Record<string, unknown>[]; watch_list: Record<string, unknown>[]; priorities: Record<string, unknown>[] };
+  // ═══ IPTAL EDILMIS KAYITLAR ODEME YUKUNUN DISINDADIR ═══════════════════════════
+  // status='cancelled' ya da cancelled_at dolu bir odeme ornegi acik yuk gostergelerine GIRMEZ
+  // (src/lib/radar/rules.ts OPEN_STATUSES, docs/calculation-rules.md). Hem status <> 'cancelled'
+  // hem cancelled_at is null yuklemleri acikca korunur.
+  const bucketSelectCols = `
+    i.due_date::text as due_date,
+    case when i.due_date < $1::date then 'overdue' when i.status = 'partial' then 'partial' else 'planned' end as pressure_status,
+    count(*)::int as record_count,
+    coalesce(sum(case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0) end) filter (where i.amount is not null and i.currency = 'TRY'), 0) as known_amount,
+    count(*) filter (where i.amount is null)::int as unknown_count,
+    max(case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0) end) filter (where i.amount is not null and i.currency = 'TRY') as max_amount,
+    count(*) filter (where i.currency <> 'TRY')::int as foreign_currency_count,
+    count(*) filter (where (case when p.flexibility_class in ('critical','flexible','optional') then p.flexibility_class when p.priority in ('critical','high') or i.risk_level = 'critical' then 'critical' when p.priority = 'low' then 'optional' else 'unclassified' end) = 'critical')::int as critical_count,
+    count(*) filter (where p.flexibility_class = 'flexible')::int as flexible_count,
+    count(*) filter (where (case when p.flexibility_class in ('critical','flexible','optional') then p.flexibility_class when p.priority in ('critical','high') or i.risk_level = 'critical' then 'critical' when p.priority = 'low' then 'optional' else 'unclassified' end) = 'optional')::int as optional_count,
+    count(*) filter (where (case when p.flexibility_class in ('critical','flexible','optional') then p.flexibility_class when p.priority in ('critical','high') or i.risk_level = 'critical' then 'critical' when p.priority = 'low' then 'optional' else 'unclassified' end) = 'unclassified')::int as unclassified_count,
+    count(*) filter (where i.status in ('unpaid','partial','planned','late'))::int as open_count,
+    coalesce(sum(i.amount) filter (where i.status in ('unpaid','partial','planned','late') and i.currency = 'TRY' and i.amount is not null and i.amount > 0), 0) as flag_known_sum,
+    max(i.amount) filter (where i.status in ('unpaid','partial','planned','late') and i.currency = 'TRY' and i.amount is not null) as flag_max_amount,
+    count(*) filter (where i.status in ('unpaid','partial','planned','late') and i.currency <> 'TRY')::int as flag_foreign_count
+  `;
+
+  const [ovdBucketsRes, fwdBucketsRes, topResult] = await gather(pool, [
+    () =>
+      pool.query(
+        `select coalesce(json_agg(row_to_json(b) order by b.due_date, b.pressure_status), '[]'::json) as buckets
+           from (
+             select ${bucketSelectCols}
+               from public.payment_instances i
+               left join public.payments p on p.id = i.payment_id
+              where i.due_date < $1::date
+                and i.due_date <= $2::date
+                and i.status in ('unpaid','partial','planned','late')
+                and i.status <> 'cancelled'
+                and i.cancelled_at is null
+              group by i.due_date, case when i.due_date < $1::date then 'overdue' when i.status = 'partial' then 'partial' else 'planned' end
+           ) b`,
+        [todayISO, futureEndISO],
+      ),
+    () =>
+      pool.query(
+        `select coalesce(json_agg(row_to_json(b) order by b.due_date, b.pressure_status), '[]'::json) as buckets
+           from (
+             select ${bucketSelectCols}
+               from public.payment_instances i
+               left join public.payments p on p.id = i.payment_id
+              where i.due_date >= $1::date
+                and i.due_date <= $2::date
+                and i.status in ('unpaid','partial','planned','late','unknown')
+                and i.status <> 'cancelled'
+                and i.cancelled_at is null
+              group by i.due_date, case when i.due_date < $1::date then 'overdue' when i.status = 'partial' then 'partial' else 'planned' end
+           ) b`,
+        [todayISO, futureEndISO],
+      ),
+    () =>
+      pool.query(
+        `with active_rank as materialized (
+           select i.id,
+                  i.payment_id,
+                  i.due_date,
+                  i.currency,
+                  i.risk_level,
+                  case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0) end as remaining,
+                  case when p.flexibility_class in ('critical','flexible','optional') then p.flexibility_class
+                       when p.priority in ('critical','high') or i.risk_level = 'critical' then 'critical'
+                       when p.priority = 'low' then 'optional' else 'unclassified' end as decision_flexibility
+           from public.payment_instances i
+           left join public.payments p on p.id = i.payment_id
+           where i.due_date <= $2::date
+             and (i.due_date >= $1::date or i.status in ('unpaid','partial','planned','late'))
+             and i.status in ('unpaid','partial','planned','late','unknown')
+             and i.status <> 'cancelled'
+             and i.cancelled_at is null
+         ), flex_templates as (
+           select decision_flexibility, count(*)::int as distinct_payment_ids
+           from (
+             select distinct decision_flexibility, payment_id
+             from active_rank
+             where payment_id is not null
+           ) dp
+           group by decision_flexibility
+         ), flexibility as (
+           select a.decision_flexibility,
+                  count(*)::int as record_count,
+                  (coalesce(ft.distinct_payment_ids, 0) + count(*) filter (where a.payment_id is null))::int as template_count,
+                  coalesce(sum(a.remaining) filter (where a.remaining is not null and a.currency = 'TRY'), 0) as known_amount,
+                  count(*) filter (where a.remaining is null)::int as unknown_count,
+                  count(*) filter (where a.currency <> 'TRY')::int as foreign_currency_count
+           from active_rank a
+           left join flex_templates ft on ft.decision_flexibility = a.decision_flexibility
+           group by a.decision_flexibility, ft.distinct_payment_ids
+         ), watch_top as (
+           select id, remaining, greatest(0, ($1::date - due_date))::int as days_overdue, decision_flexibility
+           from active_rank
+           order by greatest(0, ($1::date - due_date)) desc,
+                    (decision_flexibility = 'critical') desc,
+                    remaining desc nulls last,
+                    id asc
+           limit 8
+         ), watch_list as (
+           select fi.id,
+                  fi.payment_id,
+                  coalesce(p.name, '(silinmiş kalem)') as name,
+                  fi.due_date::text as due_date,
+                  fi.amount,
+                  fi.amount_status,
+                  fi.status,
+                  fi.paid_amount,
+                  fi.risk_level,
+                  fi.risk_reasons,
+                  fi.note,
+                  fi.currency,
+                  fi.direction,
+                  p.priority,
+                  c.name as category,
+                  p.flexibility_class as flexibility,
+                  (fi.source_row_id is not null) as source_linked,
+                  wt.remaining,
+                  wt.days_overdue,
+                  wt.decision_flexibility
+           from watch_top wt
+           join public.payment_instances fi on fi.id = wt.id
+           left join public.payments p on p.id = fi.payment_id
+           left join public.categories c on c.id = p.category_id
+           order by wt.days_overdue desc,
+                    (wt.decision_flexibility = 'critical') desc,
+                    wt.remaining desc nulls last,
+                    fi.id asc
+         ), prio_top as (
+           select id, remaining, decision_flexibility
+           from active_rank
+           where due_date <= $3::date
+           order by (due_date < $1::date) desc,
+                    due_date,
+                    (decision_flexibility = 'critical') desc,
+                    case risk_level when 'critical' then 5 when 'high' then 4 when 'unsupported_currency' then 3
+                                    when 'medium' then 2 when 'low' then 1 else 0 end desc,
+                    remaining desc nulls last,
+                    id asc
+           limit 5
+         ), priorities as (
+           select fi.id,
+                  fi.payment_id,
+                  coalesce(p.name, '(silinmiş kalem)') as name,
+                  fi.due_date::text as due_date,
+                  fi.amount,
+                  fi.amount_status,
+                  fi.status,
+                  fi.paid_amount,
+                  fi.risk_level,
+                  fi.risk_reasons,
+                  fi.note,
+                  fi.currency,
+                  fi.direction,
+                  p.priority,
+                  c.name as category,
+                  p.flexibility_class as flexibility,
+                  (fi.source_row_id is not null) as source_linked,
+                  pt.remaining
+           from prio_top pt
+           join public.payment_instances fi on fi.id = pt.id
+           left join public.payments p on p.id = fi.payment_id
+           left join public.categories c on c.id = p.category_id
+           order by (fi.due_date < $1::date) desc,
+                    fi.due_date,
+                    (pt.decision_flexibility = 'critical') desc,
+                    case fi.risk_level when 'critical' then 5 when 'high' then 4 when 'unsupported_currency' then 3
+                                       when 'medium' then 2 when 'low' then 1 else 0 end desc,
+                    pt.remaining desc nulls last,
+                    fi.id asc
+         )
+         select
+           coalesce((select json_agg(row_to_json(f) order by f.decision_flexibility) from flexibility f), '[]'::json) flexibility,
+           coalesce((select json_agg(row_to_json(w)) from watch_list w), '[]'::json) watch_list,
+           coalesce((select json_agg(row_to_json(p)) from priorities p), '[]'::json) priorities`,
+        [todayISO, futureEndISO, tomorrowISO],
+      ),
+  ]);
+  const ovdPayload = ovdBucketsRes.rows[0] as { buckets: Record<string, unknown>[] };
+  const fwdPayload = fwdBucketsRes.rows[0] as { buckets: Record<string, unknown>[] };
+  const topPayload = topResult.rows[0] as {
+    flexibility: Record<string, unknown>[];
+    watch_list: Record<string, unknown>[];
+    priorities: Record<string, unknown>[];
+  };
+  const payload = {
+    buckets: [...(ovdPayload.buckets ?? []), ...(fwdPayload.buckets ?? [])],
+    flexibility: topPayload.flexibility,
+    watch_list: topPayload.watch_list,
+    priorities: topPayload.priorities,
+  };
 
   return {
     buckets: payload.buckets.map((row) => ({

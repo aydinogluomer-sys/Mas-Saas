@@ -3,6 +3,7 @@ import { requireRouteAccess } from "@/lib/authz/route-guard";
 import { requireSession } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
+import { withPinnedRead } from "@/lib/pg-concurrency";
 import { money, moneyOrNull, ratioOrNull, sumMoney } from "@/lib/money";
 import { istanbulDateISO } from "@/lib/reports/rules";
 import {
@@ -1163,125 +1164,145 @@ async function PaymentsDashboardContent({
     bankAcctRes,
     paidStatsRes,
     triageRes,
-  ] = await Promise.all([
-    loadPaymentDashboard(pool, today, futureEnd),
-    loadThresholds(pool),
-    loadSuggestedInvoiceLinks(pool, 10),
-    loadPaymentRuns(pool, 8),
-    loadPayableRunCandidates(pool, runCurrency, 20).catch(() => [] as PayableRunCandidate[]),
-    pool
-      .query<{ id: string; name: string; currency: string }>(
-        `select ba.cash_account_id::text as id, ca.name, coalesce(ca.currency, 'TRY') as currency
-           from public.bank_accounts ba
-           join public.cash_accounts ca on ca.id = ba.cash_account_id
-          where ca.is_active = true
-          order by ca.name`,
-      )
-      .catch(() => ({ rows: [] })),
-    pool
-      .query<{
-        paid_count: number;
-        paid_try_total: string;
-        paid_foreign_count: number;
-      }>(
-        `select
-           count(*) filter (where status = 'paid' and cancelled_at is null)::int as paid_count,
-           coalesce(
-             sum(
-               case
-                 when status = 'paid' then coalesce(paid_amount, amount)
-                 when status = 'partial' then paid_amount
-                 else null
-               end
-             ) filter (
-               where cancelled_at is null
-                 and currency = 'TRY'
-                 and status in ('paid', 'partial')
-             ),
-             0
-           )::text as paid_try_total,
-           count(*) filter (where status = 'paid' and cancelled_at is null and currency <> 'TRY')::int as paid_foreign_count
-         from public.payment_instances
-         where due_date <= $1::date`,
-        [futureEnd],
-      )
-      .catch(() => ({
-        rows: [{ paid_count: 0, paid_try_total: "0", paid_foreign_count: 0 }],
-      })),
-    pool
-      .query<{
-        id: string;
-        payment_id: string | null;
-        name: string;
-        category: string | null;
-        provider: string | null;
-        owner: string | null;
-        cost_center: string | null;
-        from_source: boolean;
-        due_date: string;
-        status: string;
-        currency: string;
-        amount: string | null;
-        paid_amount: string | null;
-        remaining: string | null;
-        days_overdue: number;
-        risk_level: string | null;
-        risk_reasons: string[] | null;
-        flexibility_class: string | null;
-        decision_flexibility: string;
-        note: string | null;
-      }>(
-        `select i.id::text as id,
-                i.payment_id::text as payment_id,
-                coalesce(p.name, '(silinmiş kalem)') as name,
-                c.name as category,
-                pr.name as provider,
-                ow.name as owner,
-                cc.name as cost_center,
-                (i.source_row_id is not null or p.source_row_id is not null) as from_source,
-                to_char(i.due_date, 'YYYY-MM-DD') as due_date,
-                i.status,
-                coalesce(i.currency, 'TRY') as currency,
-                i.amount::text as amount,
-                i.paid_amount::text as paid_amount,
-                case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0)::text end as remaining,
-                greatest(0, ($1::date - i.due_date))::int as days_overdue,
-                i.risk_level,
-                i.risk_reasons,
-                p.flexibility_class,
-                case
-                  when p.flexibility_class in ('critical', 'flexible', 'optional') then p.flexibility_class
-                  when p.priority in ('critical', 'high') or i.risk_level = 'critical' then 'critical'
-                  when p.priority = 'low' then 'optional'
-                  else 'unclassified'
-                end as decision_flexibility,
-                i.note
-           from public.payment_instances i
-           left join public.payments p on p.id = i.payment_id
-           left join public.categories c on c.id = p.category_id
-           left join public.parties pr on pr.id = p.provider_party_id
-           left join public.parties ow on ow.id = p.owner_party_id
-           left join public.cost_centers cc on cc.id = p.cost_center_id
-          where i.due_date <= $2::date
-            and (i.due_date >= $1::date or i.status in ('unpaid', 'partial', 'planned', 'late'))
-            and i.status in ('unpaid', 'partial', 'planned', 'late', 'unknown')
-            and i.status <> 'cancelled'
-            and i.cancelled_at is null
-          order by greatest(0, ($1::date - i.due_date)) desc,
-                   (
-                     case
-                       when p.flexibility_class in ('critical', 'flexible', 'optional') then p.flexibility_class
-                       when p.priority in ('critical', 'high') or i.risk_level = 'critical' then 'critical'
-                       when p.priority = 'low' then 'optional'
-                       else 'unclassified'
-                     end = 'critical'
-                   ) desc,
-                   (case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0) end) desc nulls last
-          limit $3::int`,
-        [today, futureEnd, triageLimit],
-      )
-      .catch(() => null),
-  ]);
+  ] = await withPinnedRead(pool, (laneA) =>
+    withPinnedRead(pool, async (laneB) => {
+      const dashPromise = loadPaymentDashboard(laneA, today, futureEnd);
+      const restPromise = Promise.all([
+        loadThresholds(laneB),
+        loadSuggestedInvoiceLinks(laneB, 10),
+        loadPaymentRuns(laneB, 8),
+        loadPayableRunCandidates(laneB, runCurrency, 20).catch(() => [] as PayableRunCandidate[]),
+        laneB
+          .query<{ id: string; name: string; currency: string }>(
+            `select ba.cash_account_id::text as id, ca.name, coalesce(ca.currency, 'TRY') as currency
+               from public.bank_accounts ba
+               join public.cash_accounts ca on ca.id = ba.cash_account_id
+              where ca.is_active = true
+              order by ca.name`,
+          )
+          .catch(() => ({ rows: [] })),
+        laneB
+          .query<{
+            paid_count: number;
+            paid_try_total: string;
+            paid_foreign_count: number;
+          }>(
+            `select
+               count(*) filter (where status = 'paid' and cancelled_at is null)::int as paid_count,
+               coalesce(
+                 sum(
+                   case
+                     when status = 'paid' then coalesce(paid_amount, amount)
+                     when status = 'partial' then paid_amount
+                     else null
+                   end
+                 ) filter (
+                   where cancelled_at is null
+                     and currency = 'TRY'
+                     and status in ('paid', 'partial')
+                 ),
+                 0
+               )::text as paid_try_total,
+               count(*) filter (where status = 'paid' and cancelled_at is null and currency <> 'TRY')::int as paid_foreign_count
+             from public.payment_instances
+             where due_date <= $1::date`,
+            [futureEnd],
+          )
+          .catch(() => ({
+            rows: [{ paid_count: 0, paid_try_total: "0", paid_foreign_count: 0 }],
+          })),
+        laneB
+          .query<{
+            id: string;
+            payment_id: string | null;
+            name: string;
+            category: string | null;
+            provider: string | null;
+            owner: string | null;
+            cost_center: string | null;
+            from_source: boolean;
+            due_date: string;
+            status: string;
+            currency: string;
+            amount: string | null;
+            paid_amount: string | null;
+            remaining: string | null;
+            days_overdue: number;
+            risk_level: string | null;
+            risk_reasons: string[] | null;
+            flexibility_class: string | null;
+            decision_flexibility: string;
+            note: string | null;
+          }>(
+            `select fi.id::text as id,
+                    fi.payment_id::text as payment_id,
+                    coalesce(p.name, '(silinmiş kalem)') as name,
+                    c.name as category,
+                    pr.name as provider,
+                    ow.name as owner,
+                    cc.name as cost_center,
+                    (fi.source_row_id is not null or p.source_row_id is not null) as from_source,
+                    fi.due_date::text as due_date,
+                    fi.status,
+                    coalesce(fi.currency, 'TRY') as currency,
+                    fi.amount::text as amount,
+                    fi.paid_amount::text as paid_amount,
+                    top_i.remaining::text as remaining,
+                    top_i.days_overdue,
+                    fi.risk_level,
+                    fi.risk_reasons,
+                    p.flexibility_class,
+                    top_i.decision_flexibility,
+                    fi.note
+               from (
+                 select i.id,
+                        case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0) end as remaining,
+                        greatest(0, ($1::date - i.due_date))::int as days_overdue,
+                        case
+                          when p.flexibility_class in ('critical', 'flexible', 'optional') then p.flexibility_class
+                          when p.priority in ('critical', 'high') or i.risk_level = 'critical' then 'critical'
+                          when p.priority = 'low' then 'optional'
+                          else 'unclassified'
+                        end as decision_flexibility
+                   from public.payment_instances i
+                   left join public.payments p on p.id = i.payment_id
+                  where i.due_date <= $2::date
+                    and (i.due_date >= $1::date or i.status in ('unpaid', 'partial', 'planned', 'late'))
+                    and i.status in ('unpaid', 'partial', 'planned', 'late', 'unknown')
+                    and i.status <> 'cancelled'
+                    and i.cancelled_at is null
+                  order by greatest(0, ($1::date - i.due_date)) desc,
+                           (
+                             case
+                               when p.flexibility_class in ('critical', 'flexible', 'optional') then p.flexibility_class
+                               when p.priority in ('critical', 'high') or i.risk_level = 'critical' then 'critical'
+                               when p.priority = 'low' then 'optional'
+                               else 'unclassified'
+                             end = 'critical'
+                           ) desc,
+                           (case when i.amount is null then null else greatest(i.amount - coalesce(i.paid_amount, 0), 0) end) desc nulls last
+                  limit $3::int
+               ) top_i
+               join public.payment_instances fi on fi.id = top_i.id
+               left join public.payments p on p.id = fi.payment_id
+               left join public.categories c on c.id = p.category_id
+               left join public.parties pr on pr.id = p.provider_party_id
+               left join public.parties ow on ow.id = p.owner_party_id
+               left join public.cost_centers cc on cc.id = p.cost_center_id
+              order by top_i.days_overdue desc,
+                       (top_i.decision_flexibility = 'critical') desc,
+                       top_i.remaining desc nulls last`,
+            [today, futureEnd, triageLimit],
+          )
+          .catch(() => null),
+      ]);
+      const [dash, [th, links, runs, cands, banks, paidS, triage]] = await Promise.all([
+        dashPromise,
+        restPromise,
+      ]);
+      return [dash, th, links, runs, cands, banks, paidS, triage] as const;
+    }),
+  );
 
   const paidRow = paidStatsRes.rows[0];
   const paidSummary: PaidSummaryStats = {

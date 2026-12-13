@@ -557,8 +557,8 @@ describe.skipIf(!hasLiveAppDbConfig())("Agent 01 — Database Reliability, Migra
     expect(parity.actualLatestVersion).toBe(manifest.expectedLatestVersion);
     expect(parity.checksumDigest).toMatch(/^[0-9a-f]{64}$/);
 
-    // Verify 0124 and 0125 checksums in schema_migrations match on-disk SQL files
-    for (const ver of ["0124", "0125"] as const) {
+    // Verify 0124, 0125, and 0126 checksums in schema_migrations match on-disk SQL files
+    for (const ver of ["0124", "0125", "0126"] as const) {
       const sqlFile = fileSet.files.find((f) => f.version === ver)!;
       const ledgerRow = await roOwnerPool.query<{
         version: string;

@@ -1426,7 +1426,7 @@ describePg(
       const migCountRes = await ownerPool.query<{ n: number }>(
         "select count(*)::int as n from public.schema_migrations",
       );
-      expect(migCountRes.rows[0]!.n).toBe(125);
+      expect(migCountRes.rows[0]!.n).toBe(126);
 
       const hqRes = await ownerPool.query<{ id: string }>(
         `select id::text as id from public.legal_entities where is_default = true limit 1`,

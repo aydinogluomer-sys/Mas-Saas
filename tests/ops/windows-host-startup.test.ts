@@ -92,14 +92,14 @@ describe("F9.1 — /ready, /health, /version Probe Parity & Fail-Closed Security
     expect(resZeroArg.headers.get("x-request-id")).toBeTruthy();
   });
 
-  it("/health returns 200 on 125/0125 parity + NOSUPERUSER/NOBYPASSRLS/NOINHERIT, and fails closed (503) on DB down, schema drift, or INHERIT/superuser regression without leaking secrets", async () => {
+  it("/health returns 200 on 126/0126 parity + NOSUPERUSER/NOBYPASSRLS/NOINHERIT, and fails closed (503) on DB down, schema drift, or INHERIT/superuser regression without leaking secrets", async () => {
     const dir = makeTempDir("mas-f91-health-");
     const statePath = path.join(dir, "background-worker-state.json");
     process.env.MAS_WORKER_STATE_PATH = statePath;
 
     const manifest = readExpectedSchemaManifest();
-    expect(manifest.expectedCount).toBe(125);
-    expect(manifest.expectedLatestVersion).toBe("0125");
+    expect(manifest.expectedCount).toBe(126);
+    expect(manifest.expectedLatestVersion).toBe("0126");
 
     const nowISO = new Date().toISOString();
     writeFileSync(
@@ -135,9 +135,9 @@ describe("F9.1 — /ready, /health, /version Probe Parity & Fail-Closed Security
         return {
           rows: [
             {
-              migration_count: 125,
-              latest_version: "0125",
-              checksum_digest: "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+              migration_count: 126,
+              latest_version: "0126",
+              checksum_digest: "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
               last_applied_at: nowISO,
             },
           ],
@@ -160,10 +160,10 @@ describe("F9.1 — /ready, /health, /version Probe Parity & Fail-Closed Security
     expect(okJson.checks.runtimeRoleSafe).toBe(true);
     expect(okJson.checks.schemaParity).toEqual({
       aligned: true,
-      expectedCount: 125,
-      expectedLatestVersion: "0125",
-      actualCount: 125,
-      actualLatestVersion: "0125",
+      expectedCount: 126,
+      expectedLatestVersion: "0126",
+      actualCount: 126,
+      actualLatestVersion: "0126",
     });
 
     // 2. NOINHERIT regression: mas_radar_app accidentally altered to INHERIT (rolinherit = true) -> MUST return 503 DEGRADED!
@@ -186,9 +186,9 @@ describe("F9.1 — /ready, /health, /version Probe Parity & Fail-Closed Security
         return {
           rows: [
             {
-              migration_count: 125,
-              latest_version: "0125",
-              checksum_digest: "e72837330855c2a4",
+              migration_count: 126,
+              latest_version: "0126",
+              checksum_digest: "4cedbb2454b00c0a",
               last_applied_at: nowISO,
             },
           ],
@@ -295,7 +295,7 @@ describe("F9.1 — /ready, /health, /version Probe Parity & Fail-Closed Security
         expect(alignedBody.buildId).toBe(alignedBody.commit);
         expect(alignedBody.commitMatchesBuildId).toBe(true);
         expect(alignedBody.provenance).toBe("BUILD_EMBEDDED");
-        expect(alignedBody.expectedSchemaLedger).toBe("125/0125");
+        expect(alignedBody.expectedSchemaLedger).toBe("126/0126");
 
         const rawJson = JSON.stringify(alignedBody);
         expect(rawJson).not.toContain(synApiKey);
@@ -570,9 +570,9 @@ describe("F9.1 — Windows Host Startup Verifier Evaluators & Negative Security 
         passwordEncryption: "scram-sha-256",
         dataChecksums: "on",
         timezone: "Etc/UTC",
-        migrationCount: 125,
-        latestVersion: "0125",
-        checksumDigest: "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+        migrationCount: 126,
+        latestVersion: "0126",
+        checksumDigest: "4cedbb2454b00c0a9235537fae513fded2f6662a75d52f7dcdfcd98ba1eb8fdd",
       },
       appProbe: {
         database: "mas_radar_dev",
@@ -584,9 +584,9 @@ describe("F9.1 — Windows Host Startup Verifier Evaluators & Negative Security 
         rolcreaterole: false,
         rolcreatedb: false,
         rolcanlogin: true,
-        migrationCount: 125,
-        latestVersion: "0125",
-        checksumDigest: "e72837330855c2a463ae6b1079c7bafdcf3c90e6bcaeb0dd23ba3b7b76723e1b",
+        migrationCount: 126,
+        latestVersion: "0126",
+        checksumDigest: "4cedbb2454b00c0a9235537fae513fded2f6662a75d52f7dcdfcd98ba1eb8fdd",
         directSchemaMigrationsSelectSqlState: "42501",
         schemaMigrationsPrivileges: {
           canSelect: false,
@@ -603,7 +603,7 @@ describe("F9.1 — Windows Host Startup Verifier Evaluators & Negative Security 
           "users.users_deny_all",
         ],
       },
-      expectedSchema: { expectedCount: 125, expectedLatestVersion: "0125" },
+      expectedSchema: { expectedCount: 126, expectedLatestVersion: "0126" },
     });
 
     expect(okEval.pass).toBe(true);
@@ -634,7 +634,7 @@ describe("F9.1 — Windows Host Startup Verifier Evaluators & Negative Security 
       ensureDecision: { action: "probe-native", host: "127.0.0.1", port: 5432, warnLocalhost: false },
       ownerProbe: null,
       appProbe: null,
-      expectedSchema: { expectedCount: 125, expectedLatestVersion: "0125" },
+      expectedSchema: { expectedCount: 126, expectedLatestVersion: "0126" },
     });
     expect(shadowedBad.pass).toBe(false);
 
@@ -654,7 +654,7 @@ describe("F9.1 — Windows Host Startup Verifier Evaluators & Negative Security 
         versionStatus: 200,
         versionCommit: "f667d2397490212e6813b209bd474f3954807e51",
         versionBuildId: "ae9414871aadf4ef56d185388ebfad13e84591c3",
-        versionSchemaLedger: "125/0125",
+        versionSchemaLedger: "126/0126",
         versionLeakedSecrets: false,
       },
       requireInstalledService: true,
@@ -694,7 +694,7 @@ describe("F9.1 — Windows Host Startup Verifier Evaluators & Negative Security 
           skipDb: true,
         });
         expect(report.schemaVersion).toBe("mas-f9.1-windows-host-startup-verify-v1");
-        expect(report.expectedSchemaLedger).toBe("125/0125");
+        expect(report.expectedSchemaLedger).toBe("126/0126");
         expect(report.safetyProof.liveClusterStoppedOrRestarted).toBe(false);
         expect(report.safetyProof.servicesOrTasksMutated).toBe(false);
 

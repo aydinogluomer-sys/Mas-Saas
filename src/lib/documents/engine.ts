@@ -731,6 +731,65 @@ export async function documentsForEntity(
   }
 }
 
+export async function documentsForEntityBatch(
+  pool: Pick<Pool, "query">,
+  entityTable: string,
+  entityIds: readonly string[],
+): Promise<Map<string, DocumentRow[]>> {
+  const validIds = [...new Set(entityIds.filter((id) => STRICT_UUID_RE.test(id)))];
+  const out = new Map<string, DocumentRow[]>();
+  for (const id of validIds) out.set(id, []);
+  if (validIds.length === 0) return out;
+  try {
+    const res = await pool.query(
+      `select l.entity_id::text as entity_id,
+              v.document_id, v.title, v.doc_type, v.tags, v.status, v.version_no, v.original_filename,
+              v.file_sha256, v.byte_size, v.mime_type,
+              to_char(v.uploaded_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as uploaded_at,
+              v.version_count,
+              d.storage_backend,
+              d.extracted_metadata
+         from public.document_links l
+         join public.documents d on d.id = l.document_id
+         join public.document_current_version v on v.document_id = l.document_id
+        where l.entity_table = $1
+          and l.entity_id = any($2::uuid[])
+          and d.archived_at is null
+          and ${docEntityAllowedSql("d")}
+        order by l.entity_id, v.title`,
+      [entityTable, validIds],
+    );
+    for (const row of res.rows) {
+      const key = String(row.entity_id);
+      const list = out.get(key);
+      if (list) list.push(mapDoc(row));
+      else out.set(key, [mapDoc(row)]);
+    }
+    return out;
+  } catch {
+    const res = await pool.query(
+      `select l.entity_id::text as entity_id,
+              v.document_id, v.title, v.doc_type, v.tags, v.status, v.version_no, v.original_filename,
+              v.file_sha256, v.byte_size, v.mime_type,
+              to_char(v.uploaded_at at time zone 'Europe/Istanbul','YYYY-MM-DD HH24:MI') as uploaded_at,
+              v.version_count
+         from public.document_links l
+         join public.document_current_version v on v.document_id = l.document_id
+        where l.entity_table = $1
+          and l.entity_id = any($2::uuid[])
+        order by l.entity_id, v.title`,
+      [entityTable, validIds],
+    );
+    for (const row of res.rows) {
+      const key = String(row.entity_id);
+      const list = out.get(key);
+      if (list) list.push(mapDoc(row));
+      else out.set(key, [mapDoc(row)]);
+    }
+    return out;
+  }
+}
+
 export interface IntegritySweep {
   checked: number;
   missing: IntegrityReport[];

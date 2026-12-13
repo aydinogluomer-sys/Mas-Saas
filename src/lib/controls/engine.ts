@@ -269,12 +269,19 @@ export async function raiseActionItemForAlert(
 
 /* ── reads ────────────────────────────────────────────────────────────────────────────── */
 
-export async function loadControlDashboard(pool: Pool) {
+export async function loadControlDashboard(
+  pool: Pool,
+  opts?: { onlyCritical?: boolean },
+) {
+  const whereSql = opts?.onlyCritical ? "where default_severity = 'critical'" : "";
   const r = await pool.query(
     `select check_code, title, default_severity, enforcement, rationale, finding_count, state
-     from public.control_dashboard order by
+     from public.control_dashboard
+     ${whereSql}
+     order by
        case state when 'CRITICAL' then 0 when 'WARNING' then 1 when 'INFO' then 2 else 3 end,
-       check_code`);
+       check_code`,
+  );
   return r.rows.map((x) => ({
     checkCode: x.check_code,
     title: x.title,

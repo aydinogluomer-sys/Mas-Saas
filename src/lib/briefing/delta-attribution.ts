@@ -795,12 +795,20 @@ export async function loadOvernightDeltaAttribution(
       derived_cash?: string | null;
       account_balances?: AccountBalanceProbe[] | string | null;
     }>(
-      `select
-         (select count(*)::int
-            from public.bank_transactions bt
-           where bt.status <> 'ignored'
-             and ($3::boolean or coalesce(bt.currency, 'TRY') = $1)
-             and bt.txn_date <= $2::date) as bank_tx_count,
+      `with bt_agg as materialized (
+         select bt.bank_account_id,
+                bt.currency,
+                count(*)::int as cnt,
+                coalesce(sum(bt.amount) filter (where coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'), 0) as net_tx
+           from public.bank_transactions bt
+          where bt.status <> 'ignored'
+            and bt.txn_date <= $2::date
+          group by bt.bank_account_id, bt.currency
+       )
+       select
+         (select coalesce(sum(b.cnt), 0)::int
+            from bt_agg b
+           where ($3::boolean or coalesce(b.currency, 'TRY') = $1)) as bank_tx_count,
          (select count(*)::int from public.fx_rate_snapshots where quote_currency = 'TRY' and rate > 0) as fx_count,
          (select count(*) filter (where opening_balance is null)::int
             from public.cash_accounts
@@ -814,42 +822,36 @@ export async function loadOvernightDeltaAttribution(
                 'opening_known', (ca.opening_balance is not null),
                 'balance', case
                              when ca.opening_balance is null then null::text
-                             else (ca.opening_balance + coalesce(tx.net_tx, 0))::text
+                             else (
+                               ca.opening_balance + coalesce((
+                                 select sum(b.net_tx)
+                                   from bt_agg b
+                                  where b.bank_account_id = ca.id
+                                    and coalesce(b.currency, ca.currency) = ca.currency
+                               ), 0)
+                             )::text
                            end
               )
             ),
             '[]'::jsonb
           )
             from public.cash_accounts ca
-            left join lateral (
-              select sum(bt.amount) as net_tx
-                from public.bank_transactions bt
-                -- F8.3: bank_accounts PK = cash_account_id; eski OR + left join birebir bu filtreye denk
-               where bt.bank_account_id = ca.id
-                 and bt.status <> 'ignored'
-                 and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
-                 and bt.txn_date <= $2::date
-                 and coalesce(bt.currency, ca.currency) = ca.currency
-            ) tx on true
            where ca.is_active = true
              and ca.archived_at is null
              and ($3::boolean or ca.currency = $1)) as account_balances,
          (select case
                    when count(*) filter (where ca.opening_balance is null) > 0 then null::text
                    when count(*) = 0 then null::text
-                   else sum(ca.opening_balance + coalesce(tx.net_tx, 0))::text
+                   else sum(
+                     ca.opening_balance + coalesce((
+                       select sum(b.net_tx)
+                         from bt_agg b
+                        where b.bank_account_id = ca.id
+                          and coalesce(b.currency, ca.currency) = ca.currency
+                     ), 0)
+                   )::text
                  end
             from public.cash_accounts ca
-            left join lateral (
-              select sum(bt.amount) as net_tx
-                from public.bank_transactions bt
-                -- F8.3: bank_accounts PK = cash_account_id; eski OR + left join birebir bu filtreye denk
-               where bt.bank_account_id = ca.id
-                 and bt.status <> 'ignored'
-                 and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
-                 and bt.txn_date <= $2::date
-                 and coalesce(bt.currency, ca.currency) = ca.currency
-            ) tx on true
            where ca.is_active = true and ca.archived_at is null and ca.currency = $1) as derived_cash`,
       [currency, todayISO, multiCurrency],
     )

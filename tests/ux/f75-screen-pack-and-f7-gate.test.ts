@@ -620,7 +620,7 @@ describe("F7.5 · Üretim Derlemesinde Ek A 99-Rota, Rol/Cihaz/Veri Matrisi, Hyd
     const migCount = await ownerPool.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM public.schema_migrations`,
     );
-    expect(migCount.rows[0]?.n).toBe(125);
+    expect(migCount.rows[0]?.n).toBe(126);
 
     execFileSync(
       process.execPath,

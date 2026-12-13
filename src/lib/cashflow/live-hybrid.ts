@@ -13,6 +13,7 @@ import type {
 } from "@/lib/contracts/remediation-contracts";
 import { DomainError } from "@/lib/domain-error";
 import { decimal, moneyOrNull, round2 } from "@/lib/money";
+import { withPinnedRead } from "@/lib/pg-concurrency";
 import { addMonths, daysInMonth, type CashMonth } from "@/lib/radar/rules";
 import { loadCashMonths } from "./engine";
 
@@ -289,150 +290,229 @@ export async function loadHybridCashMonths(
     checklist_json?: unknown;
   };
 
-  const [rawImportedMonths, openingRes, bankRes, forecastRes, apRes, entityScopeRes] = await Promise.all([
-    loadCashMonths(pool).catch((err: unknown) => {
-      if (isMissingSchema(err)) {
-        recordSchemaError(incompatibleSet, "cashflow_months", err);
-        return [];
-      }
-      throw err;
-    }),
-    pool
-      .query<{
-        total_opening: string | null;
-        known_count: number;
-        unknown_count: number;
-        foreign_count?: number;
-        foreign_currencies?: string[] | null;
-      }>(
-        `select sum(opening_balance) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is not null)::text as total_opening,
-                count(*) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is not null)::int as known_count,
-                count(*) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is null)::int as unknown_count,
-                count(*) filter (where coalesce(currency, 'TRY') <> 'TRY')::int as foreign_count,
-                coalesce(
-                  array_agg(distinct currency order by currency)
-                    filter (where currency is not null and currency <> 'TRY'),
-                  '{}'::text[]
-                ) as foreign_currencies
-           from public.cash_accounts
-          where is_active = true
-            and archived_at is null`,
-      )
-      .catch((err: unknown) => {
-        if (isMissingSchema(err)) {
-          recordSchemaError(incompatibleSet, "cash_accounts", err);
-          return {
-            rows: [] as Array<{
+  const [rawImportedMonths, openingRes, bankRes, forecastRes, apRes, entityScopeRes] =
+    await withPinnedRead(pool, (laneA) =>
+      withPinnedRead(pool, async (laneB) => {
+        const bankPromise = laneA
+          .query<{
+            ym: string;
+            txn_date?: string;
+            amount?: string;
+            is_agg?: boolean;
+            pos_amount?: string;
+            neg_amount?: string;
+            net_amount?: string;
+            transaction_kind: string | null;
+            matched_entity_table: string | null;
+            description: string | null;
+            counterparty_name: string | null;
+          }>(
+            `select ym::text as ym,
+                    true as is_agg,
+                    pos_amount,
+                    neg_amount,
+                    net_amount,
+                    transaction_kind,
+                    matched_entity_table,
+                    null::text as description,
+                    null::text as counterparty_name
+               from (
+                 select make_date(extract(year from bt.txn_date)::int, extract(month from bt.txn_date)::int, 1) as ym,
+                        coalesce(sum(bt.amount) filter (where bt.amount >= 0), 0)::text as pos_amount,
+                        coalesce(sum(abs(bt.amount)) filter (where bt.amount < 0), 0)::text as neg_amount,
+                        coalesce(sum(bt.amount), 0)::text as net_amount,
+                        bt.transaction_kind,
+                        bt.matched_entity_table
+                   from public.bank_transactions bt
+                  where bt.status <> 'ignored'
+                    and coalesce(bt.currency, 'TRY') = 'TRY'
+                    and not public.bank_tx_has_tms7_keyword(bt.description, bt.counterparty_name_raw)
+                  group by make_date(extract(year from bt.txn_date)::int, extract(month from bt.txn_date)::int, 1),
+                           bt.transaction_kind,
+                           bt.matched_entity_table
+               ) agg_std
+             union all
+             select make_date(extract(year from bt.txn_date)::int, extract(month from bt.txn_date)::int, 1)::text as ym,
+                    false as is_agg,
+                    null::text as pos_amount,
+                    null::text as neg_amount,
+                    bt.amount::text as net_amount,
+                    bt.transaction_kind,
+                    bt.matched_entity_table,
+                    bt.description,
+                    bt.counterparty_name_raw as counterparty_name
+               from public.bank_transactions bt
+              where bt.status <> 'ignored'
+                and coalesce(bt.currency, 'TRY') = 'TRY'
+                and public.bank_tx_has_tms7_keyword(bt.description, bt.counterparty_name_raw)`,
+          )
+          .catch(async (err: unknown) => {
+            const code = (err as { code?: string })?.code;
+            if (code === "42883") {
+              return laneA
+                .query<{
+                  ym: string;
+                  txn_date?: string;
+                  amount?: string;
+                  is_agg?: boolean;
+                  pos_amount?: string;
+                  neg_amount?: string;
+                  net_amount?: string;
+                  transaction_kind: string | null;
+                  matched_entity_table: string | null;
+                  description: string | null;
+                  counterparty_name: string | null;
+                }>(
+                  `select make_date(extract(year from txn_date)::int, extract(month from txn_date)::int, 1)::text as ym,
+                          txn_date::text as txn_date,
+                          amount::text as amount,
+                          bt.transaction_kind,
+                          matched_entity_table,
+                          description,
+                          bt.counterparty_name_raw as counterparty_name
+                     from public.bank_transactions bt
+                    where status <> 'ignored'
+                      and coalesce(currency, 'TRY') = 'TRY'
+                    order by txn_date asc`,
+                )
+                .catch((fallbackErr: unknown) => {
+                  if (isMissingSchema(fallbackErr)) {
+                    recordSchemaError(incompatibleSet, "bank_transactions", fallbackErr);
+                    return { rows: [] };
+                  }
+                  throw fallbackErr;
+                });
+            }
+            if (isMissingSchema(err)) {
+              recordSchemaError(incompatibleSet, "bank_transactions", err);
+              return { rows: [] };
+            }
+            throw err;
+          });
+
+        const metaPromise = Promise.all([
+          loadCashMonths(laneB).catch((err: unknown) => {
+            if (isMissingSchema(err)) {
+              recordSchemaError(incompatibleSet, "cashflow_months", err);
+              return [];
+            }
+            throw err;
+          }),
+          laneB
+            .query<{
               total_opening: string | null;
               known_count: number;
               unknown_count: number;
               foreign_count?: number;
               foreign_currencies?: string[] | null;
-            }>,
-          };
-        }
-        throw err;
-      }),
-    pool
-      .query<{
-        ym: string;
-        txn_date: string;
-        amount: string;
-        transaction_kind: string | null;
-        matched_entity_table: string | null;
-        description: string | null;
-        counterparty_name: string | null;
-      }>(
-        `select to_char(date_trunc('month', txn_date), 'YYYY-MM-DD') as ym,
-                to_char(txn_date, 'YYYY-MM-DD') as txn_date,
-                amount::text as amount,
-                to_jsonb(bt)->>'transaction_kind' as transaction_kind,
-                matched_entity_table,
-                description,
-                bt.counterparty_name_raw as counterparty_name
-           from public.bank_transactions bt
-          where status <> 'ignored'
-            and coalesce(currency, 'TRY') = 'TRY'
-          order by txn_date asc`,
-      )
-      .catch((err: unknown) => {
-        if (isMissingSchema(err)) {
-          recordSchemaError(incompatibleSet, "bank_transactions", err);
-          return { rows: [] };
-        }
-        throw err;
-      }),
-    pool
-      .query<{
-        ym: string;
-        source_kind: string;
-        amount_signed: string;
-      }>(
-        `select to_char(date_trunc('month', lfd.flow_date), 'YYYY-MM-DD') as ym,
-                lfd.source_kind,
-                lfd.amount_signed::text as amount_signed
-           from public.liquidity_forecast_daily lfd
-          where lfd.currency = 'TRY'
-            and lfd.flow_date >= $1::date
-            and lfd.flow_date < $2::date
-            and not (
-              lfd.source_kind = 'invoice'
-              and exists (
-                select 1
-                  from public.invoices inv_ex
-                 where inv_ex.id = lfd.source_id
-                   and (inv_ex.archived_at is not null or inv_ex.bad_debt_at is not null)
-              )
-            )`,
-        [todayISO, horizonExclusive],
-      )
-      .catch((err: unknown) => {
-        if (isMissingSchema(err)) {
-          recordSchemaError(incompatibleSet, "liquidity_forecast_daily", err);
-          return { rows: [] };
-        }
-        throw err;
-      }),
-    pool
-      .query<AccountingPeriodHybridRow>(
-        `select ap.id::text as id,
-                to_char(ap.period_month, 'YYYY-MM-DD') as month_start,
-                ap.status,
-                ap.checklist_json
-           from public.accounting_periods ap
-          where public.matches_active_legal_entity(ap.legal_entity_id)
-          order by ap.period_month asc, (ap.status = 'locked') desc, ap.updated_at desc`,
-      )
-      .catch(async (err: unknown) => {
-        const code = (err as { code?: string })?.code;
-        if (code === "42883" || code === "42703") {
-          return pool
-            .query<AccountingPeriodHybridRow>(
-              `select id::text as id,
-                      to_char(period_month, 'YYYY-MM-DD') as month_start,
-                      status
-                 from public.accounting_periods`,
+            }>(
+              `select sum(opening_balance) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is not null)::text as total_opening,
+                      count(*) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is not null)::int as known_count,
+                      count(*) filter (where coalesce(currency, 'TRY') = 'TRY' and opening_balance is null)::int as unknown_count,
+                      count(*) filter (where coalesce(currency, 'TRY') <> 'TRY')::int as foreign_count,
+                      coalesce(
+                        array_agg(distinct currency order by currency)
+                          filter (where currency is not null and currency <> 'TRY'),
+                        '{}'::text[]
+                      ) as foreign_currencies
+                 from public.cash_accounts
+                where is_active = true
+                  and archived_at is null`,
             )
-            .catch((fallbackErr: unknown) => {
-              if (isMissingSchema(fallbackErr)) {
-                recordSchemaError(incompatibleSet, "accounting_periods", fallbackErr);
+            .catch((err: unknown) => {
+              if (isMissingSchema(err)) {
+                recordSchemaError(incompatibleSet, "cash_accounts", err);
+                return {
+                  rows: [] as Array<{
+                    total_opening: string | null;
+                    known_count: number;
+                    unknown_count: number;
+                    foreign_count?: number;
+                    foreign_currencies?: string[] | null;
+                  }>,
+                };
+              }
+              throw err;
+            }),
+          laneB
+            .query<{
+              ym: string;
+              source_kind: string;
+              amount_signed: string;
+            }>(
+              `select make_date(extract(year from lfd.flow_date)::int, extract(month from lfd.flow_date)::int, 1)::text as ym,
+                      lfd.source_kind,
+                      lfd.amount_signed::text as amount_signed
+                 from public.liquidity_forecast_daily lfd
+                where lfd.currency = 'TRY'
+                  and lfd.flow_date >= $1::date
+                  and lfd.flow_date < $2::date
+                  and not (
+                    lfd.source_kind = 'invoice'
+                    and exists (
+                      select 1
+                        from public.invoices inv_ex
+                       where inv_ex.id = lfd.source_id
+                         and (inv_ex.archived_at is not null or inv_ex.bad_debt_at is not null)
+                    )
+                  )`,
+              [todayISO, horizonExclusive],
+            )
+            .catch((err: unknown) => {
+              if (isMissingSchema(err)) {
+                recordSchemaError(incompatibleSet, "liquidity_forecast_daily", err);
+                return { rows: [] };
+              }
+              throw err;
+            }),
+          laneB
+            .query<AccountingPeriodHybridRow>(
+              `select ap.id::text as id,
+                      ap.period_month::text as month_start,
+                      ap.status,
+                      ap.checklist_json
+                 from public.accounting_periods ap
+                where public.matches_active_legal_entity(ap.legal_entity_id)
+                order by ap.period_month asc, (ap.status = 'locked') desc, ap.updated_at desc`,
+            )
+            .catch(async (err: unknown) => {
+              const code = (err as { code?: string })?.code;
+              if (code === "42883" || code === "42703") {
+                return laneB
+                  .query<AccountingPeriodHybridRow>(
+                    `select id::text as id,
+                            period_month::text as month_start,
+                            status
+                       from public.accounting_periods`,
+                  )
+                  .catch((fallbackErr: unknown) => {
+                    if (isMissingSchema(fallbackErr)) {
+                      recordSchemaError(incompatibleSet, "accounting_periods", fallbackErr);
+                      return { rows: [] as AccountingPeriodHybridRow[] };
+                    }
+                    throw fallbackErr;
+                  });
+              }
+              if (isMissingSchema(err)) {
+                recordSchemaError(incompatibleSet, "accounting_periods", err);
                 return { rows: [] as AccountingPeriodHybridRow[] };
               }
-              throw fallbackErr;
-            });
-        }
-        if (isMissingSchema(err)) {
-          recordSchemaError(incompatibleSet, "accounting_periods", err);
-          return { rows: [] as AccountingPeriodHybridRow[] };
-        }
-        throw err;
+              throw err;
+            }),
+          laneB
+            .query<{ allow_legacy: boolean }>(
+              `select coalesce(public.matches_active_legal_entity(null::uuid), false) as allow_legacy`,
+            )
+            .catch(() => ({ rows: [{ allow_legacy: true }] })),
+        ]);
+
+        const [bRes, [importedM, openR, foreR, apR, entR]] = await Promise.all([
+          bankPromise,
+          metaPromise,
+        ]);
+        return [importedM, openR, bRes, foreR, apR, entR] as const;
       }),
-    pool
-      .query<{ allow_legacy: boolean }>(
-        `select coalesce(public.matches_active_legal_entity(null::uuid), false) as allow_legacy`,
-      )
-      .catch(() => ({ rows: [{ allow_legacy: true }] })),
-  ]);
+    );
 
   const schemaIncompatibleSources = [...incompatibleSet];
   const hasSchemaError = schemaIncompatibleSources.length > 0;
@@ -494,7 +574,36 @@ export async function loadHybridCashMonths(
   const endMonth = latestImported > defaultEndMonth ? latestImported : defaultEndMonth;
 
   for (const row of bankRes.rows) {
-    const amt = decimal(row.amount || "0");
+    if (row.is_agg === true) {
+      const net = decimal(row.net_amount || "0");
+      if (row.ym < startMonth) {
+        priorNetBeforeWindow = priorNetBeforeWindow.plus(net);
+        continue;
+      }
+      if (row.ym > endMonth) continue;
+      const b = ensureBucket(row.ym);
+      if ((row.transaction_kind ?? "standard") === "own_transfer") {
+        b.netTransferDelta = b.netTransferDelta.plus(net);
+        continue;
+      }
+      const cls = classifyTms7BankTx(row);
+      const pos = decimal(row.pos_amount || "0");
+      const neg = decimal(row.neg_amount || "0");
+      if (pos.gt(0)) {
+        b.actualIn = b.actualIn.plus(pos);
+        if (cls === "investing") b.tms7.invIn = b.tms7.invIn.plus(pos);
+        else if (cls === "financing") b.tms7.finIn = b.tms7.finIn.plus(pos);
+        else b.tms7.opIn = b.tms7.opIn.plus(pos);
+      }
+      if (neg.gt(0)) {
+        b.actualOut = b.actualOut.plus(neg);
+        if (cls === "investing") b.tms7.invOut = b.tms7.invOut.plus(neg);
+        else if (cls === "financing") b.tms7.finOut = b.tms7.finOut.plus(neg);
+        else b.tms7.opOut = b.tms7.opOut.plus(neg);
+      }
+      continue;
+    }
+    const amt = decimal(row.amount ?? row.net_amount ?? "0");
     if (row.ym < startMonth) {
       priorNetBeforeWindow = priorNetBeforeWindow.plus(amt);
       continue;
@@ -983,7 +1092,7 @@ export async function loadHybridMonthDetail(
                 to_char(bt.txn_date, 'YYYY-MM-DD') as txn_date,
                 bt.amount::text as amount,
                 coalesce(bt.currency, 'TRY') as currency,
-                to_jsonb(bt)->>'transaction_kind' as transaction_kind,
+                bt.transaction_kind as transaction_kind,
                 bt.matched_entity_table,
                 bt.description,
                 bt.counterparty_name_raw as counterparty_name

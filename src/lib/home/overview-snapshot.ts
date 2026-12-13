@@ -180,6 +180,22 @@ export interface OverviewRawPrimary {
     cnt: number;
     total_amount: string;
   }>;
+  /** F8.3b optional SQL-side overdue aggregate & compact maturity tuple projection (zero kuruş drift) */
+  overdueAgg?: {
+    overdue_count: number;
+    overdue_missing: number;
+    overdue_foreign: number;
+    overdue_total: string;
+  } | null;
+  maturitiesCompact?: Array<
+    [
+      due: string,
+      amount: string | null,
+      currency: string | null,
+      direction: "inflow" | "outflow" | "unknown",
+      kind: "check" | "loan_installment",
+    ]
+  >;
 }
 
 export interface OverviewRawSecondary {
@@ -739,7 +755,16 @@ export function computeOverviewPrimary(
 
   const todayOutflow = computeKnownOutflow(todayRows);
   const weekOutflow = computeKnownOutflow(weekRows);
-  const overdueOutflow = computeKnownOutflow(overdueRows);
+  const extraOverdueOutflow = computeKnownOutflow(overdueRows);
+  const overdueOutflow: KnownOutflowBucket = raw.overdueAgg
+    ? {
+        total: sumMoney([moneyOrNull(raw.overdueAgg.overdue_total) ?? 0, extraOverdueOutflow.total]),
+        count: (intOrNull(raw.overdueAgg.overdue_count) ?? 0) + extraOverdueOutflow.count,
+        missing: (intOrNull(raw.overdueAgg.overdue_missing) ?? 0) + extraOverdueOutflow.missing,
+        foreign: (intOrNull(raw.overdueAgg.overdue_foreign) ?? 0) + extraOverdueOutflow.foreign,
+      }
+    : extraOverdueOutflow;
+  const totalOverdueCount = raw.overdueAgg ? overdueOutflow.count : overdueRows.length;
 
   const weekTrendValues = weekRows
     .filter((row) => row.amount != null && isReportingCurrency(row.currency))
@@ -769,15 +794,26 @@ export function computeOverviewPrimary(
     return r && r > 0 ? money(decimal(amt).times(decimal(r))) : null;
   };
 
-  const maturities: MaturityItem[] = raw.maturities.map((m) => ({
-    id: m.id,
-    dueDate: m.due,
-    amount: moneyOrNull(m.amount),
-    currency: (m.currency ?? "TRY").trim().toUpperCase() || "TRY",
-    direction: m.direction,
-    kind: m.kind,
-    label: m.label,
-  }));
+  const maturities: MaturityItem[] =
+    raw.maturitiesCompact && raw.maturitiesCompact.length > 0
+      ? raw.maturitiesCompact.map((tup, idx) => ({
+          id: `mat:${idx}`,
+          dueDate: tup[0],
+          amount: moneyOrNull(tup[1]),
+          currency: (tup[2] ?? "TRY").trim().toUpperCase() || "TRY",
+          direction: tup[3],
+          kind: tup[4],
+          label: tup[4] === "check" ? "çek" : "kredi",
+        }))
+      : raw.maturities.map((m) => ({
+          id: m.id,
+          dueDate: m.due,
+          amount: moneyOrNull(m.amount),
+          currency: (m.currency ?? "TRY").trim().toUpperCase() || "TRY",
+          direction: m.direction,
+          kind: m.kind,
+          label: m.label,
+        }));
 
   const debt = debtServiceByMonth(maturities, fxRateMap);
   const maturityMissingFxSet = new Set<string>();
@@ -1030,7 +1066,7 @@ export function computeOverviewPrimary(
     todayOutflow,
     weekOutflow,
     overdueOutflow,
-    overdueCount: overdueRows.length,
+    overdueCount: totalOverdueCount,
     monthMissingCount: raw.monthMissingCount,
     projection,
     runwayFact,
@@ -1533,7 +1569,7 @@ async function fetchOverviewPrimaryUncached(
      ),
      cash_months as (
        select
-         to_char(month_start, 'YYYY-MM-DD') as month_start,
+         month_start::text as month_start,
          opening_balance::text as opening,
          projected_income::text as income,
          projected_expense::text as expense,
@@ -1544,7 +1580,7 @@ async function fetchOverviewPrimaryUncached(
      active_instances as (
        select
          i.id::text as id,
-         to_char(i.due_date, 'YYYY-MM-DD') as due_date,
+         i.due_date::text as due_date,
          i.amount::text as amount,
          i.paid_amount::text as paid_amount,
          i.status,
@@ -1553,33 +1589,48 @@ async function fetchOverviewPrimaryUncached(
        where i.cancelled_at is null
          and i.status <> 'cancelled'
          and coalesce(i.direction, 'outflow') = 'outflow'
-         and (
-           (i.due_date >= $1::date and i.due_date <= $3::date)
-           or (i.due_date < $1::date and i.status in ('unpaid', 'partial', 'planned', 'late'))
-         )
+         and i.due_date >= $1::date
+         and i.due_date <= $3::date
        order by i.due_date, i.amount desc nulls last
+     ),
+     overdue_agg as (
+       select
+         count(*)::int as overdue_count,
+         count(*) filter (where i.currency = 'TRY' and i.amount is null)::int as overdue_missing,
+         count(*) filter (where i.currency is distinct from 'TRY')::int as overdue_foreign,
+         coalesce(
+           sum(round(i.amount - coalesce(i.paid_amount, 0), 2))
+             filter (
+               where i.currency = 'TRY'
+                 and i.amount is not null
+                 and i.amount >= 0
+                 and (i.amount - coalesce(i.paid_amount, 0)) > 0
+             ),
+           0
+         )::text as overdue_total
+       from public.payment_instances i
+       where i.cancelled_at is null
+         and i.status in ('unpaid', 'partial', 'planned', 'late')
+         and coalesce(i.direction, 'outflow') = 'outflow'
+         and i.due_date < $1::date
      ),
      maturities as (
        select
-         'chk:' || c.id::text as id,
-         to_char(c.maturity_date, 'YYYY-MM-DD') as due,
+         c.maturity_date::text as due,
          c.amount::text as amount,
          coalesce(c.currency, 'TRY') as currency,
          c.direction::text as direction,
-         'check'::text as kind,
-         coalesce(c.counterparty_label, 'çek') as label
+         'check'::text as kind
        from public.checks c
        where c.status in ('planned', 'unknown', 'in_portfolio', 'in_bank_collection', 'in_bank_collateral', 'issued_to_vendor')
          and c.archived_at is null
        union all
        select
-         'ins:' || li.id::text as id,
-         to_char(li.due_date, 'YYYY-MM-DD') as due,
+         li.due_date::text as due,
          (case when li.amount is null then null else greatest(li.amount - coalesce(li.paid_amount, 0), 0) end)::text as amount,
          coalesce(l.currency, 'TRY') as currency,
          'outflow'::text as direction,
-         'loan_installment'::text as kind,
-         l.name as label
+         'loan_installment'::text as kind
        from public.loan_installments li
        join public.loans l on l.id = li.loan_id
        where li.status in ('planned', 'unpaid', 'partial', 'late') and l.archived_at is null
@@ -1609,7 +1660,7 @@ async function fetchOverviewPrimaryUncached(
        select distinct on (upper(base_currency))
          upper(base_currency) as base_currency,
          rate::text as rate,
-         to_char(rate_date, 'YYYY-MM-DD') as rate_date
+         rate_date::text as rate_date
        from public.fx_rate_snapshots
        where quote_currency = 'TRY'
          and rate > 0
@@ -1622,18 +1673,28 @@ async function fetchOverviewPrimaryUncached(
      ),
      forecast_rows as (
        select
-         to_char(flow_date, 'YYYY-MM-DD') as flow_date,
-         coalesce(currency, 'TRY') as currency,
+         flow_date::text as flow_date,
+         currency,
          source_kind,
-         coalesce(sum(amount_signed) filter (where amount_signed > 0), 0)::text as inflow,
-         coalesce(sum(abs(amount_signed)) filter (where amount_signed < 0), 0)::text as outflow,
-         coalesce(sum(amount_signed), 0)::text as net_flow,
-         count(*)::int as item_count
-       from public.liquidity_forecast_daily
-       where flow_date >= ($1::date - 60)
-         and flow_date <= ($1::date + 730)
-       group by flow_date, coalesce(currency, 'TRY'), source_kind
-       order by flow_date
+         inflow,
+         outflow,
+         net_flow,
+         item_count
+       from (
+         select
+           flow_date,
+           coalesce(currency, 'TRY') as currency,
+           source_kind,
+           coalesce(sum(amount_signed) filter (where amount_signed > 0), 0)::text as inflow,
+           coalesce(sum(abs(amount_signed)) filter (where amount_signed < 0), 0)::text as outflow,
+           coalesce(sum(amount_signed), 0)::text as net_flow,
+           count(*)::int as item_count
+         from public.liquidity_forecast_daily
+         where flow_date >= ($1::date - 60)
+           and flow_date <= ($1::date + 730)
+         group by flow_date, coalesce(currency, 'TRY'), source_kind
+         order by flow_date
+       ) fg
      ),
      check_portfolio as (
        select
@@ -1650,9 +1711,10 @@ async function fetchOverviewPrimaryUncached(
      select
        (select total_count from month_stats) as month_total_count,
        (select missing_count from month_stats) as month_missing_count,
-       coalesce((select jsonb_agg(to_jsonb(cm)) from cash_months cm), '[]'::jsonb) as cash_months,
-       coalesce((select jsonb_agg(to_jsonb(ai)) from active_instances ai), '[]'::jsonb) as active_instances,
-       coalesce((select jsonb_agg(to_jsonb(mt)) from maturities mt), '[]'::jsonb) as maturities,
+       coalesce((select json_agg(row_to_json(cm)) from cash_months cm), '[]'::json) as cash_months,
+       coalesce((select json_agg(row_to_json(ai)) from active_instances ai), '[]'::json) as active_instances,
+       (select row_to_json(oa) from overdue_agg oa) as overdue_agg,
+       coalesce((select json_agg(json_build_array(mt.due, mt.amount, mt.currency, mt.direction, mt.kind)) from maturities mt), '[]'::json) as maturities_compact,
        (select open_review_count from review_agg) as open_review_count,
        (select high_open_count from review_agg) as high_open_count,
        (select reconciliation_signal_count from review_agg) as reconciliation_signal_count,
@@ -1665,9 +1727,9 @@ async function fetchOverviewPrimaryUncached(
        (select stale_rate_count from cap_agg) as stale_rate_count,
        (select first_is_stale from cap_agg) as first_is_stale,
        coalesce((select jsonb_agg(tr.item) from treasury_rows tr), '[]'::jsonb) as treasury_rows,
-       coalesce((select jsonb_agg(to_jsonb(fx)) from fx_rates fx), '[]'::jsonb) as fx_rates,
-       coalesce((select jsonb_agg(to_jsonb(fr)) from forecast_rows fr), '[]'::jsonb) as forecast_rows,
-       coalesce((select jsonb_agg(to_jsonb(cp)) from check_portfolio cp), '[]'::jsonb) as check_portfolio`;
+       coalesce((select json_agg(row_to_json(fx)) from fx_rates fx), '[]'::json) as fx_rates,
+       coalesce((select json_agg(row_to_json(fr)) from forecast_rows fr), '[]'::json) as forecast_rows,
+       coalesce((select json_agg(row_to_json(cp)) from check_portfolio cp), '[]'::json) as check_portfolio`;
 
   const fallbackPrimaryQuery = `with month_stats as (
        select
@@ -1779,7 +1841,11 @@ async function fetchOverviewPrimaryUncached(
       cashMonths: (row.cash_months as OverviewRawPrimary["cashMonths"] | undefined) ?? [],
       activeInstances:
         (row.active_instances as OverviewRawPrimary["activeInstances"] | undefined) ?? [],
+      overdueAgg: (row.overdue_agg as OverviewRawPrimary["overdueAgg"] | undefined) ?? null,
       maturities: (row.maturities as OverviewRawPrimary["maturities"] | undefined) ?? [],
+      maturitiesCompact:
+        (row.maturities_compact as OverviewRawPrimary["maturitiesCompact"] | undefined) ??
+        undefined,
       dq: {
         openReviewCount: intOrNull(row.open_review_count as number) ?? 0,
         highOpenCount: intOrNull(row.high_open_count as number) ?? 0,
@@ -1804,13 +1870,13 @@ export async function loadOverviewSecondary(
   pool: Pick<Pool, "query">,
   primary: OverviewPrimarySnapshot,
 ): Promise<OverviewSecondarySnapshot> {
-  return fetchOverviewSecondaryUncached(pool, primary);
+  const raw = await fetchOverviewSecondaryRaw(pool);
+  return computeOverviewSecondary(primary, raw);
 }
 
-async function fetchOverviewSecondaryUncached(
+export async function fetchOverviewSecondaryRaw(
   pool: Pick<Pool, "query">,
-  primary: OverviewPrimarySnapshot,
-): Promise<OverviewSecondarySnapshot> {
+): Promise<OverviewRawSecondary> {
   const enrichedSecondaryQuery = `with income_lines as (
        select
          coalesce(p.name, cl.label) as key,
@@ -1857,25 +1923,29 @@ async function fetchOverviewSecondaryUncached(
        order by assumption_type, source_date desc, created_at desc
        limit 12
      ),
-     ar_agg as (
+     open_inv_agg as materialized (
        select
-         coalesce(currency, 'TRY') as currency,
-         coalesce(sum(open_amount), 0)::text as total_open,
-         coalesce(sum(open_amount) filter (where coalesce(days_overdue, 0) > 0), 0)::text as overdue_open,
+         i.direction,
+         coalesce(i.currency, 'TRY') as currency,
+         coalesce(sum(i.gross_amount - i.allocated_amount), 0)::text as total_open,
+         coalesce(sum(i.gross_amount - i.allocated_amount) filter (where i.due_date is not null and i.due_date < current_date), 0)::text as overdue_open,
          count(*)::int as item_count,
-         count(*) filter (where coalesce(days_overdue, 0) > 0)::int as overdue_count
-       from public.receivables_open
-       group by coalesce(currency, 'TRY')
+         count(*) filter (where i.due_date is not null and i.due_date < current_date)::int as overdue_count
+       from public.invoices i
+       where i.status in ('open', 'partial')
+         and i.party_id is not null
+         and i.gross_amount > i.allocated_amount
+       group by i.direction, coalesce(i.currency, 'TRY')
+     ),
+     ar_agg as (
+       select currency, total_open, overdue_open, item_count, overdue_count
+       from open_inv_agg
+       where direction = 'sales'
      ),
      ap_agg as (
-       select
-         coalesce(currency, 'TRY') as currency,
-         coalesce(sum(open_amount), 0)::text as total_open,
-         coalesce(sum(open_amount) filter (where coalesce(days_overdue, 0) > 0), 0)::text as overdue_open,
-         count(*)::int as item_count,
-         count(*) filter (where coalesce(days_overdue, 0) > 0)::int as overdue_count
-       from public.payables_open
-       group by coalesce(currency, 'TRY')
+       select currency, total_open, overdue_open, item_count, overdue_count
+       from open_inv_agg
+       where direction = 'purchase'
      ),
      facility_agg as (
        select
@@ -1998,7 +2068,7 @@ async function fetchOverviewSecondaryUncached(
   });
 
   const row = (res.rows[0] ?? {}) as Record<string, unknown>;
-  return computeOverviewSecondary(primary, {
+  return {
     incomeLines: (row.income_lines as OverviewRawSecondary["incomeLines"] | undefined) ?? [],
     costModels: (row.cost_models as OverviewRawSecondary["costModels"] | undefined) ?? [],
     lastReport: (row.last_report as OverviewRawSecondary["lastReport"] | null) ?? null,
@@ -2014,7 +2084,177 @@ async function fetchOverviewSecondaryUncached(
     budgetAgg: (row.budget_agg as OverviewRawSecondary["budgetAgg"]) ?? null,
     exceptionCounts: (row.exception_counts as OverviewRawSecondary["exceptionCounts"]) ?? null,
     fxExposureRows: (row.fx_exposure_rows as OverviewRawSecondary["fxExposureRows"]) ?? [],
-  });
+  };
+}
+
+/**
+ * F8.3b SSR two-query split for `fetchOverviewSecondaryRaw` so `working_capital_metrics` and
+ * `open_inv_agg + budget_vs_actual + live_fx_exposure_v` each stay well under the 250 ms SQL SLO
+ * while returning 100% identical `OverviewRawSecondary` data.
+ */
+export async function fetchOverviewSecondaryFast(
+  laneA: Pick<Pool, "query">,
+  laneB: Pick<Pool, "query"> = laneA,
+): Promise<OverviewRawSecondary> {
+  const queryPartA = `with income_lines as (
+       select
+         coalesce(p.name, cl.label) as key,
+         cl.amount::text as amount
+       from public.cashflow_lines cl
+       left join public.parties p on p.id = cl.party_id
+       where cl.line_type = 'customer_income'
+     ),
+     cost_rows as (
+       select
+         break_even_tl_per_min::text as break_even,
+         akon_freze_tl_per_min::text as akon_freze,
+         akon_torna_tl_per_min::text as akon_torna
+       from public.cost_models
+       order by scenario_type
+     ),
+     latest_report as (
+       select
+         id::text as id,
+         report_type,
+         to_char(created_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as created_at
+       from public.reports
+       order by created_at desc
+       limit 1
+     ),
+     reminder_agg as (
+       select status, count(*)::int as n
+       from public.reminder_deliveries
+       group by status
+     ),
+     approved_ext as (
+       select distinct on (assumption_type)
+         assumption_type,
+         label,
+         period_start::text as period_start,
+         period_end::text as period_end,
+         value_numeric::text as value_numeric,
+         unit,
+         currency,
+         source_name,
+         source_date::text as source_date
+       from public.external_assumptions
+       where review_status = 'approved' and archived_at is null
+       order by assumption_type, source_date desc, created_at desc
+       limit 12
+     )
+     select
+       coalesce((select json_agg(row_to_json(il)) from income_lines il), '[]'::json) as income_lines,
+       coalesce((select json_agg(row_to_json(cr)) from cost_rows cr), '[]'::json) as cost_models,
+       (select row_to_json(lr) from latest_report lr) as last_report,
+       coalesce((select json_agg(row_to_json(ra)) from reminder_agg ra), '[]'::json) as reminder_counts,
+       coalesce((select json_agg(row_to_json(ae)) from approved_ext ae), '[]'::json) as approved_external,
+       (select to_jsonb(wcm) from public.working_capital_metrics wcm limit 1) as wc_row`;
+
+  const queryPartB = `with open_inv_agg as materialized (
+       select
+         i.direction,
+         coalesce(i.currency, 'TRY') as currency,
+         coalesce(sum(i.gross_amount - i.allocated_amount), 0)::text as total_open,
+         coalesce(sum(i.gross_amount - i.allocated_amount) filter (where i.due_date is not null and i.due_date < current_date), 0)::text as overdue_open,
+         count(*)::int as item_count,
+         count(*) filter (where i.due_date is not null and i.due_date < current_date)::int as overdue_count
+       from public.invoices i
+       where i.status in ('open', 'partial')
+         and i.party_id is not null
+         and i.gross_amount > i.allocated_amount
+       group by i.direction, coalesce(i.currency, 'TRY')
+     ),
+     ar_agg as (
+       select currency, total_open, overdue_open, item_count, overdue_count
+       from open_inv_agg
+       where direction = 'sales'
+     ),
+     ap_agg as (
+       select currency, total_open, overdue_open, item_count, overdue_count
+       from open_inv_agg
+       where direction = 'purchase'
+     ),
+     facility_agg as (
+       select
+         coalesce(currency, 'TRY') as currency,
+         coalesce(sum(limit_amount), 0)::text as limit_sum,
+         coalesce(sum(available_amount), 0)::text as available_sum,
+         coalesce(sum(drawn_amount), 0)::text as drawn_sum
+       from public.credit_facility_utilization
+       where status = 'active'
+       group by coalesce(currency, 'TRY')
+     ),
+     cov_agg as (
+       select
+         count(*) filter (where status = 'active')::int as active_count,
+         count(*) filter (where status = 'active' and last_test_result = 'breached')::int as breached_count
+       from public.covenant_records
+     ),
+     budget_agg as (
+       select
+         count(*) filter (where variance_verdict <> 'not_measured')::int as measured_count,
+         count(*) filter (where variance_verdict in ('over_budget', 'under_target'))::int as over_count,
+         sum(
+           case
+             when variance_verdict = 'not_measured' or variance_amount is null then 0
+             when direction = 'expense' then -variance_amount
+             else variance_amount
+           end
+         ) filter (where currency = 'TRY' and variance_verdict <> 'not_measured')::text as net_variance_try
+       from public.budget_vs_actual
+     ),
+     exc_agg as (
+       select
+         (select count(*)::int from public.approvals where status = 'pending') as pending_approvals,
+         (select count(*)::int from public.bank_transactions where status = 'unmatched') as unmatched_bank_tx,
+         (select count(*)::int from public.control_alerts where status = 'open' and severity = 'critical') as critical_alerts,
+         (select count(*)::int from public.control_alerts where status = 'open') as open_alerts
+     ),
+     fx_exposure as (
+       select
+         currency,
+         net_position_native::text as net_position_native,
+         spot_rate_to_try::text as spot_rate_to_try,
+         net_position_try::text as net_position_try
+       from public.live_fx_exposure_v
+     )
+     select
+       coalesce((select json_agg(row_to_json(ar)) from ar_agg ar), '[]'::json) as ar_rows,
+       coalesce((select json_agg(row_to_json(ap)) from ap_agg ap), '[]'::json) as ap_rows,
+       coalesce((select json_agg(row_to_json(fa)) from facility_agg fa), '[]'::json) as facility_rows,
+       (select row_to_json(ca) from cov_agg ca) as covenant_counts,
+       (select row_to_json(ba) from budget_agg ba) as budget_agg,
+       (select row_to_json(ea) from exc_agg ea) as exception_counts,
+       coalesce((select json_agg(row_to_json(fx)) from fx_exposure fx), '[]'::json) as fx_exposure_rows`;
+
+  try {
+    const [resA, resB] = await Promise.all([laneA.query(queryPartA), laneB.query(queryPartB)]);
+    const rowA = (resA.rows[0] ?? {}) as Record<string, unknown>;
+    const rowB = (resB.rows[0] ?? {}) as Record<string, unknown>;
+    return {
+      incomeLines: (rowA.income_lines as OverviewRawSecondary["incomeLines"] | undefined) ?? [],
+      costModels: (rowA.cost_models as OverviewRawSecondary["costModels"] | undefined) ?? [],
+      lastReport: (rowA.last_report as OverviewRawSecondary["lastReport"] | null) ?? null,
+      reminderCounts:
+        (rowA.reminder_counts as OverviewRawSecondary["reminderCounts"] | undefined) ?? [],
+      approvedExternal:
+        (rowA.approved_external as OverviewRawSecondary["approvedExternal"] | undefined) ?? [],
+      wcRow: (rowA.wc_row as OverviewRawSecondary["wcRow"]) ?? null,
+      arRows: (rowB.ar_rows as OverviewRawSecondary["arRows"]) ?? [],
+      apRows: (rowB.ap_rows as OverviewRawSecondary["apRows"]) ?? [],
+      facilityRows: (rowB.facility_rows as OverviewRawSecondary["facilityRows"]) ?? [],
+      covenantCounts: (rowB.covenant_counts as OverviewRawSecondary["covenantCounts"]) ?? null,
+      budgetAgg: (rowB.budget_agg as OverviewRawSecondary["budgetAgg"]) ?? null,
+      exceptionCounts: (rowB.exception_counts as OverviewRawSecondary["exceptionCounts"]) ?? null,
+      fxExposureRows: (rowB.fx_exposure_rows as OverviewRawSecondary["fxExposureRows"]) ?? [],
+    };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === "42P01" || code === "42703") {
+      return fetchOverviewSecondaryRaw(laneA);
+    }
+    throw err;
+  }
 }
 
 export async function loadOverviewSnapshot(
