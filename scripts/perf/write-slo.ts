@@ -138,7 +138,13 @@ function buildStatementCsv(rows: number): Buffer {
   for (let i = 1; i <= rows; i += 1) {
     const date = trDatePlusDays(STATEMENT_BASE_DATE, i % 720);
     const magnitude = ((i * 37) % 5000) + 50;
-    const amount = (i % 3 === 0 ? magnitude : -magnitude).toFixed(2);
+    // F8.3 — ',37 kuruş' SABİT kesir. `volume.ts` banka hareketleri TAM SAYI tutarlıdır ve
+    // tarihleri `current_date`'e görelidir (son 1095 gün). Tam sayı tutarlı ekstre satırları,
+    // takvim ilerledikçe kanallar arası tekilleştirmenin (tarih + tutar + boş referans)
+    // hacim satırlarıyla çakışmasına yol açıyordu: ÖLÇÜLDÜ 2026-12-12 → 498/500 eklendi,
+    // 2 "duplicate". Kesirli tutar bu çakışmayı saatten bağımsız olarak imkânsız kılar;
+    // ölçülen iş (500 gerçek insert) değişmez.
+    const amount = (i % 3 === 0 ? magnitude + 0.37 : -(magnitude + 0.37)).toFixed(2);
     lines.push(`${date};STAGE10-IMPORT-${i};PERF Karşı Taraf ${1 + (i % 400)};${amount}`);
   }
   return Buffer.from(lines.join("\r\n"), "utf8");
@@ -165,12 +171,29 @@ async function main(): Promise<void> {
   const ownerUrl = requireDisposableOwnerDatabaseUrl("perf:write-slo");
   const dbName = databaseNameFromUrl(ownerUrl) ?? "(okunamadı)";
 
-  // Uygulamanın kendi havuzu HARCANABİLİR hedefe bağlansın. CI'da bağlantı açıkça verilir
-  // (`.env.local` orada yoktur); yerelde canlı runtime kimliğinden YALNIZ veritabanı adı
-  // değiştirilerek türetilir. `pnpm db:app-role:password` ASLA çağrılmaz — o komut rolü
-  // cluster genelinde değiştirip çalışan production örneğini düşürür. Dize yazdırılmaz.
-  process.env.DATABASE_URL = process.env.MAS_APP_DATABASE_URL
-    ?? swapDatabase(readEnvLocal().DATABASE_URL ?? "", dbName);
+  // Uygulamanın kendi havuzu HARCANABİLİR hedefe bağlansın: önce açık MAS_APP_DATABASE_URL veya
+  // DATABASE_URL kullanılır; yalnız ikisi de yoksa .env.local'dan türetilir ve aynı host:port'u
+  // gösterdiği doğrulanır (izole küme testlerinde 127.0.0.1:5432'ye sızma engellenir).
+  // `pnpm db:app-role:password` ASLA çağrılmaz. Dize yazdırılmaz.
+  const explicitAppUrl =
+    process.env.MAS_APP_DATABASE_URL?.trim() ||
+    process.env.DATABASE_URL?.trim() ||
+    "";
+  const resolvedAppUrl = swapDatabase(
+    explicitAppUrl || (readEnvLocal().DATABASE_URL ?? ""),
+    dbName,
+  );
+  {
+    const ownerEp = new URL(ownerUrl);
+    const appEp = new URL(resolvedAppUrl);
+    if (ownerEp.hostname !== appEp.hostname || (ownerEp.port || "5432") !== (appEp.port || "5432")) {
+      throw new Error(
+        "GÜVENLİK DURDURMASI (perf:write-slo): uygulama bağlantısı ile MIGRATION_DATABASE_URL farklı host:port " +
+          "gösteriyor (.env.local canlı 5432 kümesine sızma engellendi). Açık DATABASE_URL veya MAS_APP_DATABASE_URL verin.",
+      );
+    }
+  }
+  process.env.DATABASE_URL = resolvedAppUrl;
   process.env.MIGRATION_DATABASE_URL = ownerUrl;
   delete process.env.MAS_QA_BYPASS_AUTH;
 

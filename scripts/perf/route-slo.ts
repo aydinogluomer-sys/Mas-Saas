@@ -65,6 +65,7 @@ import { hash as argon2Hash } from "@node-rs/argon2";
 import { Pool } from "pg";
 import { portInUse, readEnvLocal, swapDatabase } from "../db/app-url";
 import { databaseNameFromUrl, requireDisposableOwnerDatabaseUrl } from "../db/owner-url";
+import { resolvePgRuntime } from "../db/pg-native";
 import { ensureSystemActor } from "../db/seed-system-actor";
 import { generateVolume } from "./volume";
 
@@ -72,6 +73,8 @@ import { generateVolume } from "./volume";
 
 const PORT = process.env.ROUTE_SLO_PORT ?? "3280";
 const LIVE_PORT = process.env.LIVE_APP_PORT ?? "3000";
+const SKIP_LIVE_PROBE =
+  process.env.ROUTE_SLO_SKIP_LIVE_PROBE === "1" || LIVE_PORT === "0" || LIVE_PORT === "none";
 const DIST_DIR = process.env.ROUTE_SLO_DIST_DIR ?? ".next-stage10-perf";
 const SAMPLES = Math.max(5, Number(process.env.ROUTE_SLO_SAMPLES ?? 12));
 /** Sorgu sayısı deterministik olmalı; bağımsız örneklemler onu doğrular. */
@@ -101,6 +104,12 @@ const SKIP_BUILD = process.env.ROUTE_SLO_SKIP_BUILD === "1";
  * ve bu script açıkça durur (sessizce "0 sorgu" raporlamaz).
  */
 const BASE_URL_OVERRIDE = process.env.ROUTE_SLO_BASE_URL;
+/**
+ * F8.3 — izole ölçüm: harici olarak başlatılmış (ör. `pnpm` kullanılamayan worktree) bir ölçüm
+ * sunucusuna karşı duvar saati de toplansın ve SERT wall-clock kapıları değerlendirilsin.
+ * Trend dosyasına yine YAZILMAZ (yalnız betiğin kendi başlattığı sunucu ölçümü seriye girer).
+ */
+const MEASURE_WALLCLOCK = !BASE_URL_OVERRIDE || process.env.ROUTE_SLO_WALLCLOCK === "1";
 /**
  * Ölçüm sunucusunu ölçüm bittikten sonra AYAKTA bırak.
  *
@@ -373,37 +382,33 @@ async function main(): Promise<void> {
 
   const ownerUrl = requireDisposableOwnerDatabaseUrl("perf:route-slo");
   const dbName = databaseNameFromUrl(ownerUrl) ?? "(okunamadı)";
-  // Uygulama bağlantısı: CI'da açıkça verilir (`.env.local` yoktur), yerelde canlı runtime
-  // kimliğinden YALNIZ veritabanı adı değiştirilerek türetilir. `pnpm db:app-role:password`
-  // ASLA çağrılmaz — o komut rolü cluster genelinde değiştirip canlı örneği düşürür.
-  // Zaten koşan bir sunucuya ölçüm yapılıyorsa bu dizeye hiç ihtiyaç yoktur.
+  // Uygulama bağlantısı: önce açık MAS_APP_DATABASE_URL veya DATABASE_URL kullanılır; yalnız ikisi
+  // de yoksa .env.local'dan yalnız veritabanı adı değiştirilerek türetilir ve aynı host:port'u
+  // gösterdiği doğrulanır (izole küme testlerinde 127.0.0.1:5432'ye sızma engellenir).
+  // `pnpm db:app-role:password` ASLA çağrılmaz — o komut rolü cluster genelinde değiştirir.
+  const explicitAppUrl =
+    process.env.MAS_APP_DATABASE_URL?.trim() ||
+    process.env.DATABASE_URL?.trim() ||
+    "";
   const appUrlBase = BASE_URL_OVERRIDE
     ? ""
-    : process.env.MAS_APP_DATABASE_URL ?? swapDatabase(readEnvLocal().DATABASE_URL ?? "", dbName);
-  /**
-   * ÖLÇÜM SUNUCUSUNUN BAĞLANTILARINDA paralel sorgu işçileri kapatılır.
-   *
-   * NEDEN. Bu makinedeki `mas-radar-pg` konteyneri Docker varsayılanı 64 MB `/dev/shm` ile
-   * koşuyor (`docker inspect … .HostConfig.ShmSize` = 67108864). Gerçekçi hacimde paralel
-   * planlar paylaşımlı bellek segmentini büyütemiyor ve sorgular SQLSTATE 53100 ("could not
-   * resize shared memory segment") ile düşüyor; sayfa Next'in hata kabuğuna dönüşüyor.
-   * ÖLÇÜLDÜ: tek bir koşunun sunucu log'unda 36 adet 53100.
-   *
-   * NEDEN KONTEYNER DÜZELTİLMİYOR. `shm_size` ancak konteyner YENİDEN OLUŞTURULARAK
-   * değiştirilir ve bu konteyner port 3000'deki CANLI production örneğinin veritabanını da
-   * barındırıyor. Bu kapı kimsenin sürecini düşürmez.
-   *
-   * NEDEN `alter database` DEĞİL. O, `mas_radar_perf_verify`i kalıcı olarak değiştirir ve
-   * `perf:gate` de aynı hedefi kullanır. Bağlantı dizesindeki `options` YALNIZ bu sürecin
-   * bağlantılarını etkiler; ne veritabanı ne canlı örnek değişir.
-   *
-   * BU BİR DÜZELTME DEĞİL, ÖLÇÜM ŞARTIDIR ve kanıt dosyasında P1 olarak yazılıdır: production
-   * konteyneri `shm_size` ≥ 256 MB ile koşmalıdır. Paralellik kapalı ölçüm KARAMSAR taraftadır
-   * (daha yavaş), yani raporlanan süreler iyimser değildir.
-   */
+    : swapDatabase(explicitAppUrl || (readEnvLocal().DATABASE_URL ?? ""), dbName);
+  if (appUrlBase !== "") {
+    const ownerEp = new URL(ownerUrl);
+    const appEp = new URL(appUrlBase);
+    if (ownerEp.hostname !== appEp.hostname || (ownerEp.port || "5432") !== (appEp.port || "5432")) {
+      throw new Error(
+        "GÜVENLİK DURDURMASI (perf:route-slo): uygulama bağlantısı ile MIGRATION_DATABASE_URL farklı host:port " +
+          "gösteriyor (.env.local canlı 5432 kümesine sızma engellendi). Açık DATABASE_URL veya MAS_APP_DATABASE_URL verin.",
+      );
+    }
+  }
+  const useDockerShmMitigation =
+    process.env.ROUTE_SLO_SHM_MITIGATION === "1" ||
+    (process.env.ROUTE_SLO_SHM_MITIGATION !== "0" && resolvePgRuntime(process.env) === "docker");
   const SHM_MITIGATION = "options=-c%20max_parallel_workers_per_gather%3D0";
-  const appUrl = appUrlBase === ""
-    ? ""
+  const appUrl = appUrlBase === "" || !useDockerShmMitigation
+    ? appUrlBase
     : appUrlBase + (appUrlBase.includes("?") ? "&" : "?") + SHM_MITIGATION;
 
   const machine = {
@@ -418,7 +423,9 @@ async function main(): Promise<void> {
     `RAM ${machine.totalMemGb} GB (ölçüm başında boş: ${machine.freeMemGbAtStart} GB)`);
   console.log(`Hedef veritabanı: ${dbName} (HARCANABİLİR) · ölçüm portu: ${PORT}`);
 
-  const liveBefore = await fetchText(`http://127.0.0.1:${LIVE_PORT}/health`);
+  const liveBefore = SKIP_LIVE_PROBE
+    ? "atlandı (izole ölçüm modu — canlı porta 0 bağlantı)"
+    : await fetchText(`http://127.0.0.1:${LIVE_PORT}/health`);
   console.log(`Canlı örnek (port ${LIVE_PORT}) ölçüm öncesi: ${liveBefore}`);
 
   if (!BASE_URL_OVERRIDE && await portInUse(PORT)) {
@@ -566,13 +573,13 @@ async function main(): Promise<void> {
         seen.rows[0].n === 1, "last_seen_at dolu", `${seen.rows[0].n} satır`);
 
       /* ── 4) zamanlama turu ───────────────────────────────────────────────────────── */
-      step(BASE_URL_OVERRIDE
+      step(!MEASURE_WALLCLOCK
         ? "4/5 zamanlama turu ATLANDI — CI modunda duvar saati toplanmaz"
         : `4/5 zamanlama turu (rota başına ${SAMPLES} örneklem)`);
       const timing = new Map<string, Sample[]>();
       for (const route of ROUTES) {
         const samples: Sample[] = [];
-        if (!BASE_URL_OVERRIDE) {
+        if (MEASURE_WALLCLOCK) {
           for (let i = 0; i < SAMPLES; i += 1) samples.push(await measureOnce(`${base}${route.href}`, cookie));
           console.log(`  ${route.href.padEnd(20)} medyan TTFB ${r1(median(samples.map((s) => s.ttfbMs)))} ms · ` +
             `medyan toplam ${r1(median(samples.map((s) => s.totalMs)))} ms`);
@@ -676,7 +683,7 @@ async function main(): Promise<void> {
           `${r.steadyQueryCounts.length} örneklemde aynı sayı`,
           `${r.steadyQueryCounts.join("/")} (ısınma ${r.warmupQueryCount} hariç)`);
       }
-      if (!BASE_URL_OVERRIDE) {
+      if (MEASURE_WALLCLOCK) {
         for (const r of results) {
           record(`${r.route}: felaket tavanı altında (< ${CATASTROPHE_MS} ms)`,
             r.totalMax! < CATASTROPHE_MS, `< ${CATASTROPHE_MS} ms`, `${r.totalMax} ms (en kötü örneklem)`);
@@ -713,7 +720,9 @@ ROUTE_SLO_KEEP_SERVER=1 — ölçüm sunucusu AYAKTA bırakıldı: ` +
 
     /* ── kanıt dosyaları ─────────────────────────────────────────────────────────────── */
     const freeMemGbAtEnd = r1(os.freemem() / 1024 ** 3);
-    const liveAfter = await fetchText(`http://127.0.0.1:${LIVE_PORT}/health`);
+    const liveAfter = SKIP_LIVE_PROBE
+      ? "atlandı (izole ölçüm modu — canlı porta 0 bağlantı)"
+      : await fetchText(`http://127.0.0.1:${LIVE_PORT}/health`);
     console.log(`\nCanlı örnek (port ${LIVE_PORT}) ölçüm sonrası: ${liveAfter}`);
 
     const payload = {

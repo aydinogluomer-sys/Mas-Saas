@@ -1417,6 +1417,14 @@ async function syncInstanceSettlementArtifactsWithClient(
   try {
     await client.query("savepoint sp_pi_settle_bridge");
 
+    const explicitAccountId = input.cashAccountId?.trim() || null;
+    // UUID biçiminde olmayan açık hesap ön-okumaya verilmez; eski sorgu kendi hatasını üretir.
+    const prefetchExplicitAccountId =
+      explicitAccountId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(explicitAccountId)
+        ? explicitAccountId
+        : null;
+
     const metaRes = await client.query<{
       id: string;
       payment_id: string | null;
@@ -1432,6 +1440,25 @@ async function syncInstanceSettlementArtifactsWithClient(
       department_id: string | null;
       linked_invoice_id: string | null;
       tdhp_expense_code: string | null;
+      /*
+       * F8.3 · DEC-F04-12 yazma sorgu bütçesi (≤ 30). Aşağıdaki alanlar eskiden ayrı
+       * gidiş-dönüşlerle okunuyordu (aday kasa/banka hesabı + aktif TDHP gider hesabı).
+       * Aynı satırdan, aynı filtrelerle ön-okunurlar; iş sonucu değişmez. Alan yoksa
+       * (`undefined`: sahte istemci / eski şekil) eski sorgu birebir çalışır.
+       */
+      f83_prefetched?: boolean;
+      expense_code_norm?: string | null;
+      active_expense_code?: string | null;
+      cand_account_id?: string | null;
+      cand_account_name?: string | null;
+      cand_account_type?: string | null;
+      cand_account_currency?: string | null;
+      cand_has_bank_account?: boolean | null;
+      fb_account_id?: string | null;
+      fb_account_name?: string | null;
+      fb_account_type?: string | null;
+      fb_account_currency?: string | null;
+      fb_has_bank_account?: boolean | null;
     }>(
       `select i.id::text as id,
               i.payment_id::text as payment_id,
@@ -1446,12 +1473,55 @@ async function syncInstanceSettlementArtifactsWithClient(
               p.project_id::text as project_id,
               p.department_id::text as department_id,
               i.linked_invoice_id::text as linked_invoice_id,
-              coalesce(p.tdhp_expense_code, '770') as tdhp_expense_code
+              coalesce(p.tdhp_expense_code, '770') as tdhp_expense_code,
+              true as f83_prefetched,
+              coalesce(nullif(btrim(coalesce(p.tdhp_expense_code, '770')), ''), '770') as expense_code_norm,
+              (select ma.code
+                 from public.management_accounts ma
+                where ma.code = coalesce(nullif(btrim(coalesce(p.tdhp_expense_code, '770')), ''), '770')
+                  and ma.is_active = true
+                limit 1) as active_expense_code,
+              cand.id as cand_account_id,
+              cand.name as cand_account_name,
+              cand.account_type as cand_account_type,
+              cand.currency as cand_account_currency,
+              cand.has_bank_account as cand_has_bank_account,
+              fb.id as fb_account_id,
+              fb.name as fb_account_name,
+              fb.account_type as fb_account_type,
+              fb.currency as fb_account_currency,
+              fb.has_bank_account as fb_has_bank_account
          from public.payment_instances i
          left join public.payments p on p.id = i.payment_id
+         left join lateral (
+           select ca.id::text as id,
+                  ca.name,
+                  ca.account_type,
+                  ca.currency,
+                  (ba.cash_account_id is not null) as has_bank_account
+             from public.cash_accounts ca
+             left join public.bank_accounts ba on ba.cash_account_id = ca.id
+            where ca.id = coalesce($2::uuid, i.paid_from_account_id, p.cash_account_id)
+              and ca.is_active = true
+            limit 1
+         ) cand on true
+         left join lateral (
+           select ca.id::text as id,
+                  ca.name,
+                  ca.account_type,
+                  ca.currency,
+                  (ba.cash_account_id is not null) as has_bank_account
+             from public.cash_accounts ca
+             left join public.bank_accounts ba on ba.cash_account_id = ca.id
+            where ca.is_active = true
+              and ca.currency = coalesce(i.currency, p.currency, 'TRY')
+              and ca.account_type in ('bank_account', 'cash')
+            order by (ba.cash_account_id is not null) desc, ca.created_at asc
+            limit 1
+         ) fb on true
         where i.id = $1
         limit 1`,
-      [input.instanceId],
+      [input.instanceId, prefetchExplicitAccountId],
     );
     if (metaRes.rowCount !== 1) {
       await client.query("release savepoint sp_pi_settle_bridge");
@@ -1462,9 +1532,13 @@ async function syncInstanceSettlementArtifactsWithClient(
     const linkedInvoiceId = meta.linked_invoice_id;
     const tdhpExpenseCode = (meta.tdhp_expense_code ?? "770").trim() || "770";
 
-    const explicitAccountId = input.cashAccountId?.trim() || null;
     const candidateAccountId =
       explicitAccountId ?? meta.paid_from_account_id ?? meta.template_cash_account_id ?? null;
+    // Ön-okuma yalnız aday kimliği SQL'deki `coalesce` ile birebir aynıysa kullanılır.
+    const canUsePrefetchedAccount =
+      meta.f83_prefetched === true &&
+      meta.cand_account_id !== undefined &&
+      (explicitAccountId === null || explicitAccountId === prefetchExplicitAccountId);
 
     let resolvedAccount: {
       id: string;
@@ -1475,40 +1549,63 @@ async function syncInstanceSettlementArtifactsWithClient(
     } | null = null;
 
     if (candidateAccountId) {
-      const accRes = await client.query<{
+      type CandidateAccountRow = {
         id: string;
         name: string;
         account_type: string;
         currency: string;
         has_bank_account: boolean;
-      }>(
-        `select ca.id::text as id,
-                ca.name,
-                ca.account_type,
-                ca.currency,
-                (ba.cash_account_id is not null) as has_bank_account
-           from public.cash_accounts ca
-           left join public.bank_accounts ba on ba.cash_account_id = ca.id
-          where ca.id = $1
-            and ca.is_active = true
-          limit 1`,
-        [candidateAccountId],
-      );
-      if (accRes.rowCount === 1) {
-        if (accRes.rows[0].currency !== meta.currency) {
+      };
+      const accRows: CandidateAccountRow[] = canUsePrefetchedAccount
+        ? meta.cand_account_id
+          ? [{
+              id: meta.cand_account_id,
+              name: String(meta.cand_account_name ?? ""),
+              account_type: String(meta.cand_account_type ?? ""),
+              currency: String(meta.cand_account_currency ?? ""),
+              has_bank_account: meta.cand_has_bank_account === true,
+            }]
+          : []
+        : (
+            await client.query<CandidateAccountRow>(
+              `select ca.id::text as id,
+                      ca.name,
+                      ca.account_type,
+                      ca.currency,
+                      (ba.cash_account_id is not null) as has_bank_account
+                 from public.cash_accounts ca
+                 left join public.bank_accounts ba on ba.cash_account_id = ca.id
+                where ca.id = $1
+                  and ca.is_active = true
+                limit 1`,
+              [candidateAccountId],
+            )
+          ).rows;
+      if (accRows.length === 1) {
+        if (accRows[0].currency !== meta.currency) {
           if (explicitAccountId) {
             throw new DomainError(
               "VALIDATION",
-              `Seçilen kasa/banka hesabı döviz cinsi (${accRes.rows[0].currency}) ödeme döviz cinsi (${meta.currency}) ile uyuşmuyor.`,
+              `Seçilen kasa/banka hesabı döviz cinsi (${accRows[0].currency}) ödeme döviz cinsi (${meta.currency}) ile uyuşmuyor.`,
             );
           }
         } else {
-          resolvedAccount = accRes.rows[0];
+          resolvedAccount = accRows[0];
         }
       }
     }
 
-    if (!resolvedAccount) {
+    if (!resolvedAccount && meta.f83_prefetched === true && meta.fb_account_id !== undefined) {
+      if (meta.fb_account_id) {
+        resolvedAccount = {
+          id: meta.fb_account_id,
+          name: String(meta.fb_account_name ?? ""),
+          account_type: String(meta.fb_account_type ?? ""),
+          currency: String(meta.fb_account_currency ?? ""),
+          has_bank_account: meta.fb_has_bank_account === true,
+        };
+      }
+    } else if (!resolvedAccount) {
       const fallbackRes = await client.query<{
         id: string;
         name: string;
@@ -1617,6 +1714,12 @@ async function syncInstanceSettlementArtifactsWithClient(
         counterCode = linkedInvoiceId || meta.provider_party_id ? "120" : "600";
       } else if (linkedInvoiceId) {
         counterCode = "320";
+      } else if (
+        meta.f83_prefetched === true &&
+        meta.active_expense_code !== undefined &&
+        meta.expense_code_norm === tdhpExpenseCode
+      ) {
+        counterCode = meta.active_expense_code ?? "770";
       } else {
         const checkAcc = await client.query<{ code: string }>(
           `select code from public.management_accounts where code = $1 and is_active = true limit 1`,
@@ -1682,28 +1785,34 @@ async function syncInstanceSettlementArtifactsWithClient(
       journalEntryId = posted.entryId;
     }
 
-    if (resolvedAccount) {
-      await client.query(
-        `update public.payment_instances set paid_from_account_id = $2 where id = $1`,
-        [input.instanceId, resolvedAccount.id],
-      );
-    }
+    // F8.3: hesap bağlantısı ve 0119 bağlantıları TEK update'te yazılır (önceden iki ayrı
+    // update). 0119 kolonları yoksa savepoint geri alınır ve yalnız hesap bağlantısı eski
+    // biçimiyle yazılır — sonuç satırı birebir aynıdır.
+    let accountLinkWritten = false;
     if (bankTransactionId || journalEntryId) {
       try {
         await client.query("savepoint sp_pi_0119_write");
         await client.query(
           `update public.payment_instances
-              set bank_transaction_id = coalesce($2::uuid, bank_transaction_id),
+              set paid_from_account_id = coalesce($4::uuid, paid_from_account_id),
+                  bank_transaction_id = coalesce($2::uuid, bank_transaction_id),
                   journal_entry_id = coalesce($3::uuid, journal_entry_id)
             where id = $1`,
-          [input.instanceId, bankTransactionId, journalEntryId],
+          [input.instanceId, bankTransactionId, journalEntryId, resolvedAccount?.id ?? null],
         );
         await client.query("release savepoint sp_pi_0119_write");
+        accountLinkWritten = true;
       } catch (err) {
         await client.query("rollback to savepoint sp_pi_0119_write").catch(() => undefined);
         await client.query("release savepoint sp_pi_0119_write").catch(() => undefined);
         if (!isMissingSchemaError(err)) throw err;
       }
+    }
+    if (resolvedAccount && !accountLinkWritten) {
+      await client.query(
+        `update public.payment_instances set paid_from_account_id = $2 where id = $1`,
+        [input.instanceId, resolvedAccount.id],
+      );
     }
 
     await client.query("release savepoint sp_pi_settle_bridge");

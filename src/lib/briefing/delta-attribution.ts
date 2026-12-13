@@ -824,8 +824,8 @@ export async function loadOvernightDeltaAttribution(
             left join lateral (
               select sum(bt.amount) as net_tx
                 from public.bank_transactions bt
-                left join public.bank_accounts ba on ba.cash_account_id = bt.bank_account_id
-               where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)
+                -- F8.3: bank_accounts PK = cash_account_id; eski OR + left join birebir bu filtreye denk
+               where bt.bank_account_id = ca.id
                  and bt.status <> 'ignored'
                  and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
                  and bt.txn_date <= $2::date
@@ -843,8 +843,8 @@ export async function loadOvernightDeltaAttribution(
             left join lateral (
               select sum(bt.amount) as net_tx
                 from public.bank_transactions bt
-                left join public.bank_accounts ba on ba.cash_account_id = bt.bank_account_id
-               where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)
+                -- F8.3: bank_accounts PK = cash_account_id; eski OR + left join birebir bu filtreye denk
+               where bt.bank_account_id = ca.id
                  and bt.status <> 'ignored'
                  and coalesce(bt.transaction_kind, 'standard') <> 'own_transfer'
                  and bt.txn_date <= $2::date

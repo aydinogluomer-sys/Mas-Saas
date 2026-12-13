@@ -1,0 +1,945 @@
+{
+  "feature": "F8.3",
+  "title": "Performans — gerçekçi hacim, ilk açılış, yoğun liste/grafik, export, worker, DB planı, bellek, sorgu sayısı, Windows davranışı",
+  "base_sha": "6ee4c8d",
+  "branch_base": "release/production-readiness-2026-11-28",
+  "data_class": "DISPOSABLE_SYNTHETIC",
+  "status": "FAIL",
+  "status_note": "Deterministik kapılar (perf:gate 14/14, perf:write-slo 8/8, import:bench:v2 PASS, perf:route-slo CI modu sorgu muhasebesi 34/34 + duvar saatli koşuda deterministik kontrollerin tamamı, F8.3 testi 13/13, phase01..10 113/117 içinde F8.3 ile ilgisiz 4 taban hatası hariç) GEÇTİ. DEC-F04-12 duvar saati SLO'su (toplam medyan ≤ 2000 ms, en yavaş SQL ≤ 250 ms, felaket < 8000 ms) 8 GB Windows referansında 4 rotada toplam medyan ve 8 rotada en yavaş SQL eşiğinde KALDI (53/66). Kart bu nedenle FAIL; kalan darboğazlar residual olarak ayrı karta devredilir.",
+  "environment": {
+    "isolation": "Worktree scratch dizininde geçici PostgreSQL 16.14 kümesi (initdb, -F YOK, fsync açık), 127.0.0.1:55483; uygulama ölçüm sunucusu 127.0.0.1:3280. 127.0.0.1:5432/mas_radar_dev ve canlı port 3000'e 0 bağlantı (route-slo ROUTE_SLO_SKIP_LIVE_PROBE=1, LIVE_APP_PORT=none).",
+    "databases": ["mas_radar_perf_verify", "mas_radar_write_slo_verify", "mas_radar_route_slo_verify", "mas_radar_f83_verify"],
+    "bootstrap": "scripts/db/local-bootstrap.sql + scripts/db/migrate.ts → schema_migrations 125|0125 (her DB), supabase/seed.sql, seed-system-actor, set-app-role-password (yalnız izole küme), VACUUM ANALYZE",
+    "postgres": "PostgreSQL 16.14, compiled by Visual C++ build 1944, 64-bit",
+    "reference_hardware": {
+      "os": "Microsoft Windows 11 Home Single Language 10.0.26300",
+      "cpu": "Intel(R) Core(TM) i5-8265U CPU @ 1.60GHz — 4 çekirdek / 8 mantıksal",
+      "ram_gb": 7.9,
+      "free_ram_at_start_gb": "0.7–1.0 (makinede canlı örnek ve diğer süreçler koşuyor)",
+      "disk": "NVMe WDC PC SN520 SDA, SSD, 238 GB",
+      "node": "v26.3.0",
+      "next": "15.5.29 (production build, distDir .next-stage10-perf)"
+    }
+  },
+  "changes": [
+    {
+      "path": "scripts/perf/route-slo.ts",
+      "summary": "Açık MAS_APP_DATABASE_URL/DATABASE_URL `.env.local`'dan önce; uygulama ve owner bağlantısı farklı host:port gösterirse GÜVENLİK DURDURMASI. Docker shm azaltımı yalnız MAS_PG_RUNTIME=docker iken. ROUTE_SLO_SKIP_LIVE_PROBE=1 → canlı porta 0 bağlantı. ROUTE_SLO_WALLCLOCK=1 → harici başlatılmış ölçüm sunucusunda duvar saati ve SERT wall-clock kapıları (trend dosyasına yazmadan)."
+    },
+    {
+      "path": "scripts/perf/write-slo.ts",
+      "summary": "Aynı bağlantı önceliği + host:port guard. Ekstre fixture'ı ',37 kuruş' kesirli tutar: volume.ts tam sayı tutarlı ve current_date'e göreli hareketleriyle kanallar arası tekilleştirme çakışması saatten bağımsız olarak imkânsız (önce: 498/500, 2 'duplicate')."
+    },
+    {
+      "path": "src/app/api/perf-probe/route.ts",
+      "summary": "Oturumlu ama /system/diagnostics yetkisi olmayan roller (kiosk_operator, viewer, finance_operator, finance_approver, finance_manager) → 403 forbidden, armProbe'dan ÖNCE. production fail-closed 404 ve oturumsuz 401 korunur."
+    },
+    {
+      "path": "src/lib/radar/engine.ts",
+      "summary": "Ödeme kapama köprüsü (markInstancePaid/Partial): aday kasa/banka hesabı, yedek hesap ve aktif TDHP gider hesabı meta sorgusunda ön-okunur; paid_from_account_id + 0119 bağlantıları tek update. Alan yoksa eski sorgu birebir çalışır. markInstancePaid: 33 → 29/30 sorgu (DEC-F04-12 ≤ 30), medyan 46.6 → 19.7 ms. İş sonucu değişmez (sahte istemci paritesi + gerçek DB write-slo)."
+    },
+    {
+      "path": "src/lib/briefing/delta-attribution.ts, src/lib/reports/engine.ts, src/lib/reports/board-pack.ts",
+      "summary": "Hesap bakiyesi alt sorgusu: `left join bank_accounts ba ... where (bt.bank_account_id = ca.id or ba.cash_account_id = ca.id)` → `where bt.bank_account_id = ca.id`. bank_accounts PK = cash_account_id olduğundan join satır çoğaltamaz ve ikinci koşul birinciye denk; OR indeks kullanımını engelliyordu. /insights/briefing toplam DB süresi 20.2 s → 12.3 s, en yavaş tekil SQL 10.9 s → 4.1 s. Hesap başına kuruş paritesi 0 fark (F8.3 testi)."
+    },
+    {
+      "path": "tests/perf/f83-performance-and-slo.test.ts",
+      "summary": "Yeni: 13 test (saf 9 + harcanabilir PG 4)."
+    }
+  ],
+  "checks": [
+    { "command": "node --import tsx scripts/perf/perf-gate.ts (MIGRATION_DATABASE_URL=…:55483/mas_radar_perf_verify)", "exit": 0, "assertions": "14/14", "evidence": "plan Index Scan/Bitmap Heap Scan 4 seçici sorguda; sıcak SQL p95 0.2–0.7 ms; gereksiz indeks 0; indekssiz FK 110 ≤ 115" },
+    { "command": "node --import tsx scripts/perf/write-slo.ts", "exit": 0, "assertions": "8/8 SERT", "evidence": "ilk koşu (değişiklik öncesi) 6/8 FAIL: 498/500 satır + markInstancePaid 33 sorgu; düzeltme sonrası 500/500, 29 sorgu" },
+    { "command": "node --expose-gc --import tsx scripts/import/bench-v2-parser.ts", "exit": 0, "assertions": "sloGate PASS", "evidence": "10k p50 370 / p95 436 ms; 50k p50 1800 / p95 2269 ms; ölçek oranı 0.97; heap +46.4 MB; rss 435 MB" },
+    { "command": "node --import tsx scripts/perf/route-slo.ts (ROUTE_SLO_BASE_URL=http://127.0.0.1:3280, CI modu)", "exit": 0, "assertions": "34/34", "evidence": "8 rota 200 + workspace-content; query_count tavanı ≤ 45 ve N+1 dedektörü (kararlı örneklemler eşit)" },
+    { "command": "node --import tsx scripts/perf/route-slo.ts (ROUTE_SLO_WALLCLOCK=1, 12 örneklem)", "exit": 1, "assertions": "53/66", "evidence": "13 FAIL — yalnız duvar saati/en yavaş SQL eşikleri; deterministik kontrollerin tamamı PASS" },
+    { "command": "vitest run tests/perf/f83-performance-and-slo.test.ts (DB: mas_radar_f83_verify)", "exit": 0, "assertions": "13/13", "evidence": "test-results/f83-performance/measurements.json (bu dosyaya aktarıldı)" },
+    { "command": "vitest run tests/perf/phase01..phase10 + tests/security/write-gates.test.ts + src/lib/radar", "exit": 1, "assertions": "113/117", "evidence": "4 FAIL F8.3 dışı dosyalarda ve taban 6ee4c8d'de mevcut: write-gates (payments/runs/[runId]/export GET requireApiSession yok; run-second-operator-drill.ts runAsUser; telegram/assistant.ts @/lib/money), phase08 (system/audit PaginationBar)" },
+    { "command": "vitest run (değişen modülleri içe aktaran 23 test dosyası + src/lib/radar, DB'siz — CI eşdeğeri)", "exit": 1, "assertions": "21/24 dosya PASS", "evidence": "3 FAIL (golden-fixture FIN-CHK-03, mandatory-16 Scenario 12, wave6 F-57) değişiklikler stash'lenmiş tabanda da AYNI şekilde FAIL — F8.3 kaynaklı değil" },
+    { "command": "vitest run tests/finance/f31-payment-radar-and-g03.test.ts (taze izole DB mas_radar_f83c_verify)", "exit": 0, "assertions": "dosya PASS", "evidence": "paylaşılan DB'de diğer dosyalardan sonra koşulduğunda görülen [10000,22000] sapması taze DB'de oluşmadı (sıra/kirli veri artefaktı); kısmi ödeme köprüsü değişmedi" },
+    { "command": "vitest run tests/reports/f62-reports-briefing-and-tasks.test.ts", "exit": 1, "assertions": "4 FAIL", "evidence": "tabanda (stash) da aynı 4 FAIL (legal_entities ↔ approvals FK) — F8.3 kaynaklı değil" },
+    { "command": "next build (MAS_NEXT_DIST_DIR=.next-stage10-perf)", "exit": 0, "assertions": "derleme", "evidence": "368.7 s ilk / 208.5 s ikinci; tsconfig.json build sonrası birebir geri yazıldı" },
+    { "command": "testsprite", "exit": null, "assertions": "NOT_RUN", "evidence": "Plan §2.6: finans verili yerel host dış test hizmetine açılmaz; herkese açık hedef yok." }
+  ],
+  "measurements": {
+    "perf_gate": {
+      "volume": { "bank_transactions": 60000, "checks": 6000, "invoices": 24000, "payment_instances": 12024 },
+      "selective_queries": [
+        { "label": "vadesi yaklaşan ödeme kalemleri", "plan": "Index Scan", "ms": 0.4, "warm_p95_ms": 0.6 },
+        { "label": "açık faturalar", "plan": "Bitmap Heap Scan", "ms": 0.4, "warm_p95_ms": 0.4 },
+        { "label": "son 7 gün banka hareketleri", "plan": "Index Scan", "ms": 0.5, "warm_p95_ms": 0.7 },
+        { "label": "yaklaşan çekler", "plan": "Index Scan", "ms": 0.0, "warm_p95_ms": 0.2 }
+      ],
+      "redundant_indexes": 0,
+      "unindexed_fk": { "measured": 110, "baseline_ceiling": 115, "note": "0125_perf_fk_covering_indexes.sql ile tavanın altında; yeni migration GEREKMEDİ" }
+    },
+    "write_slo": {
+      "bulk_import_bank_statement": { "rows": 500, "inserted": 500, "duplicates": 0, "median_ms": 2860.6, "max_ms": 3521.5, "queries": 1014, "rows_per_sec_median": 174.8 },
+      "background_job_generate_month_cold": { "median_ms": 981.9, "max_ms": 1056.1, "queries": 1343, "created_instances": 334 },
+      "background_job_ensure_window_steady": { "median_ms": 9788.9, "max_ms": 10019.4, "queries": 10235 },
+      "representative_write_mark_paid": { "median_ms": 19.7, "max_ms": 80.2, "queries": 29, "before_fix": { "median_ms": 46.6, "queries": 33 } }
+    },
+    "import_bench_v2": {
+      "10k": { "p50_ms": 370, "p95_ms": 436, "us_per_row": 37, "heap_delta_mb": 37.9, "peak_rss_mb": 214.9 },
+      "50k": { "p50_ms": 1800, "p95_ms": 2269, "us_per_row": 36, "heap_delta_mb": 46.4, "peak_rss_mb": 435 },
+      "scale_ratio_50k_to_10k": 0.97,
+      "limits": { "max_bytes": 52428800, "max_rows": 100000, "over_row_limit_detected": true }
+    },
+    "route_slo_wallclock": {
+      "samples_per_route": 12,
+      "volume": { "bank_transactions": 60000, "checks": 6000, "invoices": 24000, "payment_instances": 19372 },
+      "routes": [
+        { "route": "/overview", "cold_ms": 7504.9, "ttfb_p50": 47, "ttfb_p95": 66.2, "total_p50": 5499.9, "total_p95": 6378.4, "query_count": 7, "db_ms": 3986.5, "slowest_sql_ms": 3188.2, "slowest_shape": "with income_lines as (…)" },
+        { "route": "/radar", "cold_ms": 1779.6, "ttfb_p50": 40.4, "ttfb_p95": 50.1, "total_p50": 1210.7, "total_p95": 1284.7, "query_count": 11, "db_ms": 2867.1, "slowest_sql_ms": 1257.2, "slowest_shape": "with raw_targets as (…)" },
+        { "route": "/cashflow", "cold_ms": 3974.3, "ttfb_p50": 41.9, "ttfb_p95": 88, "total_p50": 3901.3, "total_p95": 4336.9, "query_count": 9, "db_ms": 2962.3, "slowest_sql_ms": 3133.2, "slowest_shape": "select to_char(date_trunc(?, txn_date), ?) as ym …" },
+        { "route": "/payments", "cold_ms": 1161.4, "ttfb_p50": 42.1, "ttfb_p95": 67.2, "total_p50": 1298.9, "total_p95": 1567.7, "query_count": 11, "db_ms": 2584.9, "slowest_sql_ms": 1133.4, "slowest_shape": "with raw_targets as (…)" },
+        { "route": "/finance/bank", "cold_ms": 4311.4, "ttfb_p50": 35.7, "ttfb_p95": 66.6, "total_p50": 3956.2, "total_p95": 4403.2, "query_count": 11, "db_ms": 3377.5, "slowest_sql_ms": 2160, "slowest_shape": "select s.bank_account_id::text, s.account_name, …" },
+        { "route": "/finance/invoices", "cold_ms": 2001.9, "ttfb_p50": 38.3, "ttfb_p95": 42.3, "total_p50": 1854.7, "total_p95": 1997.9, "query_count": 43, "db_ms": 3534.4, "slowest_sql_ms": 1606.3, "slowest_shape": "select d.invoice_id::text, d.other_invoice_id::text, …" },
+        { "route": "/data/quality", "cold_ms": 1988.8, "ttfb_p50": 37.3, "ttfb_p95": 41.6, "total_p50": 1726.8, "total_p95": 1822.9, "query_count": 20, "db_ms": 2183, "slowest_sql_ms": 1679.9, "slowest_shape": "with acct_balances as (…)" },
+        { "route": "/insights/briefing", "cold_ms": 14928.7, "ttfb_p50": 30.3, "ttfb_p95": 39.3, "total_p50": 12410.3, "total_p95": 14056.1, "query_count": 26, "db_ms": 12338.1, "slowest_sql_ms": 4134.3, "slowest_shape": "select check_code, title, default_severity, …", "before_fix": { "cold_ms": 25014.2, "db_ms": 20209.7, "slowest_sql_ms": 10868.7, "slowest_shape": "select (select count(*)::int from public.bank_transactions bt …) as bank_tx_count, … account_balances …" } }
+      ]
+    },
+    "f83_test": {
+  "machine": {
+    "platform": "Windows_NT 10.0.26300 (win32/x64)",
+    "cpu": "Intel(R) Core(TM) i5-8265U CPU @ 1.60GHz",
+    "logicalCores": 8,
+    "totalMemGb": 7.9,
+    "node": "v26.3.0"
+  },
+  "v2Parse": {
+    "mode": "17_sheets_200_cols (16 çekirdek + 17_KREDI_LIMITLERI)",
+    "scale": 40,
+    "bytes": 64580,
+    "sheets": 17,
+    "dataRows": 874,
+    "buildMs": 201.4,
+    "n": 5,
+    "p50Ms": 91.1,
+    "p95Ms": 136.4,
+    "maxMs": 136.4,
+    "heapDeltaMB": 25.8,
+    "peakRssMB": 173.3
+  },
+  "writtenAt": "2026-12-12T14:12:15.855Z",
+  "export": {
+    "rows": 24000,
+    "csv": {
+      "n": 5,
+      "p50Ms": 39,
+      "p95Ms": 48.6,
+      "maxMs": 48.6,
+      "bytes": 1465703
+    },
+    "xlsx": {
+      "n": 3,
+      "p50Ms": 1837.9,
+      "p95Ms": 1879.1,
+      "maxMs": 1879.1,
+      "bytes": 871281
+    },
+    "kurusTotal": "118660581807",
+    "kurusDiffCsv": "0",
+    "kurusDiffXlsx": "0",
+    "blankRowsPreserved": 247,
+    "heapDeltaMB": 198.8,
+    "peakRssMB": 546.2
+  },
+  "settlementBridge_fallback": {
+    "legacyQueries": 32,
+    "optimizedQueries": 30,
+    "saved": 2,
+    "kurusDiff": "0"
+  },
+  "settlementBridge_candidate": {
+    "legacyQueries": 32,
+    "optimizedQueries": 30,
+    "saved": 2,
+    "kurusDiff": "0"
+  },
+  "v2PreviewCommitRecompute": {
+    "scale": 40,
+    "bytes": 64580,
+    "sheets": 17,
+    "rowsStaged": 874,
+    "rowsMapped": 871,
+    "rowsNeedsReview": 3,
+    "rowsRejected": 0,
+    "zeroSilentLossFormula": "874 = 871 + 3 + 0 + 0 + 0",
+    "previewMs": 1290.7,
+    "commitMs": 7069.8,
+    "recomputeMs": 11649.4,
+    "recomputeStatus": "all_succeeded",
+    "invoices": 160,
+    "invoiceKurusTotal": "244000000",
+    "invoiceKurusDiff": "0",
+    "rssDeltaMB": -158.1
+  },
+  "reads": {
+    "volume": {
+      "checks": 6160,
+      "payment_instances": 15224,
+      "invoices": 24160,
+      "audit_logs": 42247,
+      "bank_transactions": 60160
+    },
+    "queries": {
+      "radar_open_due_list": {
+        "surface": "ilk açılış /radar — vadesi yaklaşan açık kalemler (sayfa 50)",
+        "n": 15,
+        "p50Ms": 0.9,
+        "p95Ms": 1.5,
+        "maxMs": 1.5,
+        "planNodes": [
+          "Limit",
+          "Index Only Scan"
+        ],
+        "indexes": [
+          "idx_payment_instances_open_due_date"
+        ],
+        "executionTimeMs": 0.2,
+        "planningTimeMs": 0.3,
+        "kurusIndexed": "4878620000",
+        "kurusSeqBaseline": "4878620000",
+        "kurusDiff": "0",
+        "explainJson": {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 0.29,
+            "Total Cost": 6.73,
+            "Plan Rows": 50,
+            "Plan Width": 24,
+            "Actual Startup Time": 0.105,
+            "Actual Total Time": 0.142,
+            "Actual Rows": 50,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 6,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Index Only Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Scan Direction": "Forward",
+                "Index Name": "idx_payment_instances_open_due_date",
+                "Relation Name": "payment_instances",
+                "Alias": "payment_instances",
+                "Startup Cost": 0.29,
+                "Total Cost": 188.33,
+                "Plan Rows": 1460,
+                "Plan Width": 24,
+                "Actual Startup Time": 0.103,
+                "Actual Total Time": 0.135,
+                "Actual Rows": 50,
+                "Actual Loops": 1,
+                "Index Cond": "(due_date >= CURRENT_DATE)",
+                "Rows Removed by Index Recheck": 0,
+                "Filter": "(status = 'unpaid'::text)",
+                "Rows Removed by Filter": 220,
+                "Heap Fetches": 0,
+                "Shared Hit Blocks": 6,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 4,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.309,
+          "Triggers": [],
+          "Execution Time": 0.184
+        }
+      },
+      "invoices_open_list": {
+        "surface": "yoğun liste /finance/invoices — açık faturalar (sayfa 50)",
+        "n": 15,
+        "p50Ms": 1.3,
+        "p95Ms": 1.6,
+        "maxMs": 1.6,
+        "planNodes": [
+          "Limit",
+          "Index Scan"
+        ],
+        "indexes": [
+          "invoices_due_idx"
+        ],
+        "executionTimeMs": 0.2,
+        "planningTimeMs": 0.5,
+        "kurusIndexed": "266115600",
+        "kurusSeqBaseline": "266115600",
+        "kurusDiff": "0",
+        "explainJson": {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 0.29,
+            "Total Cost": 250.05,
+            "Plan Rows": 50,
+            "Plan Width": 25,
+            "Actual Startup Time": 0.026,
+            "Actual Total Time": 0.186,
+            "Actual Rows": 50,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 119,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Index Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Scan Direction": "Forward",
+                "Index Name": "invoices_due_idx",
+                "Relation Name": "invoices",
+                "Alias": "invoices",
+                "Startup Cost": 0.29,
+                "Total Cost": 2043.29,
+                "Plan Rows": 409,
+                "Plan Width": 25,
+                "Actual Startup Time": 0.025,
+                "Actual Total Time": 0.177,
+                "Actual Rows": 50,
+                "Actual Loops": 1,
+                "Index Cond": "(due_date >= CURRENT_DATE)",
+                "Rows Removed by Index Recheck": 0,
+                "Filter": "(status = 'open'::text)",
+                "Rows Removed by Filter": 66,
+                "Shared Hit Blocks": 119,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 9,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.455,
+          "Triggers": [],
+          "Execution Time": 0.216
+        }
+      },
+      "bank_last7_list": {
+        "surface": "yoğun liste /finance/bank — son 7 gün hareketleri",
+        "n": 15,
+        "p50Ms": 1.5,
+        "p95Ms": 1.9,
+        "maxMs": 1.9,
+        "planNodes": [
+          "Limit",
+          "Sort",
+          "Index Scan"
+        ],
+        "indexes": [
+          "bank_transactions_account_date_idx"
+        ],
+        "executionTimeMs": 0.7,
+        "planningTimeMs": 0.2,
+        "kurusIndexed": "-27825000",
+        "kurusSeqBaseline": "-27825000",
+        "kurusDiff": "0",
+        "explainJson": {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 1588.85,
+            "Total Cost": 1589.1,
+            "Plan Rows": 100,
+            "Plan Width": 25,
+            "Actual Startup Time": 0.671,
+            "Actual Total Time": 0.686,
+            "Actual Rows": 100,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 525,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Sort",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Startup Cost": 1588.85,
+                "Total Cost": 1590.11,
+                "Plan Rows": 505,
+                "Plan Width": 25,
+                "Actual Startup Time": 0.669,
+                "Actual Total Time": 0.675,
+                "Actual Rows": 100,
+                "Actual Loops": 1,
+                "Sort Key": [
+                  "txn_date DESC"
+                ],
+                "Sort Method": "top-N heapsort",
+                "Sort Space Used": 32,
+                "Sort Space Type": "Memory",
+                "Shared Hit Blocks": 525,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Plans": [
+                  {
+                    "Node Type": "Index Scan",
+                    "Parent Relationship": "Outer",
+                    "Parallel Aware": false,
+                    "Async Capable": false,
+                    "Scan Direction": "Forward",
+                    "Index Name": "bank_transactions_account_date_idx",
+                    "Relation Name": "bank_transactions",
+                    "Alias": "bank_transactions",
+                    "Startup Cost": 0.29,
+                    "Total Cost": 1569.54,
+                    "Plan Rows": 505,
+                    "Plan Width": 25,
+                    "Actual Startup Time": 0.015,
+                    "Actual Total Time": 0.572,
+                    "Actual Rows": 439,
+                    "Actual Loops": 1,
+                    "Index Cond": "(txn_date >= (CURRENT_DATE - 7))",
+                    "Rows Removed by Index Recheck": 0,
+                    "Shared Hit Blocks": 525,
+                    "Shared Read Blocks": 0,
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Dirtied Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 2,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.211,
+          "Triggers": [],
+          "Execution Time": 0.715
+        }
+      },
+      "checks_planned_list": {
+        "surface": "liste /finance/checks — yaklaşan planlı çekler",
+        "n": 15,
+        "p50Ms": 1,
+        "p95Ms": 1.6,
+        "maxMs": 1.6,
+        "planNodes": [
+          "Limit",
+          "Sort",
+          "Bitmap Heap Scan",
+          "Bitmap Index Scan"
+        ],
+        "indexes": [
+          "checks_status_maturity_idx"
+        ],
+        "executionTimeMs": 0.1,
+        "planningTimeMs": 0.2,
+        "kurusIndexed": "12000000",
+        "kurusSeqBaseline": "12000000",
+        "kurusDiff": "0",
+        "explainJson": {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 121.22,
+            "Total Cost": 121.34,
+            "Plan Rows": 50,
+            "Plan Width": 25,
+            "Actual Startup Time": 0.085,
+            "Actual Total Time": 0.094,
+            "Actual Rows": 50,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 9,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Sort",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Startup Cost": 121.22,
+                "Total Cost": 121.41,
+                "Plan Rows": 75,
+                "Plan Width": 25,
+                "Actual Startup Time": 0.084,
+                "Actual Total Time": 0.087,
+                "Actual Rows": 50,
+                "Actual Loops": 1,
+                "Sort Key": [
+                  "maturity_date"
+                ],
+                "Sort Method": "quicksort",
+                "Sort Space Used": 30,
+                "Sort Space Type": "Memory",
+                "Shared Hit Blocks": 9,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Plans": [
+                  {
+                    "Node Type": "Bitmap Heap Scan",
+                    "Parent Relationship": "Outer",
+                    "Parallel Aware": false,
+                    "Async Capable": false,
+                    "Relation Name": "checks",
+                    "Alias": "checks",
+                    "Startup Cost": 5.05,
+                    "Total Cost": 118.88,
+                    "Plan Rows": 75,
+                    "Plan Width": 25,
+                    "Actual Startup Time": 0.037,
+                    "Actual Total Time": 0.063,
+                    "Actual Rows": 80,
+                    "Actual Loops": 1,
+                    "Recheck Cond": "((status = 'planned'::text) AND (maturity_date >= CURRENT_DATE))",
+                    "Rows Removed by Index Recheck": 0,
+                    "Exact Heap Blocks": 7,
+                    "Lossy Heap Blocks": 0,
+                    "Shared Hit Blocks": 9,
+                    "Shared Read Blocks": 0,
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Dirtied Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Plans": [
+                      {
+                        "Node Type": "Bitmap Index Scan",
+                        "Parent Relationship": "Outer",
+                        "Parallel Aware": false,
+                        "Async Capable": false,
+                        "Index Name": "checks_status_maturity_idx",
+                        "Startup Cost": 0,
+                        "Total Cost": 5.04,
+                        "Plan Rows": 75,
+                        "Plan Width": 0,
+                        "Actual Startup Time": 0.027,
+                        "Actual Total Time": 0.028,
+                        "Actual Rows": 80,
+                        "Actual Loops": 1,
+                        "Index Cond": "((status = 'planned'::text) AND (maturity_date >= CURRENT_DATE))",
+                        "Shared Hit Blocks": 2,
+                        "Shared Read Blocks": 0,
+                        "Shared Dirtied Blocks": 0,
+                        "Shared Written Blocks": 0,
+                        "Local Hit Blocks": 0,
+                        "Local Read Blocks": 0,
+                        "Local Dirtied Blocks": 0,
+                        "Local Written Blocks": 0,
+                        "Temp Read Blocks": 0,
+                        "Temp Written Blocks": 0
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 10,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.224,
+          "Triggers": [],
+          "Execution Time": 0.125
+        }
+      },
+      "bank_monthly_chart": {
+        "surface": "grafik /cashflow — 12 aylık giriş/çıkış serisi (tam tarama BEKLENİR)",
+        "n": 15,
+        "p50Ms": 17.2,
+        "p95Ms": 25.1,
+        "maxMs": 25.1,
+        "planNodes": [
+          "Sort",
+          "Aggregate",
+          "Bitmap Heap Scan",
+          "Bitmap Index Scan"
+        ],
+        "indexes": [
+          "bank_transactions_account_date_idx"
+        ],
+        "executionTimeMs": 22.9,
+        "planningTimeMs": 0.2,
+        "kurusIndexed": "-1444767500",
+        "kurusSeqBaseline": "-1444767500",
+        "kurusDiff": "0",
+        "explainJson": {
+          "Plan": {
+            "Node Type": "Sort",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 3171.36,
+            "Total Cost": 3174.1,
+            "Plan Rows": 1095,
+            "Plan Width": 72,
+            "Actual Startup Time": 22.861,
+            "Actual Total Time": 22.863,
+            "Actual Rows": 12,
+            "Actual Loops": 1,
+            "Sort Key": [
+              "(date_trunc('month'::text, (txn_date)::timestamp with time zone))"
+            ],
+            "Sort Method": "quicksort",
+            "Sort Space Used": 25,
+            "Sort Space Type": "Memory",
+            "Shared Hit Blocks": 611,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Aggregate",
+                "Strategy": "Hashed",
+                "Partial Mode": "Simple",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Startup Cost": 3094.18,
+                "Total Cost": 3116.08,
+                "Plan Rows": 1095,
+                "Plan Width": 72,
+                "Actual Startup Time": 22.839,
+                "Actual Total Time": 22.85,
+                "Actual Rows": 12,
+                "Actual Loops": 1,
+                "Group Key": [
+                  "date_trunc('month'::text, (txn_date)::timestamp with time zone)"
+                ],
+                "Planned Partitions": 0,
+                "HashAgg Batches": 1,
+                "Peak Memory Usage": 81,
+                "Disk Usage": 0,
+                "Shared Hit Blocks": 611,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Plans": [
+                  {
+                    "Node Type": "Bitmap Heap Scan",
+                    "Parent Relationship": "Outer",
+                    "Parallel Aware": false,
+                    "Async Capable": false,
+                    "Relation Name": "bank_transactions",
+                    "Alias": "bank_transactions",
+                    "Startup Cost": 804.31,
+                    "Total Cost": 2805.52,
+                    "Plan Rows": 19244,
+                    "Plan Width": 13,
+                    "Actual Startup Time": 1.901,
+                    "Actual Total Time": 13.331,
+                    "Actual Rows": 19189,
+                    "Actual Loops": 1,
+                    "Recheck Cond": "(txn_date >= (date_trunc('month'::text, (CURRENT_DATE)::timestamp with time zone) - '11 mons'::interval))",
+                    "Rows Removed by Index Recheck": 0,
+                    "Exact Heap Blocks": 525,
+                    "Lossy Heap Blocks": 0,
+                    "Shared Hit Blocks": 611,
+                    "Shared Read Blocks": 0,
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Dirtied Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0,
+                    "Plans": [
+                      {
+                        "Node Type": "Bitmap Index Scan",
+                        "Parent Relationship": "Outer",
+                        "Parallel Aware": false,
+                        "Async Capable": false,
+                        "Index Name": "bank_transactions_account_date_idx",
+                        "Startup Cost": 0,
+                        "Total Cost": 799.5,
+                        "Plan Rows": 19244,
+                        "Plan Width": 0,
+                        "Actual Startup Time": 1.763,
+                        "Actual Total Time": 1.763,
+                        "Actual Rows": 19189,
+                        "Actual Loops": 1,
+                        "Index Cond": "(txn_date >= (date_trunc('month'::text, (CURRENT_DATE)::timestamp with time zone) - '11 mons'::interval))",
+                        "Shared Hit Blocks": 86,
+                        "Shared Read Blocks": 0,
+                        "Shared Dirtied Blocks": 0,
+                        "Shared Written Blocks": 0,
+                        "Local Hit Blocks": 0,
+                        "Local Read Blocks": 0,
+                        "Local Dirtied Blocks": 0,
+                        "Local Written Blocks": 0,
+                        "Temp Read Blocks": 0,
+                        "Temp Written Blocks": 0
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 2,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.21,
+          "Triggers": [],
+          "Execution Time": 22.915
+        }
+      },
+      "audit_recent_list": {
+        "surface": "liste /system/audit — son 100 denetim kaydı",
+        "n": 15,
+        "p50Ms": 0.8,
+        "p95Ms": 1,
+        "maxMs": 1,
+        "planNodes": [
+          "Limit",
+          "Index Scan"
+        ],
+        "indexes": [
+          "idx_audit_logs_created_id_desc"
+        ],
+        "executionTimeMs": 0.1,
+        "planningTimeMs": 0.1,
+        "kurusIndexed": null,
+        "kurusSeqBaseline": null,
+        "kurusDiff": null,
+        "explainJson": {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 0.29,
+            "Total Cost": 10.56,
+            "Plan Rows": 100,
+            "Plan Width": 34,
+            "Actual Startup Time": 0.009,
+            "Actual Total Time": 0.059,
+            "Actual Rows": 100,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 98,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Index Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Scan Direction": "Forward",
+                "Index Name": "idx_audit_logs_created_id_desc",
+                "Relation Name": "audit_logs",
+                "Alias": "audit_logs",
+                "Startup Cost": 0.29,
+                "Total Cost": 4338.71,
+                "Plan Rows": 42247,
+                "Plan Width": 34,
+                "Actual Startup Time": 0.008,
+                "Actual Total Time": 0.051,
+                "Actual Rows": 100,
+                "Actual Loops": 1,
+                "Shared Hit Blocks": 98,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 0,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.06,
+          "Triggers": [],
+          "Execution Time": 0.072
+        }
+      }
+    },
+    "balanceSubqueryParity": {
+      "accounts": 5,
+      "kurusDiff": "0",
+      "nonNullAccounts": 2
+    }
+  },
+  "worker": {
+    "jobs": 200,
+    "enqueue": {
+      "n": 200,
+      "p50Ms": 3.3,
+      "p95Ms": 4.3,
+      "maxMs": 18.8
+    },
+    "claimComplete": {
+      "n": 200,
+      "p50Ms": 6.3,
+      "p95Ms": 7.9,
+      "maxMs": 20.2
+    },
+    "throughputJobsPerSec": 160
+  }
+}
+  },
+  "negative_case": "write-slo ilk koşu (değişiklik öncesi) SERT 6/8 FAIL: 498/500 satır (saat-bağımlı tekilleştirme çakışması) ve markInstancePaid 33 > 30 sorgu → düzeltme sonrası 8/8. perf-probe düşük rol 403 (5 rol canAccessRoute=false). route-slo duvar saati koşusu kasıtlı olarak SERT eşikle değerlendirildi ve 13 FAIL raporladı (gizlenmedi).",
+  "invariance": {
+    "export_csv_xlsx": "24.000 satır, 118.660.581.807 kuruş; CSV ve .xlsx geri okuma farkı 0 kuruş; 247 BLANK satır null olarak korundu (BLANK != ZERO)",
+    "index_vs_seqscan": "5 okuma yüzeyinde indeksli plan ile enable_indexscan/bitmapscan/indexonlyscan=off taban arasında BigInt kuruş farkı 0 ve satır sayısı eşit",
+    "settlement_bridge": "ön-okumalı ve eski okuma yolu: bank tx tutarı -123456 kuruş, yevmiye borç=alacak=123456 kuruş, paid_from/bank_transaction_id/journal_entry_id ve tüm insert parametreleri birebir aynı (fallback + candidate senaryoları)",
+    "balance_subquery": "eski OR+join ve yeni bt.bank_account_id = ca.id biçimi hesap başına aynı kuruş (null ↔ null korunur); bank_accounts PRIMARY KEY (cash_account_id) testte doğrulandı",
+    "v2_commit": "golden × 40 V2: 874 = 871 + 3 + 0 + 0 + 0 (sıfır sessiz kayıp); fatura brüt toplamı kaynak satırlarla 0 kuruş fark"
+  },
+  "residuals": [
+    "R-F83-01 (P1): DEC-F04-12 duvar saati — /overview (5.5 s), /cashflow (3.9 s), /finance/bank (4.0 s), /insights/briefing (12.4 s) toplam medyan > 2000 ms; 8 rotanın tamamında en yavaş tekil SQL > 250 ms. Owner (RLS'siz) bağlamda aynı hesap alt sorgusu ~0.6 s iken uygulama rolünde saniyeler sürüyor → RLS predikat/fonksiyon maliyeti + 8 GB makinede 0.7–1.0 GB boş bellek (canlı örnek eşzamanlı) birincil hipotez. Ayrı performans kartı: rota başına EXPLAIN (ANALYZE, BUFFERS) uygulama rolüyle, RLS politikalarında STABLE/LEAKPROOF fonksiyon ve indeks kapsaması.",
+    "R-F83-02 (P2): ensureWindow kararlı hâl 10.235 sorgu / ~9.8 s (trend bütçesi 30 s içinde) — satır başına döngü; toplu upsert'e çevrilebilir.",
+    "R-F83-03 (P2): posting-engine satır başına hesap kimliği sorgusu ve satır başına journal_lines insert'i (2 satırlık fişte 2+2 sorgu); toplu biçim sorgu bütçesine ek pay verir. Sahte istemcili testler SQL şekline bağlı olduğundan bu kartta dokunulmadı.",
+    "R-F83-04 (P2): F8.3 V2 commit hacmi golden × 40 (874 satır); 50k satırlık hacim yalnız parser bench'inde. Tam 16+1 sekmeli 50k satırlık commit ölçümü yeni fixture üreteci gerektirir.",
+    "R-F83-05 (taban): write-gates 3 + phase08 1 test hatası 6ee4c8d'de mevcut, F8.3 dosyalarına dokunmuyor — sahip kartlara iletilmeli.",
+    "R-F83-06: TestSprite NOT_RUN (Plan §2.6)."
+  ],
+  "rollback": "git revert <F8.3 commit>; şema/migration değişikliği yok, veri etkisi yok (yalnız sorgu biçimi ve test/betikler).",
+  "next_input": "Duvar saati SLO'su için uygulama rolüyle (RLS açık) rota sorgularının EXPLAIN analizi; ilk hedef /insights/briefing `select check_code …` (4.1 s) ve /overview `income_lines` (3.2 s). route-slo izole koşu: ROUTE_SLO_BASE_URL + ROUTE_SLO_WALLCLOCK=1 + ROUTE_SLO_SKIP_LIVE_PROBE=1; pnpm KULLANMA (worktree junction'ında `pnpm exec` deps-check ile node_modules silmeyi denedi)."
+}
