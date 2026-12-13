@@ -26,7 +26,7 @@
 // Usage:
 //   pnpm phase17:verify
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
@@ -282,11 +282,19 @@ function main(): void {
 
   // ── 7) the money unit tests actually run ───────────────────────────────────────────────
   try {
-    execFileSync("pnpm", ["exec", "vitest", "run", "src/lib/money.test.ts"], {
-      cwd: ROOT,
-      stdio: "pipe",
-      shell: process.platform === "win32",
-    });
+    const vitestEntry = path.join(ROOT, "node_modules", "vitest", "vitest.mjs");
+    if (existsSync(vitestEntry)) {
+      execFileSync(process.execPath, [vitestEntry, "run", "src/lib/money.test.ts"], {
+        cwd: ROOT,
+        stdio: "pipe",
+      });
+    } else {
+      execFileSync("pnpm", ["exec", "vitest", "run", "src/lib/money.test.ts"], {
+        cwd: ROOT,
+        stdio: "pipe",
+        shell: process.platform === "win32",
+      });
+    }
     record("money birim testleri geçiyor", true, "vitest exit 0");
   } catch (e) {
     record("money birim testleri geçiyor", false, messageOf(e).slice(0, 300));

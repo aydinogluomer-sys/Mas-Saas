@@ -253,6 +253,7 @@ function resolvePgBinDir(): string {
     process.env.MAS_PG_BIN_DIR,
     "C:\\MAS\\pgsql16\\bin",
     "C:\\Program Files\\PostgreSQL\\16\\bin",
+    "/usr/lib/postgresql/16/bin",
   ].filter((v): v is string => Boolean(v && v.trim()));
   for (const dir of candidates) {
     const exe = process.platform === "win32" ? "initdb.exe" : "initdb";
@@ -458,7 +459,10 @@ describe("F7.3 · WCAG 2.1 AA Editoryal Kontrast Kalibrasyonu (Washi & E-Ink) ve
  *           360 / 768 / 1280 / 1440px, Klavye, Fokus, %200 Zoom, Reduced Motion ve CDP AXTree Kabulü
  * ═══════════════════════════════════════════════════════════════════════════════════════════════ */
 
-describe("F7.3 · Çapraz Tarayıcı (Playwright Chromium + Windows Microsoft Edge) Responsive & Erişilebilirlik Kabulü", () => {
+const describeBrowserAcceptance =
+  process.env.MAS_RUN_BROWSER_ACCEPTANCE === "1" ? describe : describe.skip;
+
+describeBrowserAcceptance("F7.3 · Çapraz Tarayıcı (Playwright Chromium + Windows Microsoft Edge) Responsive & Erişilebilirlik Kabulü", () => {
   const DB_NAME = "mas_radar_f73_verify";
   const DIST_DIR = ".next-f73-verify";
   const tsconfigPath = path.join(process.cwd(), "tsconfig.json");

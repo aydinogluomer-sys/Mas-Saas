@@ -15,6 +15,7 @@ import path from "node:path";
 import { assertDisposableTargetDb } from "./db/disposable-guard";
 
 const ROOT = process.cwd();
+const DIST_DIR = (process.env.MAS_NEXT_DIST_DIR ?? ".next").trim() || ".next";
 const PORT = Number(process.env.PHASE16_PORT ?? 3117);
 const BASE = `http://127.0.0.1:${PORT}`;
 const BOOT_TIMEOUT_MS = 90_000;
@@ -55,8 +56,8 @@ function get(pathname: string, init?: RequestInit): Promise<Response> {
 }
 
 async function main(): Promise<void> {
-  if (!existsSync(path.join(ROOT, ".next", "BUILD_ID"))) {
-    console.error("Üretim derlemesi yok — önce `pnpm build` çalıştırın.");
+  if (!existsSync(path.join(ROOT, DIST_DIR, "BUILD_ID"))) {
+    console.error(`Üretim derlemesi yok (${DIST_DIR}/BUILD_ID) — önce \`pnpm build\` çalıştırın.`);
     process.exit(1);
   }
   assertDisposableTargetDb(["DATABASE_URL", "MIGRATION_DATABASE_URL"], "phase16:verify");
@@ -69,16 +70,14 @@ async function main(): Promise<void> {
   try {
     server = spawn(process.execPath, ["--import", "tsx", "scripts/ops/start-standalone.ts", "--port", String(PORT)], {
       cwd: ROOT,
-      env: { ...process.env, PORT: String(PORT) },
+      env: { ...process.env, PORT: String(PORT), MAS_NEXT_DIST_DIR: DIST_DIR },
       stdio: ["ignore", "pipe", "pipe"],
-      shell: process.platform === "win32",
-      // detached on POSIX makes `pnpm` a process-GROUP leader, which is the whole reason the
-      // cleanup below can do `process.kill(-server.pid, …)`. Without it, `pnpm exec next start`
-      // leaves the real `next` server as a grandchild in the parent's own group: the negative-pid
-      // kill throws ESRCH, the fallback SIGKILL reaches only `pnpm`, and the orphaned `next`
-      // keeps the inherited stdout/stderr pipe write-ends open — so THIS process's event loop
-      // never drains and node hangs after "ALL PASS" until the CI job timeout (observed: 28 min).
-      // Windows keeps shell:true and is torn down via taskkill /T, so it stays detached:false.
+      // `process.execPath` is a direct binary (`node` / `node.exe`), never a `.cmd` shim.
+      // Using `shell: false` avoids `cmd.exe` splitting paths with spaces on Windows
+      // (e.g. `C:\Program Files\nodejs\node.exe`).
+      // On POSIX, `detached: true` makes the child a process-group leader so `process.kill(-server.pid, ...)`
+      // tears down the entire group cleanly; on Windows `taskkill /pid <pid> /T /F` kills the tree.
+      shell: false,
       detached: process.platform !== "win32",
     });
     let serverLog = "";
@@ -208,7 +207,7 @@ async function main(): Promise<void> {
       // action'ı çözer, bulamazsa her iki Origin için de 404 döner ve test hiçbir şey
       // kanıtlamaz (ilk yazımında tam olarak bu oldu). Bu yüzden gerçek action id derleme
       // çıktısındaki manifest'ten okunuyor.
-      const manifestPath = path.join(ROOT, ".next", "server", "server-reference-manifest.json");
+      const manifestPath = path.join(ROOT, DIST_DIR, "server", "server-reference-manifest.json");
       let loginActionId: string | null = null;
       try {
         const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
@@ -293,11 +292,19 @@ async function main(): Promise<void> {
 
   // ── Teslimat B: DomainError → status eşlemesi, gerçek birim testiyle ────────────────────
   try {
-    execFileSync("pnpm", ["exec", "vitest", "run", "src/lib/api-response.test.ts"], {
-      cwd: ROOT,
-      stdio: "pipe",
-      shell: process.platform === "win32",
-    });
+    const vitestEntry = path.join(ROOT, "node_modules", "vitest", "vitest.mjs");
+    if (existsSync(vitestEntry)) {
+      execFileSync(process.execPath, [vitestEntry, "run", "src/lib/api-response.test.ts"], {
+        cwd: ROOT,
+        stdio: "pipe",
+      });
+    } else {
+      execFileSync("pnpm", ["exec", "vitest", "run", "src/lib/api-response.test.ts"], {
+        cwd: ROOT,
+        stdio: "pipe",
+        shell: process.platform === "win32",
+      });
+    }
     record("api-response birim testleri geçiyor (DomainError→400, diğerleri→500)", true, "vitest exit 0");
   } catch (e) {
     record("api-response birim testleri geçiyor (DomainError→400, diğerleri→500)", false, messageOf(e).slice(0, 300));

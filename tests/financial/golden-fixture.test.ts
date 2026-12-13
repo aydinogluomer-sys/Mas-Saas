@@ -392,12 +392,27 @@ describe("FIN-CHK — çek: işaretli tutar, aylık takvim, ileri pencereler", (
   });
 
   it("FIN-CHK-03 · ileri pencereler yarı-açık: sınır günü bir sonraki ufka düşer", () => {
-    const actual = maturityWindows(
+    const windows = maturityWindows(
       toMaturityItems(CHECK_MATURITY_WINDOWS.input.items),
       CHECK_MATURITY_WINDOWS.input.todayISO,
       [7, 14, 30],
     );
+    const actual = windows.map((w) => ({
+      days: w.days,
+      from: w.from,
+      toExclusive: w.toExclusive,
+      knownOutflow: w.knownOutflow,
+      knownInflow: w.knownInflow,
+      count: w.count,
+      missingCount: w.missingCount,
+    }));
     expect(actual).toEqual(CHECK_MATURITY_WINDOWS.expected.map((e) => ({ ...e })));
+    for (const w of windows) {
+      expect(w.pureTryOutflow).toBe(w.knownOutflow);
+      expect(w.pureTryInflow).toBe(w.knownInflow);
+      expect(w.missingFxCurrencies).toEqual([]);
+      expect(w.unconvertedForeignCount).toBe(0);
+    }
   });
 
   it("FIN-FAC-02 · vade merdiveni: gecikmiş de bir yılı aşan da merdivende yok", () => {

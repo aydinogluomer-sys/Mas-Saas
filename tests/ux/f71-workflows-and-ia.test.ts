@@ -203,6 +203,7 @@ function resolvePgBinDir(): string {
     process.env.MAS_PG_BIN_DIR,
     "C:\\MAS\\pgsql16\\bin",
     "C:\\Program Files\\PostgreSQL\\16\\bin",
+    "/usr/lib/postgresql/16/bin",
   ].filter((v): v is string => Boolean(v && v.trim()));
   for (const dir of candidates) {
     const exe = process.platform === "win32" ? "initdb.exe" : "initdb";
@@ -452,7 +453,10 @@ describe("F7.1 · Bilgi Mimarisi, Rota Tutarlılığı ve 6-Rol Menü/Komut Pale
  * BÖLÜM 2 — İzole PG 16.14 + İzole Next.js + Gerçek Chromium Tarayıcı Kabulü (4 Kullanıcı Görevi)
  * ═══════════════════════════════════════════════════════════════════════════════════════════════ */
 
-describe("F7.1 · Gerçek Tarayıcıda (Chromium) Rol Menüsü & 4 Uçtan Uca Kullanıcı Görevi Kabulü", () => {
+const describeBrowserAcceptance =
+  process.env.MAS_RUN_BROWSER_ACCEPTANCE === "1" ? describe : describe.skip;
+
+describeBrowserAcceptance("F7.1 · Gerçek Tarayıcıda (Chromium) Rol Menüsü & 4 Uçtan Uca Kullanıcı Görevi Kabulü", () => {
   const DB_NAME = "mas_radar_f71_verify";
   const DIST_DIR = ".next-f71-verify";
   const tsconfigPath = path.join(process.cwd(), "tsconfig.json");

@@ -185,7 +185,7 @@ describe("Wave 6 — Durum Makineleri (F-56, F-57) ve Özellik Kaydı (F-67)", (
 
     await cancelCheck(pool, CHK_ID, "Geçersiz içe aktarım çeki", ACTOR);
     expect(
-      executed.some((e) => /update public\.checks set status='cancelled'/i.test(e.sql)),
+      executed.some((e) => /update public\.checks set status\s*=\s*'cancelled'/i.test(e.sql)),
     ).toBe(true);
   });
 

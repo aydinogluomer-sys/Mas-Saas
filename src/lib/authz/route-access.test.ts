@@ -3,14 +3,19 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { APP_ROLES, type AppRole } from "./matrix";
 import {
+  ALL_APP_ROUTES,
+  API_GUARDED_ROUTES,
+  AUTH_PAGE_ROUTES,
   PAGE_GUARDED_ROUTES,
+  PUBLIC_PROBE_ROUTES,
   accessDeniedMessage,
   canAccessRoute,
   rolesAllowedOn,
 } from "./route-access";
 
 /**
- * Wave 1 (F-09..F-11) — 5 tier × 80 route decision table + 100% filesystem coverage gate.
+ * Wave 1 (F-09..F-11) & F8.4 (FND-08) — 5 tier × 82 dashboard route decision table (410 cells)
+ * + 100% 99/99 Ek A (`src/app` `page.tsx` + `route.ts`) filesystem coverage gate.
  *
  * Every cell is written out literally (not derived from `canAccessRoute`) so any policy drift in
  * `MODULE_MIN_TIER` or `ROUTE_MIN_TIER` fails loudly here.
@@ -248,5 +253,39 @@ describe("route-access — dosya sistemi keşfi ve %100 kapı kapsamı (F-09..F-
         expect(guardAt, route).toBeLessThan(poolAt);
       }
     }
+  });
+
+  it("src/app altındaki tüm 99/99 Ek A page.tsx (84) ve route.ts (15) dosyaları ALL_APP_ROUTES içinde sıfır açıkla kapsanır", () => {
+    const appDir = path.join(ROOT, "src", "app");
+    const allEntries = (readdirSync(appDir, { recursive: true }) as string[])
+      .map((entry) => entry.split(path.sep).join("/"))
+      .filter(
+        (rel) =>
+          rel === "page.tsx" ||
+          rel.endsWith("/page.tsx") ||
+          rel === "route.ts" ||
+          rel.endsWith("/route.ts"),
+      )
+      .sort();
+
+    const toUrlRoute = (rel: string): string => {
+      const withoutFile = rel.replace(/(?:^|\/)(?:page\.tsx|route\.ts)$/, "");
+      const segments = withoutFile
+        .split("/")
+        .filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
+      return segments.length === 0 ? "/" : `/${segments.join("/")}`;
+    };
+
+    const discoveredPages = allEntries.filter((r) => r.endsWith("page.tsx")).map(toUrlRoute).sort();
+    const discoveredRoutes = allEntries.filter((r) => r.endsWith("route.ts")).map(toUrlRoute).sort();
+    const discoveredAll = allEntries.map(toUrlRoute).sort();
+
+    expect(discoveredPages).toHaveLength(84);
+    expect(discoveredRoutes).toHaveLength(15);
+    expect(discoveredAll).toHaveLength(99);
+
+    expect([...PAGE_GUARDED_ROUTES, ...AUTH_PAGE_ROUTES].sort()).toEqual(discoveredPages);
+    expect([...PUBLIC_PROBE_ROUTES, ...API_GUARDED_ROUTES].sort()).toEqual(discoveredRoutes);
+    expect([...ALL_APP_ROUTES]).toEqual(discoveredAll);
   });
 });

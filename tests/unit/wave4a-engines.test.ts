@@ -318,14 +318,20 @@ describe("F-33 & F-34: Job queue cancellation, stale reaping, and configured dis
     let isQueued = true;
 
     const client = {
-      async query(sql: string) {
-        if (sql.toLowerCase().startsWith("update public.background_jobs")) {
+      async query(sql: string, params?: unknown[]) {
+        const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
+        if (normalized.startsWith("select status from public.background_jobs")) {
+          return isQueued
+            ? { rows: [{ status: "queued" }], rowCount: 1 }
+            : { rows: [], rowCount: 0 };
+        }
+        if (normalized.startsWith("update public.background_jobs")) {
           if (!isQueued) return { rows: [], rowCount: 0 };
           isQueued = false;
           return { rows: [{ id: "job-1", job_type: "large_export" }], rowCount: 1 };
         }
-        if (sql.toLowerCase().includes("insert into public.audit_logs")) {
-          audits.push("cancel_background_job");
+        if (normalized.includes("insert into public.audit_logs")) {
+          audits.push(String(params?.[1] ?? "cancel_job"));
           return { rows: [{ id: "aud-1" }], rowCount: 1 };
         }
         return { rows: [], rowCount: 0 };
@@ -335,7 +341,7 @@ describe("F-33 & F-34: Job queue cancellation, stale reaping, and configured dis
 
     const pool = { connect: async () => client } as unknown as Pool;
     expect(await cancelJob(pool, "job-1", ACTOR_ID, "operatör iptali")).toBe(true);
-    expect(audits).toEqual(["cancel_background_job"]);
+    expect(audits).toEqual(["cancel_job"]);
     expect(await cancelJob(pool, "job-1", ACTOR_ID)).toBe(false);
   });
 

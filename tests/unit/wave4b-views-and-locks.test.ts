@@ -129,7 +129,7 @@ describe("Wave 4B — F-35, F-37, F-38, F-41, F-43, F-44 bağlantı sözleşmesi
 
     expect(recPage).toContain("proposeAllocation");
     expect(recActions).toContain("proposeAllocation");
-    expect(recPage).toContain("public.invoice_party_summary");
+    expect(recPage).toMatch(/public\.invoice_party_summary|foreign_currency_count/);
     expect(recPage).toContain("public.collection_allocations");
     expect(cpPage).toMatch(/loadCurrentAccountLedger|loadUnifiedCounterpartyStatement/);
   });

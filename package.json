@@ -135,7 +135,18 @@
     "import:concurrency:v2": "node --import tsx scripts/import/v2-concurrency-proof.ts",
     "ops:worker": "node --import tsx scripts/ops/background-worker.ts",
     "ops:worker:once": "node --import tsx scripts/ops/background-worker.ts --once",
-    "ops:telegram:worker": "node --import tsx scripts/ops/telegram-assistant-worker.ts"
+    "ops:telegram:worker": "node --import tsx scripts/ops/telegram-assistant-worker.ts",
+    "test:feature:tax-calendar": "vitest run tests/finance/f36-fx-tax-calendar-and-f3-gate.test.ts",
+    "test:feature:mizan-bridge": "vitest run tests/financial/statutory-mizan-bridge.test.ts tests/finance/f44-smmm-and-four-way-reconciliation.test.ts",
+    "test:feature:13w-forecast": "vitest run tests/financial/rolling-13w-and-variance-waterfall.test.ts tests/finance/f41-rolling-13w-and-g04.test.ts",
+    "test:feature:management-ledger": "vitest run tests/financial/management-ledger-tdhp.test.ts tests/finance/f43-management-ledger-and-g10.test.ts",
+    "test:feature:payment-runs": "vitest run tests/financial/payment-runs-approvals-and-bank-settlement.test.ts tests/finance/f32-approvals-and-bank-export.test.ts",
+    "test:feature:check-bordro": "vitest run tests/financial/turkish-check-bordro.test.ts tests/finance/f35-checks-loans-facilities-dscr.test.ts",
+    "test:feature:integrations": "vitest run tests/integrations/closed-loop-daily-pipeline.test.ts tests/integrations/f45-integrations-and-f4-gate.test.ts",
+    "test:feature:facilities-period-lock": "vitest run tests/financial/period-lock.test.ts tests/finance/f35-checks-loans-facilities-dscr.test.ts",
+    "test:feature:treasury-fin03": "vitest run tests/financial/view-math-and-fin03.test.ts tests/finance/f34-bank-opening-and-statements.test.ts",
+    "test:feature:approvals-governance": "vitest run tests/security/v2-rls-maker-checker.test.ts tests/finance/f32-approvals-and-bank-export.test.ts",
+    "test:feature:archive-lifecycle": "vitest run tests/data-quality/f66-search-documents-quality-and-f6-gate.test.ts"
   },
   "dependencies": {
     "@next/env": "15.5.29",

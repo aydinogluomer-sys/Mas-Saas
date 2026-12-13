@@ -1281,8 +1281,12 @@ async function main(): Promise<void> {
         isDisposableDatabaseName("mas_radar_prod") === false &&
         isDisposableDatabaseName("mas_radar_v2_rg_ci_verify") === true;
 
+      const mandatoryRaw = fs.readFileSync(
+        path.resolve("tests", "remediation", "mandatory-16-scenarios.test.ts"),
+        "utf8",
+      );
       const mandatorySha256 = createHash("sha256")
-        .update(fs.readFileSync(path.resolve("tests", "remediation", "mandatory-16-scenarios.test.ts")))
+        .update(mandatoryRaw.replace(/\r\n/g, "\n"), "utf8")
         .digest("hex")
         .toUpperCase();
       const baselineTestIntact =

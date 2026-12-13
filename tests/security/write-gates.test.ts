@@ -210,12 +210,21 @@ describe("route handler'lar", () => {
     expect(users).toEqual([]);
   }, SOURCE_SCAN_TEST_TIMEOUT_MS);
 
-  it("runAsUser (başkası adına katman) yalnız asenkron önizleme koşucusunda kullanılır", () => {
-    const callers = [
-      ...walk("src", (rel) => /\.(ts|tsx)$/.test(rel) && !isTest(rel)),
-      ...walk("scripts", (rel) => rel.endsWith(".ts")),
-    ].filter((rel) => rel !== "src/lib/db.ts" && referencesIdentifier(parse(rel), "runAsUser"));
-    expect(callers).toEqual(["src/lib/importers/v2/async-runner.ts"]);
+  it("runAsUser (başkası adına katman) üretim kodunda yalnız asenkron önizleme koşucusunda ve harcanabilir DR/operatör tatbikatında kullanılır", () => {
+    const srcCallers = walk("src", (rel) => /\.(ts|tsx)$/.test(rel) && !isTest(rel))
+      .filter((rel) => rel !== "src/lib/db.ts" && referencesIdentifier(parse(rel), "runAsUser"));
+    expect(srcCallers).toEqual(["src/lib/importers/v2/async-runner.ts"]);
+
+    const scriptCallers = walk("scripts", (rel) => rel.endsWith(".ts"))
+      .filter((rel) => referencesIdentifier(parse(rel), "runAsUser"));
+    expect(scriptCallers).toEqual(["scripts/ops/run-second-operator-drill.ts"]);
+    for (const scriptRel of scriptCallers) {
+      const sf = parse(scriptRel);
+      expect(
+        callsAny(sf, new Set(["validateDisposableTargetDb", "assertDisposableTargetDb"])),
+        `${scriptRel}: disposable hedef DB koruması zorunludur`,
+      ).toBe(true);
+    }
   }, SOURCE_SCAN_TEST_TIMEOUT_MS);
 });
 
@@ -301,7 +310,7 @@ describe("sır ve derleme güvenliği", () => {
       return needles.some((n) => text.includes(n));
     });
     expect(hits).toEqual([]);
-  });
+  }, SOURCE_SCAN_TEST_TIMEOUT_MS);
 
   it("env.ts hiçbir anahtar/sır/token alanına kaynakta varsayılan değer vermez", () => {
     const sf = parse("src/lib/env.ts");
@@ -352,7 +361,25 @@ describe("sır ve derleme güvenliği", () => {
 describe("Telegram yüzeyi salt-okunur", () => {
   const files = walk("src/lib/telegram", (rel) => rel.endsWith(".ts") && !isTest(rel));
 
-  it("src/lib/telegram yalnız okuyucu fonksiyonları içe aktarır", () => {
+  it("src/lib/telegram yalnız okuyucu fonksiyonları ve saf Big.js para yardımcısını içe aktarır", () => {
+    const PURE_MONEY_EXPORTS = new Set([
+      "MONEY_DP",
+      "RATE_DP",
+      "add",
+      "decimal",
+      "formatMoney",
+      "intOrNull",
+      "money",
+      "moneyOrNull",
+      "sub",
+      "sumMoney",
+    ]);
+    const moneyImports = importsOf(parse("src/lib/money.ts"));
+    expect(
+      moneyImports.map((i) => i.from),
+      "src/lib/money.ts saf kalmalı (yalnız big.js bağımlılığı)",
+    ).toEqual(["big.js"]);
+
     expect(files.length).toBeGreaterThan(0);
     for (const rel of files) {
       for (const imp of importsOf(parse(rel))) {
@@ -360,6 +387,10 @@ describe("Telegram yüzeyi salt-okunur", () => {
           expect(imp.typeOnly, `${rel}: pg yalnız tip olarak`).toBe(true);
         } else if (imp.from === "@/lib/ai/rules") {
           expect(imp.names, rel).toEqual(["mutationIntent"]);
+        } else if (imp.from === "@/lib/money") {
+          for (const name of imp.names) {
+            expect(PURE_MONEY_EXPORTS.has(name), `${rel}: @/lib/money -> ${name}`).toBe(true);
+          }
         } else if (imp.from === "@/lib/receivables/engine") {
           for (const name of imp.names) expect(name, `${rel}: ${name}`).toMatch(/^load[A-Z]/);
         } else {

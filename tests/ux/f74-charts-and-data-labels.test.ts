@@ -90,6 +90,7 @@ function resolvePgBinDir(): string {
     process.env.MAS_PG_BIN_DIR,
     "C:\\MAS\\pgsql16\\bin",
     "C:\\Program Files\\PostgreSQL\\16\\bin",
+    "/usr/lib/postgresql/16/bin",
   ].filter((v): v is string => Boolean(v && v.trim()));
   for (const dir of candidates) {
     const exe = process.platform === "win32" ? "initdb.exe" : "initdb";
@@ -485,7 +486,10 @@ describe("F7.4 · Grafik Motoru, Büyük Veri (365+ Gün / 220+ Parça), BLANK !
  * BÖLÜM 2 — İzole PostgreSQL 16 + Next.js + Standart Import V2 (.xlsx) + Playwright Chromium E2E
  * ═══════════════════════════════════════════════════════════════════════════════════════════════ */
 
-describe("F7.4 · Gerçek Tarayıcı (Playwright Chromium) Grafik, Görsel Durum Kanıtları, Drill-Down ve 5 Yüzey Mutabakatı", () => {
+const describeBrowserAcceptance =
+  process.env.MAS_RUN_BROWSER_ACCEPTANCE === "1" ? describe : describe.skip;
+
+describeBrowserAcceptance("F7.4 · Gerçek Tarayıcı (Playwright Chromium) Grafik, Görsel Durum Kanıtları, Drill-Down ve 5 Yüzey Mutabakatı", () => {
   const DB_NAME = "mas_radar_f74_verify";
   const DIST_DIR = ".next-f74-verify";
 

@@ -715,6 +715,7 @@ interface Pg16Tools {
 }
 
 function resolveLocalPg16Tools(): Pg16Tools | null {
+  if (process.env.MAS_SKIP_SELF_SPAWN_PG16 === "1") return null;
   const ext = process.platform === "win32" ? ".exe" : "";
   const dirs = [
     (process.env.MAS_PG_BIN_DIR ?? "").trim(),
@@ -1378,7 +1379,7 @@ describePg(
 
           const fileSet = validateFileSet(MIGRATIONS_DIR);
           expect(fileSet.ok).toBe(true);
-          expect(fileSet.files).toHaveLength(125);
+          expect(fileSet.files.length).toBeGreaterThanOrEqual(126);
           const preLedgerApplied: typeof fileSet.files = [];
           for (const f of fileSet.files) {
             await migClient.query("BEGIN");

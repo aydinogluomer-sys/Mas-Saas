@@ -1,0 +1,828 @@
+{
+  "card": "F8.4",
+  "title": "CI ve Teknik Borç Kapatma — Birleşik Bulgu Sicili, 99/99 Rota & Özellik Kapsamı ve Temiz Runner Kapı Kanıtı",
+  "branch": "release/production-readiness-2026-11-28",
+  "base_sha": "318e66996b6713a282f44b5c2abea9ad171e573a",
+  "generated_at_utc": "2026-12-13T23:20:00Z",
+  "data_class": "DISPOSABLE_SYNTHETIC",
+  "status": "PASS",
+  "live_isolation_guarantee": {
+    "live_db_host_port": "127.0.0.1:5432",
+    "live_db_name": "mas_radar_dev",
+    "live_db_connections": 0,
+    "live_db_queries": 0,
+    "live_app_port_3000_connections": 0,
+    "pnpm_install_executed": false,
+    "historical_migrations_0001_0126_modified": false,
+    "isolated_pg16_cluster": "127.0.0.1:55486 (<REPO_ROOT>/scratch/pg16, PostgreSQL 16.14)",
+    "isolated_user_dbs_after_teardown": 0,
+    "scratch_and_dist_cleaned": true
+  },
+  "schema_head": {
+    "migration_count": 126,
+    "latest_version": "0126",
+    "latest_file": "0126_f83b_inlinable_rls_and_route_slo_perf.sql",
+    "checksum_digest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+    "database_schema_doc_synced": true
+  },
+  "route_and_feature_coverage": {
+    "ek_a_filesystem_routes_total": 99,
+    "page_guarded_routes": 82,
+    "auth_page_routes": 2,
+    "public_probe_routes": 3,
+    "api_guarded_routes": 12,
+    "all_app_routes_union": 99,
+    "uncovered_routes_in_route_access": 0,
+    "feature_registry_entries": 38,
+    "placeholder_generic_test_entries": 0,
+    "broken_package_script_references": 0,
+    "uncovered_routes_in_feature_registry": 0
+  },
+  "code_hygiene_and_package_risk": {
+    "stale_todo_fixme_hack_xxx_in_src_and_scripts": 0,
+    "test_only_calls": 0,
+    "test_todo_calls": 0,
+    "unconditional_test_skips": 0,
+    "documented_conditional_env_skips": [
+      {
+        "guard": "DISPOSABLE_DB_URL / hasDisposableDb / CLUSTER_GATE",
+        "files_pattern": "tests/architecture/f81*, tests/security/f82*, tests/perf/f83*, tests/finance/f3*, tests/finance/f4*, tests/production/f5*, tests/reports/f62*, tests/reminders/f64*, tests/data-quality/f66*, tests/financial/*",
+        "reason": "Canlı 127.0.0.1:5432 / mas_radar_dev veritabanına kazara bağlantı açılmasını engeller; yalnız harcanabilir izole PostgreSQL 16 URL tanımlı olduğunda çalışır (Aşama A'da izole 127.0.0.1:55486 üzerinde koşulup doğrulandı)."
+      },
+      {
+        "guard": "MAS_SKIP_SELF_SPAWN_PG16 === '1'",
+        "files_pattern": "tests/production/f53*, tests/scenarios/f54*, tests/scenarios/f55*, tests/perf/phase09*",
+        "reason": "Düşük diskli veya DB'siz salt birim testi koşularında kendi kendine initdb kümesi açmasını kontrollü devre dışı bırakır; Aşama A'da izole 127.0.0.1:55486 üzerinde tam kapsamla PASS etti."
+      },
+      {
+        "guard": "MAS_RUN_BROWSER_ACCEPTANCE === '1'",
+        "files_pattern": "tests/ux/f71*, tests/ux/f73*, tests/ux/f74*, tests/ux/f75*",
+        "reason": "Playwright tarayıcı ikilileri (Chromium/Edge), tam Next.js üretim derlemesi ve yerel PG16 gerektiren tam-yığın görsel kabul bloklarını CI Job 1 (static: pnpm test) koşusundan ayırır; saf birim/IA/WCAG/grafik/Ek-A sözleşme blokları her pnpm test koşusunda koşulsuz çalışır, tarayıcı kapıları CI Job 6..8 ve F7.5'te çalışır."
+      }
+    ],
+    "pnpm_audit_prod_high": {
+      "command": "pnpm audit --prod --audit-level=high --json",
+      "exit_code": 0,
+      "total_dependencies": 263,
+      "prod_dependencies": 168,
+      "optional_dependencies": 95,
+      "unwaived_high_or_critical": 0,
+      "raw_metadata_counts": {
+        "critical": 0,
+        "high": 1,
+        "moderate": 2,
+        "low": 0,
+        "info": 0
+      },
+      "mitigated_advisories": [
+        {
+          "ghsa_id": "GHSA-2756-j7rr-9464",
+          "cwe": "CWE-22",
+          "severity": "high",
+          "dependency_path": ".>exceljs@4.4.0>unzipper@0.10.14",
+          "patched_versions": ">=0.12.5",
+          "code_mitigation": "src/lib/importers/zip-guard.ts#inspectZipSafety tüm .xlsx yükleme noktalarında ExcelJS öncesinde ham ZIP Central Directory ve Local File Header girdi adlarını tarar; '..', başlangıç '/' veya '\\', Windows sürücü öneki, NUL/kontrol baytı ve CD<>LFH başlık uyumsuzluğunu UNSAFE_ENTRY_PATH ile reddeder. Ayrıca uygulama hiçbir yerde unzipper.Extract disk çıkarıcısını çağırmaz.",
+          "workspace_config": "pnpm-workspace.yaml#auditConfig.ignoreGhsas"
+        }
+      ]
+    }
+  },
+  "clean_runner_gates": {
+    "stage_a_isolated_pg16_db_gates": {
+      "cluster": "127.0.0.1:55486 (PostgreSQL 16.14)",
+      "gates": [
+        { "command": "scripts/db/migrate.ts", "exit_code": 0, "result": "126/0126 applied, checksum fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620" },
+        { "command": "scripts/db/roles-verify.ts", "exit_code": 0, "result": "8/8 PASS" },
+        { "command": "scripts/db/roles-rls-verify.ts", "exit_code": 0, "result": "40/40 PASS (132 tables RLS, 91 views security_invoker=true, 660 tier*table matrix)" },
+        { "command": "scripts/db/security-matrix-verify.ts", "exit_code": 0, "result": "17/17 PASS (48/48 server-action auth)" },
+        { "command": "scripts/db/export-leakage-verify.ts", "exit_code": 0, "result": "43/43 PASS" },
+        { "command": "scripts/db/constraints-verify.ts", "exit_code": 0, "result": "88/88 PASS" },
+        { "command": "scripts/db/transitions-verify.ts", "exit_code": 0, "result": "263/263 PASS" },
+        { "command": "scripts/db/reconciliation-verify.ts", "exit_code": 0, "result": "77/77 PASS" },
+        { "command": "scripts/ci/verify-rg-disposable.ts", "exit_code": 0, "result": "11 PASS | 1 HOST_GATE_REQUIRED (RG-03) | 0 FAIL (RG-15 mandatory16Sha256Intact=true)" },
+        { "command": "vitest run tests/reports/f62-reports-briefing-and-tasks.test.ts", "exit_code": 0, "result": "6/6 PASS" },
+        { "command": "vitest run tests/financial/golden-end-to-end-cfo-suite.test.ts", "exit_code": 0, "result": "8/8 PASS" },
+        { "command": "vitest run tests/perf/f83b-route-latency.test.ts", "exit_code": 0, "result": "6/6 PASS" },
+        { "command": "vitest run tests/production/f53-roi-and-finance-allocation.test.ts", "exit_code": 0, "result": "7/7 PASS" },
+        { "command": "vitest run tests/scenarios/f54-scenario-workspace.test.ts", "exit_code": 0, "result": "7/7 PASS" },
+        { "command": "vitest run tests/scenarios/f55-optimization-and-f5-gate.test.ts", "exit_code": 0, "result": "6/6 PASS" },
+        { "command": "vitest run tests/architecture/f81-data-architecture-and-upgrade.test.ts", "exit_code": 0, "result": "8/8 PASS" },
+        { "command": "vitest run tests/security/f82-defense-roles-and-rls.test.ts", "exit_code": 0, "result": "7/7 PASS" }
+      ],
+      "post_stage_teardown": "DROP DATABASE ... WITH (FORCE) -> remaining_user_dbs=0 -> pg_ctl stop -m immediate -> scratch/ removed"
+    },
+    "stage_b_static_boundary_and_unit_gates": {
+      "gates": [
+        { "command": "eslint . --max-warnings 0", "exit_code": 0, "result": "0 errors, 0 warnings" },
+        { "command": "tsc --noEmit -p tsconfig.json", "exit_code": 0, "result": "0 errors" },
+        { "command": "scripts/boundary-verify.ts", "exit_code": 0, "result": "8/8 PASS" },
+        { "command": "scripts/phase17-verify.ts", "exit_code": 0, "result": "9/9 PASS" },
+        { "command": "scripts/phase18-verify.ts", "exit_code": 0, "result": "13/13 PASS (docs/database-schema.md covers 0022..0126)" },
+        { "command": "scripts/ci/verify-secret-exposure.ts", "exit_code": 0, "result": "ALL PASS (0 leaks, self-test 8/8 positive, 5/5 negative)" },
+        { "command": "pnpm audit --prod --audit-level=high --json", "exit_code": 0, "result": "advisories={}, 0 unwaived high/critical" },
+        { "command": "vitest run (full DB-free repository suite)", "exit_code": 0, "result": "216 passed | 7 skipped (223 files), 3429 passed | 215 skipped (3644 tests), 0 failed" }
+      ]
+    },
+    "stage_c_production_build_and_phase16_windows_proof": {
+      "node_exec_path": "C:\\Program Files\\nodejs\\node.exe",
+      "gates": [
+        { "command": "MAS_NEXT_CPUS=1 MAS_DISABLE_WEBPACK_CACHE=1 MAS_NEXT_DIST_DIR=.next-f84 scripts/build-safe.ts", "exit_code": 0, "result": "99/99 Ek A routes compiled, BUILD_ID generated" },
+        { "command": "scripts/prepare-runtime.ts", "exit_code": 0, "result": "24-month payment horizon + schema parity verified" },
+        { "command": "PHASE16_PORT=3184 MAS_NEXT_DIST_DIR=.next-f84 scripts/phase16-verify.ts", "exit_code": 0, "result": "18/18 PASS (/ready, /health, /version, protected route 307, 429 rate-limit + envelope + retry-after + x-request-id, Server Action CSRF Origin abort, api-response unit tests)" }
+      ],
+      "post_stage_teardown": "DROP DATABASE mas_radar_phase16_verify WITH (FORCE) -> remaining_user_dbs=0 -> pg_ctl stop -m immediate -> scratch/ and .next-f84 removed -> tsconfig.json reverted"
+    },
+    "testsprite": {
+      "status": "NOT_RUN",
+      "reason": "Master Plan §2.6 kuralı gereği finans şeması/verisi taşıyan yerel Windows iş istasyonu dış tünele açılmaz ve TestSprite CLI localhost/RFC1918 hedeflerini kabul etmez."
+    }
+  },
+  "finding_registry_summary": {
+    "required_categories": [
+      "CONFIRMED_DEFECT",
+      "MISSING_EVIDENCE",
+      "PRODUCT_DECISION",
+      "EXTERNAL_BLOCKER"
+    ],
+    "required_fields_per_entry": [
+      "behavior",
+      "source",
+      "user_impact",
+      "card",
+      "owner",
+      "status",
+      "recheck_condition"
+    ],
+    "counts": {
+      "CONFIRMED_DEFECT": { "total": 25, "closed": 25, "open": 0 },
+      "MISSING_EVIDENCE": { "total": 6, "closed": 0, "open_tracked": 6 },
+      "PRODUCT_DECISION": { "total": 15, "closed": 13, "open_tracked": 2 },
+      "EXTERNAL_BLOCKER": { "total": 12, "closed": 0, "open_tracked": 12 }
+    }
+  },
+  "finding_registry": [
+    {
+      "id": "FND-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "FEATURE_REGISTRY içinde package.json#scripts tablosunda bulunmayan 'import:v2:verify' betik referansı tanımlıydı.",
+      "source": "src/lib/feature-registry.ts & package.json#scripts",
+      "user_impact": "Sistem özellikleri (/system/features) ve sürüm doğrulama matrisi var olmayan bir kapı komutuna işaret ederek yanlış doğrulama sinyali üretiyordu.",
+      "card": "F0.2 / F2.1 / F8.4",
+      "owner": "ENG-PLATFORM",
+      "status": "CLOSED",
+      "recheck_condition": "Her PR'da tests/package-script-references.test.ts ve tests/ci/f84-ci-and-debt-closure.test.ts FEATURE_REGISTRY.verifiedBy girdilerinin tamamını package.json#scripts ile doğrular.",
+      "closing_evidence": "Commit 3744569 & 7ee06cb + tests/ci/f84-ci-and-debt-closure.test.ts PASS"
+    },
+    {
+      "id": "FND-02",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "V2 16_MAKINE_ROI yazıcısı (writeMachineAsset) yalnız machine_assets tablosuna yazıyor, /production/roi ekranının okuduğu machine_roi_snapshots tablosunu üretmiyordu.",
+      "source": "src/lib/importers/v2/mapper.ts & src/lib/production/engine.ts & src/lib/production/capex-roi.ts",
+      "user_impact": "16_MAKINE_ROI sekmesi yüklendikten sonra /production/roi ekranında gelir/maliyet/net '—' kalıyor ve CAPEX tablosu 0 satır gösteriyordu.",
+      "card": "F2.7 / F2.8 / F5.3",
+      "owner": "ENG-PRODUCTION",
+      "status": "CLOSED",
+      "recheck_condition": "16_MAKINE_ROI şeması veya ROI hesap motoru değiştiğinde tests/production/f53-roi-and-finance-allocation.test.ts (7/7 PASS) yeniden koşulur.",
+      "closing_evidence": "Commit ef79030, 97f8c25, 7e0fbae + f53-roi-and-finance-allocation.test.ts 7/7 PASS"
+    },
+    {
+      "id": "FND-03",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "V2 sözleşmesi kodda 17 sekme ve 200 kolon (17_KREDI_LIMITLERI dahil) olduğu halde docs/standard-import-v2.md 16 sekme ve 187 kolon bildiriyordu.",
+      "source": "src/lib/importers/v2/contract.ts ↔ docs/standard-import-v2.md",
+      "user_impact": "Operatör ve şablon belgeleri 17_KREDI_LIMITLERI sekmesini ve gerçek kolon sayısını eksik gösteriyordu.",
+      "card": "F2.1 / F2.8",
+      "owner": "ENG-IMPORT",
+      "status": "CLOSED",
+      "recheck_condition": "contract.ts DATA_SHEETS değiştiğinde contract-sync ve domain-map birim testleri doküman paritesini denetler.",
+      "closing_evidence": "Commit 7ee06cb & 97f8c25 + src/lib/importers/v2/domain-map.test.ts PASS"
+    },
+    {
+      "id": "FND-04B",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Yedi okuma/hesap yüzeyinde (financing/rules, facts/engine, reports/engine & rules, overview-snapshot, analytics/snapshots, scenarios/engine, production/engine mapFinanceCostAllocations) yabancı para çek/kredi tutarları TRY ile 1:1 toplanabiliyordu.",
+      "source": "src/lib/financing/rules.ts, src/lib/facts/engine.ts, src/lib/reports/engine.ts, src/lib/home/overview-snapshot.ts, src/lib/analytics/snapshots.ts, src/lib/scenarios/engine.ts, src/lib/production/engine.ts",
+      "user_impact": "USD/EUR/GBP çek veya kredi bulunan veri kümelerinde kur çevrimi olmadan sahte TL toplamı (ör. 1.000 USD + 10.000 TRY = 11.000 TL) üretilme riski vardı.",
+      "card": "F2.4 / F3.5 / F5.3 / F5.4 / F6.1 / F6.2 / F6.3",
+      "owner": "ENG-FINANCE",
+      "status": "CLOSED",
+      "recheck_condition": "Yeni finansal toplama/KPI sorgusu eklendiğinde DEC-F04-02 çoklu-döviz testleri (f53, f54, f62, golden-fixture, overview-snapshot) koşulur.",
+      "closing_evidence": "Commit ce4ddb0, 0b662d0, 7e0fbae, 9655f5d, 7ef8d98, 8cbdc1f, 62e79c6 + f53/f54/f62/golden-fixture PASS"
+    },
+    {
+      "id": "FND-05",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "V2 domain-map.ts üzerindeki not_persisted kolon çözünürlükleri eksik belgelenmişti ve 10_URUNLER unit_cost/unit_price/currency kolonları loadCatalogProducts tarafından okunmuyordu.",
+      "source": "src/lib/importers/v2/domain-map.ts & src/lib/production/engine.ts#loadCatalogProducts",
+      "user_impact": "10_URUNLER ile aktarılan birim fiyat ve maliyet /production/costs ürün kataloğunda görünmüyordu.",
+      "card": "F2.1 / F2.5 / F5.2",
+      "owner": "ENG-IMPORT",
+      "status": "CLOSED",
+      "recheck_condition": "V2 şablon kolonları veya ürün kataloğu sorgusu değiştiğinde domain-map.test.ts ve f52 maliyet testleri koşulur.",
+      "closing_evidence": "Commit 7ee06cb, a415fe1, ea15890 + domain-map.test.ts PASS"
+    },
+    {
+      "id": "FND-06",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "14_KAPASITE ve 15_MALIYET V2 aktarımı sonrasında part_profitability_runs otomatik yenilenmiyor ve recomputeCostModelRollup dövizli maliyet kalemlerini TCMB kuruyla ayırmıyordu.",
+      "source": "src/app/(dashboard)/data/imports/v2/actions.ts & src/lib/production/engine.ts#recomputeCostModelRollup",
+      "user_impact": "V2 yüklemesi sonrası /production/profitability ekranı manuel yenilemeye kadar bayat kalabiliyor ve dövizli maliyet satırları hatalı toplanabiliyordu.",
+      "card": "F2.6 / F2.8 / F5.2",
+      "owner": "ENG-PRODUCTION",
+      "status": "CLOSED",
+      "recheck_condition": "V2 post-commit zinciri veya maliyet modeli değiştiğinde f26/f28/f52 testleri koşulur.",
+      "closing_evidence": "Commit fecf609, 97f8c25, ea15890"
+    },
+    {
+      "id": "FND-07B",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "15_MALIYET sekmesi önizlemede finance_operator rolüne izin verirken onay anında reference sınıfındaki cost_models tablosuna yazarken RLS 42501 çelişkisi üretiyordu.",
+      "source": "src/lib/importers/v2/service.ts & src/lib/importers/v2/mapper.ts & src/lib/production/engine.ts",
+      "user_impact": "finance_operator rolü önizlemede yeşil görünen 15_MALIYET aktarımında commit aşamasında beklenmedik yetki hatası alabiliyordu.",
+      "card": "F2.3 / F2.6 / F8.2",
+      "owner": "ENG-SECURITY",
+      "status": "CLOSED",
+      "recheck_condition": "TABLE_CLASS veya V2 forbiddenSheetsFor kuralları değiştiğinde v2-rls-maker-checker ve f82 testleri koşulur.",
+      "closing_evidence": "Commit 63cea0e, fecf609, 6ee4c8d + f82-defense-roles-and-rls.test.ts 7/7 PASS"
+    },
+    {
+      "id": "FND-08",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Bazı dinamik rotalarda (/api/ledger/reconciliation/[runId]/export, /data/imports/[workbookId]*, /payments/[paymentId]/edit vb.) ön UUID doğrulaması eksikti ve route-access.ts yorumları 80/400 eski sayısını taşıyıp 99 Ek A rotasının birleşik envanterini dışa aktarmıyordu.",
+      "source": "src/lib/authz/route-access.ts & dinamik page.tsx / route.ts dosyaları",
+      "user_impact": "Bozuk UUID parametreleri 400/404 yerine PostgreSQL 22P02 hatasına düşebiliyor ve statik rota kapsam denetimi tüm 99 Ek A rotasını tek dizide kilitlemiyordu.",
+      "card": "F2.3 / F3.1 / F4.3 / F8.4",
+      "owner": "ENG-SECURITY",
+      "status": "CLOSED",
+      "recheck_condition": "src/app altına yeni page.tsx veya route.ts eklendiğinde route-access.test.ts (501/501) ve f84-ci-and-debt-closure.test.ts 99/99 eşleşmesini zorunlu tutar.",
+      "closing_evidence": "Commit 63cea0e, 57040ee, 6c483c4 + F8.4 ALL_APP_ROUTES (99/99) & route-access.test.ts 501/501 PASS"
+    },
+    {
+      "id": "FND-09",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "src/lib/feature-registry.ts içinde 11 satır yer tutucu ['test'] doğrulama girdisi taşıyordu, 99 Ek A rotasının tamamı özellik siciline bağlanmamıştı ve docs/database-schema.md 0126 migration'ını içermiyordu.",
+      "source": "src/lib/feature-registry.ts, package.json & docs/database-schema.md",
+      "user_impact": "Özellik bazlı doğrulama izlenebilirliği eksik kalıyor ve phase18-verify şema dokümanı kontrolü 0126'da kırılıyordu.",
+      "card": "F0.2 / F8.4",
+      "owner": "ENG-PLATFORM",
+      "status": "CLOSED",
+      "recheck_condition": "Her yeni özellik/rota veya SQL migration eklendiğinde phase18-verify (13/13) ve f84-ci-and-debt-closure.test.ts somut gate ve şema paritesini denetler.",
+      "closing_evidence": "F8.4 FEATURE_REGISTRY (38 yetenek, 0 ['test'], 99/99 rota) + docs/database-schema.md (0126) + phase18-verify 13/13 PASS"
+    },
+    {
+      "id": "RES-F31-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Ödeme Radarı (/radar, /payments, /payments/items) yüzeylerinde kısmi/iptal ödeme örnekleri ve 24 aylık ensureWindow pencere paritesinde kenar durum farkları bulunuyordu.",
+      "source": "src/lib/radar/engine.ts & src/lib/radar/queries.ts",
+      "user_impact": "Kısmi ödenmiş veya iptal edilmiş ödeme kalemlerinde üç radar yüzeyi arasında tutar/durum uyumsuzluğu oluşabilirdi.",
+      "card": "F3.1",
+      "owner": "ENG-FINANCE",
+      "status": "CLOSED",
+      "recheck_condition": "Radar sorguları değiştiğinde radar rules/queries testleri ve mandatory-16 Senaryo 6/7 koşulur.",
+      "closing_evidence": "Commit 57040ee + mandatory-16-scenarios.test.ts 16/16 PASS"
+    },
+    {
+      "id": "RES-F31-02",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Eksik tutarlı (BLANK != ZERO) değişken ödeme örneklerinin vade listesi ve hatırlatıcı özetlerindeki 0 TL'ye zorlanma riski.",
+      "source": "src/lib/radar/rules.ts & src/lib/reminders/rules.ts",
+      "user_impact": "Tutarı henüz girilmemiş fatura/ödeme kalemi 0 TL sanılarak likidite açığını gizleyebilirdi.",
+      "card": "F3.1 / F6.4",
+      "owner": "ENG-FINANCE",
+      "status": "CLOSED",
+      "recheck_condition": "computeObligationAmounts ve unknown-zero-source-integrity.test.ts her birim testi koşusunda doğrulanır.",
+      "closing_evidence": "Commit 57040ee & f535aa0 + unknown-zero-source-integrity.test.ts 8/8 PASS"
+    },
+    {
+      "id": "RES-F32-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "loadOvernightDeltaAttribution tek-döviz TRY modunda ilgisiz yabancı para hesabında NULL açılış (FIN-03) varken veya own_transfer hareketlerinde gece nakit deltasını yanlış sınıflandırabiliyordu.",
+      "source": "src/lib/briefing/delta-attribution.ts",
+      "user_impact": "CFO Sabah Brifingi gece nakit değişim köprüsünde iç virmanlar tahsilat/ödeme gibi görünebiliyor veya ilgisiz EUR hesabı TRY deltasını bloke edebiliyordu.",
+      "card": "F3.2 / F6.2",
+      "owner": "ENG-FINANCE",
+      "status": "CLOSED",
+      "recheck_condition": "tests/reports/f62-reports-briefing-and-tasks.test.ts Test #5 ve golden-end-to-end-cfo-suite.test.ts her DB kapısında doğrulanır.",
+      "closing_evidence": "Commit 8cbdc1f + f62-reports-briefing-and-tasks.test.ts 6/6 PASS"
+    },
+    {
+      "id": "F8.1-ITEM-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "decideApproval ve executeOptimizationPlan ayrı yürütme yolları kullanıyor, payment_instances.due_day GENERATED STORED ve VUK 0044/0104 düzenlenmiş fatura değişmezliği altında hata üretebiliyordu.",
+      "source": "src/lib/optimization/execution.ts & src/lib/approvals/engine.ts",
+      "user_impact": "Onaylanan likidite optimizasyon planı canlı PostgreSQL 16 üzerinde uygulanırken 428C9 veya P0001 hatasıyla başarısız olabiliyordu.",
+      "card": "F8.1",
+      "owner": "ENG-ARCHITECTURE",
+      "status": "CLOSED",
+      "recheck_condition": "tests/architecture/f81-data-architecture-and-upgrade.test.ts Test #3 her şema/optimizasyon değişikliğinde koşulur.",
+      "closing_evidence": "Commit afb9122 + f81-data-architecture-and-upgrade.test.ts 8/8 PASS"
+    },
+    {
+      "id": "F8.1-ITEM-02",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "0116 ile legal_entity_id eklenen çekirdek tablolara yazan bazı motorlar ikincil tüzel kişilik (MAS-SUB, is_default=false) aktifken açık legal_entity_id bağlamadığı için 0122 RESTRICTIVE RLS altında 42501 alıyordu.",
+      "source": "src/lib/ledger/posting-engine.ts, src/lib/treasury/engine.ts, src/lib/invoices/engine.ts, src/lib/radar/engine.ts, src/lib/counterparties/engine.ts",
+      "user_impact": "İkincil grup şirketinde çalışan operatör/yönetici kayıt oluştururken RLS yetki hatası alıyordu.",
+      "card": "F8.1",
+      "owner": "ENG-ARCHITECTURE",
+      "status": "CLOSED",
+      "recheck_condition": "f81-data-architecture-and-upgrade.test.ts Test #4 düşük yetkili mas_radar_app oturumunda ikincil şirket yazımlarını doğrular.",
+      "closing_evidence": "Commit afb9122 + f81-data-architecture-and-upgrade.test.ts 8/8 PASS"
+    },
+    {
+      "id": "F8.1-ITEM-03",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "14_KAPASITE sekmesi tek başına yeniden yüklendiğinde capacity_models.monthly_minutes ve bağlı cost_models.effective_monthly_minutes eski önbellek değerinde kalabiliyordu.",
+      "source": "src/lib/production/shopfloor-capacity.ts & src/lib/production/engine.ts",
+      "user_impact": "Kapasite güncellemesi sonrası makine dakika tahsisi ve başabaş TL/dk hesabı eski kapasite dakikasıyla çelişebiliyordu.",
+      "card": "F8.1",
+      "owner": "ENG-PRODUCTION",
+      "status": "CLOSED",
+      "recheck_condition": "f81-data-architecture-and-upgrade.test.ts Test #5 canlı V2 yeniden yüklemesinde tek kaynak kapasite türetimini doğrular.",
+      "closing_evidence": "Commit afb9122 + f81-data-architecture-and-upgrade.test.ts 8/8 PASS"
+    },
+    {
+      "id": "F8.1-RES-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "0118 ile eklenen work_centers ve inventory_items yazıcıları ikincil tüzel kişilik (MAS-SUB) oturumunda legal_entity_id bağlamadığı için RESTRICTIVE RLS tarafından 42501 ile reddediliyordu.",
+      "source": "src/lib/production/work-centers.ts & src/lib/production/inventory.ts",
+      "user_impact": "İkincil tüzel kişilikte iş istasyonu ve stok kartı tanımlanamıyordu.",
+      "card": "F8.2",
+      "owner": "ENG-SECURITY",
+      "status": "CLOSED",
+      "recheck_condition": "tests/security/f82-defense-roles-and-rls.test.ts [F8.2-02] hem MAS-SUB yazım başarısını hem çapraz şirket 42501 reddini doğrular.",
+      "closing_evidence": "Commit 6ee4c8d + f82-defense-roles-and-rls.test.ts 7/7 PASS"
+    },
+    {
+      "id": "G-05-CODE",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "src/lib/env.ts içindeki localWorkstationAutologin bayrağı NODE_ENV === 'production' altında açık unutulduğunda loopback üzerinde parolasız admin girişine izin verebiliyordu.",
+      "source": "src/lib/env.ts, src/lib/auth.ts, src/app/login/page.tsx, src/app/login/actions.ts",
+      "user_impact": "Üretim modunda ortam değişkeni açık unutulursa parola ve must_change_password doğrulaması atlanabilirdi.",
+      "card": "F8.2",
+      "owner": "ENG-SECURITY",
+      "status": "CLOSED",
+      "recheck_condition": "f82-defense-roles-and-rls.test.ts [F8.2-01] ve local-passwordless-guard.test.ts NODE_ENV=production altında tüm bypass bayraklarının fail-closed kaldığını doğrular.",
+      "closing_evidence": "Commit 6ee4c8d + f82-defense-roles-and-rls.test.ts 7/7 PASS"
+    },
+    {
+      "id": "R-F83-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "0122 matches_active_legal_entity fonksiyonu proconfig (SET search_path) taşıdığı için PostgreSQL tarafından satır içine açılamıyor ve 60k satır hacminde 4 rotada DEC-F04-12 duvar saati (<=2000 ms) ile 8 rotada tekil SQL (<=250 ms) SLO bütçesini aşıyordu.",
+      "source": "supabase/migrations/0126_f83b_inlinable_rls_and_route_slo_perf.sql, src/lib/home/overview-snapshot.ts, src/lib/cashflow/live-hybrid.ts, src/lib/radar/queries.ts",
+      "user_impact": "Yüksek veri hacminde /overview, /cashflow, /finance/bank ve /insights/briefing ekranlarının açılışı 3,9–17,0 saniye sürüyordu.",
+      "card": "F8.3b",
+      "owner": "ENG-PERF",
+      "status": "CLOSED",
+      "recheck_condition": "perf:route-slo (ROUTE_SLO_WALLCLOCK=1 66/66 PASS, CI 34/34 PASS) ve tests/perf/f83b-route-latency.test.ts (6/6 PASS, 0n kuruş farkı) her performans/RLS değişikliğinde koşulur.",
+      "closing_evidence": "Commit 318e669 + route-slo 66/66 PASS + f83b-route-latency.test.ts 6/6 PASS"
+    },
+    {
+      "id": "F8.2-RES-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "tests/security/write-gates.test.ts içinde 3 statik AST uyumsuzluğu (payments/runs/[runId]/export ad-alanı auth çağrısı, run-second-operator-drill.ts runAsUser kullanımı, telegram/assistant.ts saf money importu) vardı; ayrıca scripts/phase16-verify.ts Windows'ta boşluklu process.execPath + shell:true nedeniyle başlatılamıyor ve phase17/18 alt süreçleri worktree junction'ında pnpm exec deps-check tetikliyordu.",
+      "source": "src/app/api/payments/runs/[runId]/export/route.ts, tests/security/write-gates.test.ts, scripts/phase16-verify.ts, scripts/phase17-verify.ts, scripts/phase18-verify.ts",
+      "user_impact": "Güvenlik AST kapısı (write-gates) ve Windows üzerinde Faz 16/17/18 doğrulama kapıları temiz koşucuda hata veriyordu.",
+      "card": "F8.4",
+      "owner": "ENG-PLATFORM",
+      "status": "CLOSED",
+      "recheck_condition": "Her CI koşusunda write-gates.test.ts, phase16:verify (18/18), phase17:verify (9/9) ve phase18:verify (13/13) sıfır hatayla geçmelidir.",
+      "closing_evidence": "F8.4: write-gates.test.ts PASS + Windows phase16-verify.ts 18/18 PASS + phase17 9/9 PASS + phase18 13/13 PASS"
+    },
+    {
+      "id": "R-F83-05",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Taban test paketinde R-F83-05 ile raporlanan ve tam taramada yakalanan hatalar bulunuyordu: /system/audit sunucu sayfalama çubuğu (phase08), golden-fixture FIN-CHK-03 çoklu döviz alanları, financing/engine savepoint mock uyumsuzluğu (mandatory-16 & agent10) ve verify-rg-disposable CRLF SHA-256 sapması, view-math-and-fin03, wave4a/4b/5b/6 kontrat güncellemeleri, f53..f55 sabit 125 migration sayısı, f62 resetF62Tables FK 23503 + gece yarısı sabit tarih hatası ve f71..f75 tarayıcı kabul bloklarının DB'siz CI Job 1'de tetiklenmesi.",
+      "source": "src/app/(dashboard)/system/audit/page.tsx, src/lib/financing/engine.ts, scripts/ci/verify-rg-disposable.ts, tests/financial/*, tests/unit/wave*, tests/reports/f62*, tests/production/f53*, tests/scenarios/f54..f55*, tests/ux/f71..f75*",
+      "user_impact": "Birim ve entegrasyon test süitleri temiz CI koşucusunda ve gece yarısı gün dönümünde deterministik olarak yeşil kalamıyordu.",
+      "card": "F8.4",
+      "owner": "ENG-QA",
+      "status": "CLOSED",
+      "recheck_condition": "Tüm 223 test dosyası (DB'siz modda 216 passed / 7 skipped / 0 failed, 3429 test PASS) ve izole PG16 DB kapıları (f62, golden-cfo, f81, f82, f83b, f53..f55, verify-rg-disposable) %100 PASS etmelidir.",
+      "closing_evidence": "F8.4: 223/223 Vitest dosyası 0 FAIL (3429 PASS) + mandatory-16 (orijinal SHA-256 korunarak 16/16 PASS) + verify-rg-disposable 0 FAIL + f62 6/6 PASS"
+    },
+    {
+      "id": "F8.4-LINT-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "F8.3b sonrasında src/app/(dashboard)/page.tsx satır 42'de kullanılmayan fetchOverviewSecondaryRaw importu kalmış ve eslint . --max-warnings 0 kapısını düşürüyordu.",
+      "source": "src/app/(dashboard)/page.tsx & tests/perf/f83b-route-latency.test.ts",
+      "user_impact": "CI Job 1 (static: pnpm lint) sıfır uyarı politikası altında başarısız oluyordu.",
+      "card": "F8.4",
+      "owner": "ENG-PLATFORM",
+      "status": "CLOSED",
+      "recheck_condition": "Her PR'da eslint . --max-warnings 0 komutu 0 hata ve 0 uyarı ile geçmelidir.",
+      "closing_evidence": "F8.4: eslint . --max-warnings 0 -> 0 errors, 0 warnings"
+    },
+    {
+      "id": "F8.4-CI-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": ".github/workflows/ci.yml içinde on.push dal filtresi bulunmadığından PR dallarında çift iş akışı tetikleniyordu (G-03) ve Job 3 mas_radar_app yetki sorgusu rolinherit=false (NOINHERIT) alanını kontrol etmiyordu.",
+      "source": ".github/workflows/ci.yml",
+      "user_impact": "Özel depoda Actions dakika kotası iki kat harcanıyor ve CI Job 3 rol mirası regresyonunu doğrudan SQL adımında yakalamıyordu.",
+      "card": "F8.4",
+      "owner": "ENG-PLATFORM",
+      "status": "CLOSED",
+      "recheck_condition": "tests/ci/f84-ci-and-debt-closure.test.ts ci.yml dal filtresini, betik/dosya referanslarını ve NOINHERIT kontrolünü doğrular.",
+      "closing_evidence": "F8.4: .github/workflows/ci.yml güncellendi + tests/ci/f84-ci-and-debt-closure.test.ts PASS"
+    },
+    {
+      "id": "F8.4-PKG-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "pnpm audit --prod --audit-level=high taramasında exceljs@4.4.0 -> unzipper@0.10.14 geçişli bağımlılığında GHSA-2756-j7rr-9464 (CWE-22 Zip-Slip yol doğrulama atlatması, high) bildirimi açık durumdaydı.",
+      "source": "src/lib/importers/zip-guard.ts, pnpm-workspace.yaml, pnpm-lock.yaml",
+      "user_impact": "Zararlı hazırlanmış ZIP/XLSX girdi adları ham ZIP sınırında reddedilmezse yol geçişi riski oluşabilir ve CI Job 1 pnpm audit adımı exit 1 ile kırılırdı.",
+      "card": "F8.4",
+      "owner": "ENG-SECURITY",
+      "status": "CLOSED",
+      "recheck_condition": "exceljs paketi unzipper >= 0.12.5 sürümüne geçtiğinde pnpm-workspace.yaml#auditConfig.ignoreGhsas muafiyeti kaldırılır; her koşuda f84-ci-and-debt-closure.test.ts zararlı '../evil.txt' ve 'C:\\evil.txt' ZIP girdilerinin UNSAFE_ENTRY_PATH ile reddedildiğini doğrular.",
+      "closing_evidence": "F8.4: inspectZipSafety CWE-22 sertleştirmesi + pnpm audit --prod --audit-level=high --json exit 0 + f84-ci-and-debt-closure.test.ts PASS"
+    },
+    {
+      "id": "BUG-F92-01..04",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Günlük yedekleyici doküman kasasını .data/documents altında aradığı için 36 CAS dosyasını atlıyor, off-device doğrulayıcı yan dosya SHA-256 sağlamalarını çapraz kontrol etmiyor ve DR tatbikatı CAS arşivini geri yüklemiyordu.",
+      "source": "scripts/ops/backup-daily.ts, scripts/ops/verify-offdevice-backup.ts, scripts/ops/offdevice-copy.ts, scripts/ops/verify-restore-drill-fast.ts",
+      "user_impact": "Felaket kurtarma anında veritabanı geri yüklense dahi ekli fatura/dekont PDF/CSV belgeleri eksik kalabilirdi.",
+      "card": "F9.2",
+      "owner": "OPS-01",
+      "status": "CLOSED",
+      "recheck_condition": "tests/ops/f92-backup-and-dr.test.ts (5/5) ve verify-restore-drill-fast.ts hem DB hem CAS SHA-256 paritesini doğrular.",
+      "closing_evidence": "Commit 6123b27 & 2a4af81 + f92-backup-and-dr.test.ts 5/5 PASS"
+    },
+    {
+      "id": "BUG-F93-01..05",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "Telemetri anlık görüntüsünde disk_free_gb ve worker_heartbeat_age_min sinyalleri eksikti, >48 saat bayat yedek ve delivery_uncertain outbox alarmları çift yönlü sınanmıyor ve /system/diagnostics ekranı valid_workbook_imports ile hizalı değildi.",
+      "source": "scripts/ops/telemetry-snapshot.ts, scripts/ops/telemetry-verify.ts, scripts/ops/telemetry-alerting-verify.ts, src/app/(dashboard)/system/diagnostics/page.tsx",
+      "user_impact": "Disk doluluğu veya arka plan işçisi durması durumunda operatöre erken uyarı gitmeyebilirdi.",
+      "card": "F9.3",
+      "owner": "OPS-02",
+      "status": "CLOSED",
+      "recheck_condition": "telemetry-verify.ts (27/27), telemetry-alerting-verify.ts (48/48) ve run-second-operator-drill.ts (29/29) her operasyon değişikliğinde koşulur.",
+      "closing_evidence": "Commit 8415fe6 + f93-telemetry-and-operator-drill.test.ts 78/78 PASS"
+    },
+    {
+      "id": "ME-F85-01",
+      "type": "MISSING_EVIDENCE",
+      "behavior": "Uygulamayı yazmayan bağımsız doğrulama ajanı tarafından yürütülecek çok-günlü entegre regresyon makbuzu (1. gün import, 2. gün tekrar/yenileme, veri düzeltme, dönem kapanışı, worker kesintisi, eski veri yükseltmesi ve geri alma) sıradaki F8.5 kartının çıktısıdır.",
+      "source": "docs/production-readiness-plan.md §4 F8.5",
+      "user_impact": "Tekil kart kapıları %100 yeşil olmakla birlikte fazlar arası uçtan uca çok-günlü işletim senaryosunun bağımsız ajan onayı F8.5'te tamamlanacaktır.",
+      "card": "F8.5",
+      "owner": "QA-INDEPENDENT",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F8.5 kartında docs/release-evidence/pr-2026-11-28/F8.5-*.{json,md} üretilip tüm çok-günlü akışlar PASS olduğunda kapatılır."
+    },
+    {
+      "id": "ME-F94-01",
+      "type": "MISSING_EVIDENCE",
+      "behavior": "README, docs/ops/*.md runbook'ları (DOC-F93-01..10: eski 113 şema sayısının 126/0126'ya güncellenmesi, genel <KURULUM_DİZİNİ>, tırnaklı .env.local ayrıştırma, CAS doküman geri yükleme adımları, ops:telemetry:watch), arşiv etiketleri ve tek sürüm manifesti F9.4 kartında birleştirilecektir.",
+      "source": "docs/ops/*.md, README.md, docs/operations/financial-source-recovery-runbook.md, F9.3-monitoring-and-second-operator.md §4",
+      "user_impact": "İkinci insan operatörün canlı devir tatbikatı öncesinde tüm runbook'ların tek güncel 126/0126 şema başı ve komut setiyle hizalanması gerekir.",
+      "card": "F9.4",
+      "owner": "OPS-DOCS",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F9.4 kartında tüm işletim belgeleri aday commit SHA ve 126/0126 checksum_digest (fb9de45fa2fa198f…) ile eşitlenip package.json çapraz kontrolü geçtiğinde kapatılır."
+    },
+    {
+      "id": "ME-F101-01",
+      "type": "MISSING_EVIDENCE",
+      "behavior": "Yetkili maskeli gerçek veri klonunda 126/0126 yükseltme provası, önce/sonra mali toplam mutabakatı, önceki sürüme dönüş (backout) tatbikatı ve şema sürüm uyumsuzluğunda fail-closed duruş kanıtı F10.1 kartında üretilecektir.",
+      "source": "docs/production-readiness-plan.md §4 F10.1",
+      "user_impact": "Canlı kesim öncesi gerçek veri dağılımı üzerinde geri dönüş noktası doğrulanmadan üretim geçişi yapılmaz.",
+      "card": "F10.1",
+      "owner": "OPS-RELEASE",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.1 yükseltme ve geri dönüş provası makbuzu 0 kuruş sapmayla PASS verdiğinde kapatılır."
+    },
+    {
+      "id": "ME-F102-01",
+      "type": "MISSING_EVIDENCE",
+      "behavior": "Finans sorumlusunun güncel gerçek kaynaklarla (<=45 gün V2 Excel, FIN-03 açılışlar, resmi banka ekstresi, SMMM mizanı) en az 1 haftalık canlı CFO pilot döngüsü ve dönem kapanış provası makbuzu F10.2 kartında üretilecektir.",
+      "source": "docs/production-readiness-plan.md §4 F10.2 & F1.4-reconciliation-readiness.md",
+      "user_impact": "Sentetik altın veri doğrulaması tamamlanmış olup canlı şirket verisiyle finans sorumlusu mutabakatı F10.2'de tamamlanacaktır.",
+      "card": "F10.2",
+      "owner": "FINANCE-STEWARD",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.2 her pilot günü fark/karar kaydı ve finans sorumlusu imzalı mutabakat tutanağı tamamlandığında kapatılır."
+    },
+    {
+      "id": "ME-F103-01",
+      "type": "MISSING_EVIDENCE",
+      "behavior": "Tek aday SHA üzerinde CI, off-device restore, görünürlük/dal koruması, veri tazeliği, güvenlik, UI, finansal doğruluk, pilot ve ikinci operatör devrini toplayan nihai Release Hakemi (GO / NO-GO) kararı F10.3 kartında verilecektir.",
+      "source": "docs/production-readiness-plan.md §4 F10.3",
+      "user_impact": "Tüm teknik ve dış/operasyonel kapılar tek SHA altında toplanmadan GO kararı verilmez.",
+      "card": "F10.3",
+      "owner": "RELEASE-REFEREE",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.3 hakem raporunda tüm zorunlu kapılar aynı aday SHA üzerinde doğrulandığında kapatılır."
+    },
+    {
+      "id": "ME-F104-01",
+      "type": "MISSING_EVIDENCE",
+      "behavior": "Üretim geçişi sonrası 1. gün, 1. hafta ve ilk ay sonu yakın izleme (hypercare), yedek yaş/off-device ve kuyruk/mutabakat izleme makbuzu F10.4 kartında üretilecektir.",
+      "source": "docs/production-readiness-plan.md §4 F10.4",
+      "user_impact": "Canlı geçiş sonrası erken operasyonel sapmaların yakalanmasını güvenceye alır.",
+      "card": "F10.4",
+      "owner": "OPS-HYPERCARE",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.4 kapsamında 1. gün, 1. hafta ve ilk ay sonu kontrol listeleri tamamlandığında kapatılır."
+    },
+    {
+      "id": "DEC-F04-01",
+      "type": "PRODUCT_DECISION",
+      "behavior": "02_CEKLER ve 03_KREDILER içindeki TRY, USD, EUR, GBP kayıtları gerçek currency kolonuyla saklanır; saf TRY KPI'ları yalnız TRY toplar, konsolide görünümler resmi TCMB kuruyla çevirir, kur yoksa asla 1:1 toplanmaz.",
+      "source": "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md §2.1 & src/lib/financing/fx-consolidation.ts",
+      "user_impact": "Dövizli çek ve krediler şablondan reddedilmeden güvenle izlenir ve kur eksikliğinde kullanıcıya açık missingFxCurrencies uyarısı gösterilir.",
+      "card": "F0.4 / F2.4 / F3.5",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "Yeni bir para birimi veya konsolidasyon ekranı eklendiğinde v2-currency-safety.ts ve fx-consolidation testleri yeniden koşulur."
+    },
+    {
+      "id": "DEC-F04-02",
+      "type": "PRODUCT_DECISION",
+      "behavior": "Tüm okuma, rapor, brifing, senaryo, analitik ve finansman dağıtım yüzeylerinde karışık döviz 1:1 toplama yasaktır; ya saf TRY + foreignCount şerhi ya da TCMB kurlu konsolidasyon uygulanır.",
+      "source": "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md §2.1",
+      "user_impact": "Hiçbir CFO raporunda veya ekranda yabancı para tutarlar TL ile 1:1 karıştırılmaz.",
+      "card": "F0.4 / F2.4 / F3.5 / F5.4 / F6.1..F6.3",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "Raporlama ve KPI motorlarında yapılan her değişiklikte f62, f53, f54 ve golden-fixture çoklu-döviz testleri koşulur."
+    },
+    {
+      "id": "DEC-F04-03",
+      "type": "PRODUCT_DECISION",
+      "behavior": "15_MALIYET (cost_models) standart teklif/planlama otoritesidir; kesinleşmiş TDHP 7xx yevmiye fişleri fiili marj erimesi (hiddenMarginErosion) otoritesidir; 710 BOM adedine, 720+730 makine dakikasına (TL/dk) yüklenir, 780 ayrı izlenir, eksik veride 0 TL/dk üretilmez.",
+      "source": "src/lib/production/actual-cost-bridge.ts & F0.4-workflow-and-decision-record.md §2.2",
+      "user_impact": "Planlanan maliyet ile muhasebeleşen fiili üretim maliyeti birbirini ezmeden yan yana gizli marj erimesini gösterir.",
+      "card": "F0.4 / F4.3 / F5.2",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "actual-cost-bridge.test.ts ve f52 maliyet/kârlılık paketi her üretim/defter değişikliğinde koşulur."
+    },
+    {
+      "id": "DEC-F04-04",
+      "type": "PRODUCT_DECISION",
+      "behavior": "V2 14_KAPASITE ve 15_MALIYET onayı sonrasında aktif parça kârlılık çalışması otomatik yenilenir ve dövizli maliyet kalemleri TCMB kuru olmadan TRY maliyet toplamına katılmaz.",
+      "source": "src/app/(dashboard)/data/imports/v2/actions.ts & src/lib/production/engine.ts",
+      "user_impact": "Üretim maliyet yüklemesi sonrası kârlılık ekranı anında güncel başabaş değerlerini yansıtır.",
+      "card": "F0.4 / F2.6 / F5.2",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "V2 post-import recompute zinciri değiştiğinde f26/f28/f52 testleri koşulur."
+    },
+    {
+      "id": "DEC-F04-05",
+      "type": "PRODUCT_DECISION",
+      "behavior": "16_MAKINE_ROI aylık girdileri kararlı 12 aylık çalışma hızını (annual_revenue = 12 * monthly_revenue, annual_cost = 12 * monthly_operating_cost + annual_maintenance_cost, BLANK != ZERO) temsil eder ve confidence='estimated' ile yıllık snapshot'a dönüştürülür.",
+      "source": "src/lib/production/capex-roi.ts & F0.4-workflow-and-decision-record.md §2.3",
+      "user_impact": "Yıl ortasında/sonunda alınan makinelerde kısmi yıl distorsiyonu olmadan tutarlı geri ödeme ve CAPEX NPV/IRR analizi yapılır.",
+      "card": "F0.4 / F2.7 / F5.3",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "f53-roi-and-finance-allocation.test.ts BigInt oracle testleri her ROI formül değişikliğinde koşulur."
+    },
+    {
+      "id": "DEC-F04-06",
+      "type": "PRODUCT_DECISION",
+      "behavior": "FIN-03 onaylı kasa/banka açılış bakiyesi, resmi banka ekstresi, V2 iş kitabı ve TCMB kurları zorunlu çekirdek kaynaklardır; NULL açılış asla 0 sayılmaz ve yeniden V2 importu kapanmış (paid/cleared/matched) statüleri geri çevirmez.",
+      "source": "F0.4-workflow-and-decision-record.md §3 & F1.3-source-authority-contract.md",
+      "user_impact": "Eksik açılış bakiyesi sahte nakit fazlası yaratmaz ve operatörün kapattığı ödemeler yeniden Excel yüklemesiyle bozulmaz.",
+      "card": "F0.4 / F1.3 / F3.4",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "view-math-and-fin03.test.ts, verify-rg-disposable.ts (RG-04/05/09/10) ve V2 idempotency testleri her koşuda doğrulanır."
+    },
+    {
+      "id": "DEC-F04-07",
+      "type": "PRODUCT_DECISION",
+      "behavior": "Excel V2, Paraşüt v4, resmi banka ekstresi ve SMMM mizanı arasında aynı iş olayı cross_channel_dedupe_hash / external_key ile tekilleştirilir; tutar veya vade çelişkisinde sessiz ezme yerine fark/inceleme kaydı açılır.",
+      "source": "F1.3-source-authority-contract.md & src/lib/importers/bank-formats/mt940-camt053-parasut.ts",
+      "user_impact": "Aynı fatura veya banka hareketinin iki kanaldan gelmesi çift kayda veya sessiz veri kaybına yol açmaz.",
+      "card": "F0.4 / F1.3 / F4.5",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "golden-end-to-end-cfo-suite.test.ts Adım 2 ve f45-integrations-and-f4-gate.test.ts her entegrasyon değişikliğinde koşulur."
+    },
+    {
+      "id": "DEC-F04-08",
+      "type": "PRODUCT_DECISION",
+      "behavior": ">= 2 aktif onaycı varken maker <> checker mutlak zorunludur; tek-operatör öz-onay istisnası yalnız activeApproverCount === 1, politika açık, rol admin ve >=10 karakter gerekçe ile uygulama + DB RLS/CHECK katmanında çalışır.",
+      "source": "src/lib/approvals/engine.ts & supabase/migrations/0109, 0114, 0122",
+      "user_impact": "Tek kurucu-CFO kurulumunda iş kilitlenmezken ikinci onaycı eklendiği anda 4-göz kontrolü veritabanı seviyesinde zorunlu hale gelir.",
+      "card": "F0.4 / F3.2 / F8.2",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "roles-rls-verify.ts (40/40), verify-rg-disposable.ts (RG-11) ve run-second-operator-drill.ts DRILL-03 her koşuda doğrulanır."
+    },
+    {
+      "id": "DEC-F04-09",
+      "type": "PRODUCT_DECISION",
+      "behavior": "Geçmiş veri geçişinden kalan 33ad79cf-... (120.000 TRY) onay kaydı ve 759f030b-... alarmı silinmez; yalnız CFO / Finans Komitesi belge incelemesi ve yazılı denetim notuyla kapatılır; canlı entegrasyon/AI politikası sahip imzasına tabidir.",
+      "source": "F0.4-workflow-and-decision-record.md §4.2 & F1.4-reconciliation-readiness.md",
+      "user_impact": "Denetim izi bütünlüğü korunur; geçmiş istisna kaydı teknik silme yerine kurumsal finans komitesi kararıyla sonuçlandırılır.",
+      "card": "F0.4 / F1.4 / F10.2",
+      "owner": "CFO-COMMITTEE",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.2 canlı pilot ve finans sorumlusu kabulünde 33ad79cf-... için imzalı denetim notu eklendiğinde kapatılır."
+    },
+    {
+      "id": "DEC-F04-10",
+      "type": "PRODUCT_DECISION",
+      "behavior": "V2 şablonundaki 6 ana-veri/referans sekmesi (06_BANKA_HESAPLARI, 09_SIPARISLER, 10_URUNLER, 11_PROJELER, 14_KAPASITE, 16_MAKINE_ROI) kasıtlı olarak finance_manager ve admin rolleriyle sınırlandırılmıştır; finance_operator yalnız operasyonel sekmeleri yükler.",
+      "source": "src/lib/importers/v2/service.ts#forbiddenSheetsFor & src/lib/authz/matrix.ts#TABLE_CLASS",
+      "user_impact": "Ön muhasebe operatörünün banka hesabı, CAPEX makine varlığı veya üretim ana verisini yanlışlıkla değiştirmesi engellenir.",
+      "card": "F0.4 / F2.3 / F8.2",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "service.test.ts ve roles-rls-verify.ts (660 katman*tablo matrisi) her yetki matrisi değişikliğinde koşulur."
+    },
+    {
+      "id": "DEC-F04-11",
+      "type": "PRODUCT_DECISION",
+      "behavior": "Desteklenen para birimleri TRY, USD, EUR, GBP (13_FX_POZISYONU yalnız USD/EUR/GBP), baz raporlama birimi TRY, zaman dilimi Europe/Istanbul, standart ufuklar Günlük (T+0..13), 7/14/30G yarı-açık, 13 Hafta (91G), 24–36 Ay ve rapor bayatlık eşiği >45 gündür.",
+      "source": "src/lib/currency-policy.ts, src/lib/time/istanbul.ts, src/lib/reports/rules.ts",
+      "user_impact": "Tüm ekran, rapor ve hatırlatıcılarda İstanbul gece yarısı kesimi ve döviz/vade pencereleri aynı sözleşmeyle çalışır.",
+      "card": "F0.4 / F3.6 / F4.1 / F4.2",
+      "owner": "CFO-PRODUCT",
+      "status": "CLOSED",
+      "recheck_condition": "verify-rg-disposable.ts (RG-06 İstanbul UTC+3 sınırı) ve rapor tazelik testleri her koşuda doğrulanır."
+    },
+    {
+      "id": "DEC-F04-12",
+      "type": "PRODUCT_DECISION",
+      "behavior": "Bağlayıcı SLO bütçeleri (0 Seq Scan, sıcak seçici SQL <=50 ms, rota başı <=45 sorgu / 0 oynama, TTFB medyan <=1500 ms, toplam yanıt medyan <=2000 ms, en yavaş tekil SQL <=250 ms, yazma <=30 sorgu, 50k V2 parse <1.50x doğrusal / <=512 MB heap, 60 ms UI etkileşim) F8.3 + F8.3b ile izole 8 GB Windows referansında 66/66 PASS sağlamıştır; hedef canlı Windows host sahip kabulü F10.2/F10.3'tedir.",
+      "source": "F0.4-workflow-and-decision-record.md §6 & F8.3b-route-latency.md",
+      "user_impact": "60.000 banka hareketi ve 24.000 fatura hacminde tüm ana CFO ekranları 2 saniyenin çok altında (119–732 ms medyan) yanıt verir.",
+      "card": "F0.4 / F8.3 / F8.3b / F10.2",
+      "owner": "PRODUCT-OWNER",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.2/F10.3 canlı Windows iş istasyonu kabulünde ürün sahibi performans makbuzunu imzaladığında kapatılır."
+    },
+    {
+      "id": "R-F83-02",
+      "type": "PRODUCT_DECISION",
+      "behavior": "ensureWindow 24 aylık idempotent ödeme örneği üretimi (60k ölçekte ~9,8 sn, arka plan işçisi ve prepare-runtime açılış adımında çalışır; kullanıcı HTTP okuma yolunda çalışmaz) mevcut mimari bütçe içinde kabul edilmiştir.",
+      "source": "src/lib/radar/engine.ts#ensureWindow & F8.3-performance.md §6",
+      "user_impact": "Kullanıcı sayfa geçişlerini etkilemez; yalnız sunucu ilk hazırlığında ve arka plan bakımında birkaç saniye çalışır.",
+      "card": "F8.3",
+      "owner": "ENG-PERF",
+      "status": "CLOSED",
+      "recheck_condition": "Aktif tekrarlayan ödeme tanımı sayısı 2.000'i aşarsa veya prepare-runtime 30 sn eşiğini geçerse toplu UNNEST upsert optimizasyonu açılır."
+    },
+    {
+      "id": "R-F83-03",
+      "type": "PRODUCT_DECISION",
+      "behavior": "posting-engine.ts yevmiye satırı başına hesap çözümleme ve satır insert yapısı 500 satırlık banka ekstresi toplu aktarımında 198 satır/sn (>= 40 satır/sn bütçesinin ~5 katı, write-slo 8/8 PASS) hız sağladığından mevcut bütçe içinde kabul edilmiştir.",
+      "source": "src/lib/ledger/posting-engine.ts & F8.3-performance.md §6",
+      "user_impact": "500 satırlık günlük banka ekstresi ~2,8 saniyede çift taraflı yönetim defteriyle birlikte işlenir.",
+      "card": "F8.3",
+      "owner": "ENG-PERF",
+      "status": "CLOSED",
+      "recheck_condition": "Tek seferlik toplu ekstre yüklemesi 5.000 satırı aşarsa toplu hesap önbelleği ve çok-satırlı VALUES insert uygulanır."
+    },
+    {
+      "id": "R-F83-04",
+      "type": "PRODUCT_DECISION",
+      "behavior": "50.000 satırlık doğrusal ölçek ve bellek kapısı import:bench:v2 (0,97x ölçek, +46 MB heap) ile, 17 sekmeli uçtan uca DB commit+recompute ise 40x Golden V2 (874 satır, 7,23 sn commit) ile doğrulanmaktadır; 50k 17-sekme sentetik DB commit üreteci P2 iyileştirme notu olarak ayrılmıştır.",
+      "source": "scripts/import/bench-v2-parser.ts & tests/perf/f83-performance-and-slo.test.ts",
+      "user_impact": "Gerçek KOBİ çalışma kitabı boyutu (yüzler–birkaç bin satır) saniyeler içinde işlenir; 50 MB / 100k satır üst koruma sınırı aktiftir.",
+      "card": "F8.3",
+      "owner": "ENG-PERF",
+      "status": "CLOSED",
+      "recheck_condition": "Canlı çalışma kitaplarında tek dosyada >10.000 satır gözlemlenirse tam 50k 17-sekme DB commit benchmark üreteci eklenir."
+    },
+    {
+      "id": "G-01",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "GitHub deposu (aydinogluomer-sys/Mas-Saas) canlı ölçümde PUBLIC (isPrivate: false, forkCount: 0) durumundadır; README ve gizlilik sınırına göre PRIVATE olmalıdır.",
+      "source": "F0.3-repo-governance.md §1.1 & §5",
+      "user_impact": "Tarihsel V1 inceleme belgelerindeki iç etiketlerin ve kaynak kodunun yetkisiz dış görünürlüğe kapalı olması için depo PRIVATE yapılmalıdır.",
+      "card": "F0.3 / F10.3",
+      "owner": "REPO-OWNER",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Depo sahibi `gh repo edit aydinogluomer-sys/Mas-Saas --visibility private --accept-visibility-change-consequences` komutunu çalıştırıp `isPrivate: true` doğrulandığında kapatılır."
+    },
+    {
+      "id": "G-02",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "GitHub master/main dallarında sunucu-tarafı branch protection ve 8 zorunlu CI status check (static, database-migration, runtime-role-security, phase-verifies, build, e2e-authz, legacy-semantic-smoke, interaction-gate) henüz tanımlı değildir (HTTP 404 / rulesets=[]).",
+      "source": "F0.3-repo-governance.md §1.1 & §5",
+      "user_impact": "Sunucu-tarafı koruma olmadan doğrudan ana dala push veya kırmızı CI ile birleştirme teknik olarak engellenemez.",
+      "card": "F0.3 / F10.3",
+      "owner": "REPO-OWNER",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Özel depoda GitHub Pro/Team etkinleştirilip F0.3 §5'teki `gh api --method PUT .../branches/master/protection` komutu HTTP 200 ve 8/8 check ile doğrulandığında kapatılır."
+    },
+    {
+      "id": "G-03",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Özel depoya (PRIVATE) geçildiğinde GitHub Actions kişisel hesap dakika kotası devreye girer; F8.4 ile ci.yml push dal filtresi eklendi, ancak hesap fatura kotasının (>=500 dk tampon) user-kapsamlı gh token ile doğrulanması depo sahibindedir.",
+      "source": "F0.3-repo-governance.md §1.2 & .github/workflows/ci.yml:5-11",
+      "user_impact": "Kota tükenirse sürüm adayı PR kapıları GitHub runner üzerinde beklemeye düşebilir.",
+      "card": "F0.3 / F10.3",
+      "owner": "REPO-OWNER",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "`gh api users/aydinogluomer-sys/settings/billing/actions` çıktısında sürüm adayı koşuları için >=500 dk kullanılabilir kota teyit edildiğinde kapatılır."
+    },
+    {
+      "id": "G-04",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Kod varsayılanı kapalı devre (AI_FORCE_DETERMINISTIC=1) olmasına rağmen hedef Windows host üzerindeki canlı .env.local dosyasında AI_FORCE_DETERMINISTIC=0 ve OPENAI_API_KEY tanımlıdır.",
+      "source": "F0.3-repo-governance.md §3.2 & F9.1-install-and-restart.md §5",
+      "user_impact": "Sahip açıkça dış LLM çıkışını onaylamadıysa seçili DecisionFact özetleri OpenAI API'ye gönderilebilir.",
+      "card": "F0.3 / F9.1 / F10.3",
+      "owner": "PRODUCT-OWNER",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Canlı host .env.local içinde `AI_FORCE_DETERMINISTIC=1` yapıldığında veya kurumsal sıfır-veri-saklama (ZDR) yazılı onayı imzalandığında kapatılır."
+    },
+    {
+      "id": "G-05-HOST",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "NODE_ENV=production altında bypass kodda F8.2 (6ee4c8d) ile tamamen engellenmiş olmakla birlikte, canlı Windows host .env.local dosyasında MAS_LOCAL_PASSWORDLESS=1 ve MAS_LOCAL_WORKSTATION_AUTOLOGIN=1 anahtarları hâlâ yazılıdır.",
+      "source": "F0.3-repo-governance.md §3.2, F8.2-defense-and-roles.md §1.1 & F9.1-install-and-restart.md §5",
+      "user_impact": "Geliştirme modunda yanlışlıkla sunucu başlatılırsa parolasız giriş açık kalabilir; operasyonel hijyen gereği canlı .env.local içinde 0 yapılmalıdır.",
+      "card": "F0.3 / F9.1 / F10.3",
+      "owner": "HOST-OPERATOR",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Yetkili host geçişinde canlı .env.local içinde `MAS_LOCAL_PASSWORDLESS=0` ve `MAS_LOCAL_WORKSTATION_AUTOLOGIN=0` doğrulandığında kapatılır."
+    },
+    {
+      "id": "G-06",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Ana Windows makinesinde yalnız dahili Disk 0 (C:) takılıdır; fiziksel harici yedek sürücüsü (D:\\MAS-Backups\\mas_radar_dev, BusType=USB veya bağımsız ağ hedefi — RG-03 / F-11) henüz bağlı değildir.",
+      "source": "F9.2-backup-and-dr.md §2 & §5",
+      "user_impact": "Yerel DB + 36 CAS dosyalı günlük yedek ve izole geri yükleme çalışmakta, ancak tek fiziksel disk arızasına karşı cihaz-dışı ikinci kopya fiziksel sürücü takılana kadar üretilememektedir.",
+      "card": "F9.2 / F10.3",
+      "owner": "HOST-OPERATOR",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Fiziksel harici USB SSD/NAS bağlanıp `verify-offdevice-backup.ts --strict-offdevice --json` ve harici kopyadan tam DB+CAS restore `exit 0` verdiğinde kapatılır."
+    },
+    {
+      "id": "G-07",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Canlı makinedeki son gerçek çalışma kitabı aktarımı >45 gün eskidir (2026-07-17), bazı hesaplarda FIN-03 açılış bakiyesi ve güncel resmi banka ekstresi/SMMM mizanı finans sorumlusundan beklenmektedir (RG-09..11).",
+      "source": "F1.1-real-workbook-audit.md, F1.4-reconciliation-readiness.md & F1-phase-gate-cfo-qa-signoff.md",
+      "user_impact": "Güncel kaynak dosyalar yüklenene kadar canlı CFO raporları [STALE DATA WATERMARK] ve FIN-03 eksik açılış uyarısı üretir.",
+      "card": "F1.4 / F10.2",
+      "owner": "FINANCE-STEWARD",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.2 pilotunda <=45 günlük onaylı V2 çalışma kitabı, tüm aktif hesapların FIN-03 açılış bakiyeleri ve güncel banka ekstresi yüklenip mutabakat sağlandığında kapatılır."
+    },
+    {
+      "id": "HOST-UAC-01",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "MAS-PostgreSQL16 Windows hizmetinin NT AUTHORITY\\NetworkService altında kaydedilmesi, 3 zamanlanmış görevin (Worker, Yedek, Telemetri) Interactive'den S4U moduna yükseltilmesi ve Windows reboot kanıtı yükseltilmiş Yönetici (Elevated UAC) PowerShell oturumu gerektirir.",
+      "source": "F9.1-install-and-restart.md §1.2 & §5",
+      "user_impact": "Windows yeniden başlatıldığında kullanıcı oturumu açılmadan PostgreSQL ve arka plan görevlerinin otomatik başlaması UAC kurulum adımına bağlıdır.",
+      "card": "F9.1 / F10.3",
+      "owner": "HOST-OPERATOR",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Yönetici PowerShell'de F9.1 §5 komutları çalıştırılıp Windows reboot sonrası `verify-windows-host-startup.ts --require-installed-service --json` `exit 0` verdiğinde kapatılır."
+    },
+    {
+      "id": "DISK-FREE-01",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Canlı Windows iş istasyonu C: sürücüsünde yoğun WAL/checkpoint ve güvenli işletim tamponu için serbest alan zaman zaman <5 GiB (P1 telemetri eşiği) / <20 GiB operasyon hedefine düşmektedir.",
+      "source": "F9.2-backup-and-dr.md §2.1 & F9.3-monitoring-and-second-operator.md §2",
+      "user_impact": "Düşük boş disk alanı PostgreSQL checkpoint sürelerini uzatır ve disk_free_gb P1/P0 alarmını tetikler.",
+      "card": "F9.2 / F9.3 / F10.3",
+      "owner": "HOST-OPERATOR",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Operatör onaylı `backup-prune.ts --apply` (harici yedek alındıktan sonra) ve disk temizliği ile `telemetry-snapshot.ts` üzerinde `disk_free_gb >= 5 GiB` (önerilen >=20 GiB) `ALL CLEAR` verdiğinde kapatılır."
+    },
+    {
+      "id": "HUMAN-OP2-HANDOFF",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Harcanabilir DB üzerinde iki operatörlü teknik runbook tatbikatı (29/29 sav) PASS etmiş olup, gerçek kurumda ikinci fiziksel insan operatörün canlı Windows iş istasyonunda birinci operatörden yardım almadan yürüteceği imzalı devir tatbikatı insan eylemi beklemektedir.",
+      "source": "F9.3-monitoring-and-second-operator.md §6",
+      "user_impact": "Tek operatör bağımlılığı (key-person risk) ikinci fiziksel insan operatörün canlı tatbikat tutanağı imzalanana kadar kurumsal olarak kapanmaz.",
+      "card": "F9.3 / F10.3",
+      "owner": "SECOND-OPERATOR",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F9.4 güncel runbook'larıyla ikinci fiziksel insan operatör start/stop, restore, kullanıcı yönetimi ve incident tatbikatını tamamlayıp devir tutanağını imzaladığında kapatılır."
+    },
+    {
+      "id": "HUMAN-WIN-UAT-01",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "Chromium + Microsoft Edge otomatik görsel/erişilebilirlik ve 5788 sıkı etkileşim kapısı PASS etmiş olup, hedef Windows iş istasyonunda %100/%125 DPI ölçeğinde gerçek insan kullanıcı görsel/ergonomik kabul imzası F10.2 pilotunda alınacaktır.",
+      "source": "F7.5-screen-pack-and-f7-gate.md & docs/production-readiness-plan.md §4 F7.5 / F10.2",
+      "user_impact": "Otomatik piksel/DOM testlerinin ötesinde gerçek CFO kullanıcısının günlük masaüstü okunabilirlik onayı tamamlanacaktır.",
+      "card": "F7.5 / F10.2",
+      "owner": "CFO-USER",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "F10.2 gerçek CFO pilotunda Windows masaüstü (%100/%125 ölçek) kullanıcı kabul imzası kaydedildiğinde kapatılır."
+    },
+    {
+      "id": "EXT-TESTSPRITE-01",
+      "type": "EXTERNAL_BLOCKER",
+      "behavior": "TestSprite bulut doğrulama aracı herkese açık erişilebilir bir staging URL'si gerektirir; Master Plan §2.6 finans şemalı/verili yerel iş istasyonunun dış tünele açılmasını kesin olarak yasaklar.",
+      "source": "AGENTS.md & docs/production-readiness-plan.md §2.6 & F8.3-performance.md (R-F83-06)",
+      "user_impact": "Yerel finans güvenliği korunduğu için dış bulut testi çalıştırılmaz; yerine yerel Playwright (5788 PASS interaction:gate:strict, e2e-authz, f71..f75) ve Vitest kapıları tam kapsam sağlar.",
+      "card": "F8.4 / F10.3",
+      "owner": "SEC-POLICY",
+      "status": "OPEN_TRACKED",
+      "recheck_condition": "Yalnız kurum ileride finans verisi içermeyen tamamen sentetik ve kamuya açık ayrı bir bulut staging ortamı kurarsa TestSprite koşulur; kapalı devre Windows kurulumunda §2.6 gereği NOT_RUN kalır."
+    }
+  ]
+}

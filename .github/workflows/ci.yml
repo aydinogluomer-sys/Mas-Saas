@@ -4,6 +4,10 @@ name: CI
 
 on:
   push:
+    branches:
+      - master
+      - main
+      - "release/**"
   pull_request:
 
 # A second push to the same branch makes the first run's answer irrelevant.
@@ -116,9 +120,9 @@ jobs:
         run: |
           set -euo pipefail
           actual="$(PGPASSWORD=postgres psql -h 127.0.0.1 -At -U postgres -d mas_radar_roles_verify \
-            -c "select rolcanlogin||' '||rolsuper||' '||rolbypassrls from pg_roles where rolname='mas_radar_app';")"
-          echo "expected='true false false' actual='$actual'"
-          test "$actual" = "true false false"
+            -c "select rolcanlogin||' '||rolsuper||' '||rolbypassrls||' '||rolinherit from pg_roles where rolname='mas_radar_app';")"
+          echo "expected='true false false false' actual='$actual'"
+          test "$actual" = "true false false false"
 
       - name: App role really is the app role
         env:

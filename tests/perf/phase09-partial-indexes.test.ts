@@ -27,6 +27,7 @@ interface Pg16CtlTools {
 }
 
 function resolveLocalPg16CtlTools(): Pg16CtlTools | null {
+  if (process.env.MAS_SKIP_SELF_SPAWN_PG16 === "1") return null;
   const ext = process.platform === "win32" ? ".exe" : "";
   const candidateDirs = [
     (process.env.MAS_PG_BIN_DIR ?? "").trim(),

@@ -131,8 +131,17 @@ describe("Faz 44 (C1) — Saf TypeScript ve Mock-Pool FIN-03 / Çapraz-Döviz / 
     let rolledBack = false;
     const mockClient = {
       query: async (sql: string) => {
-        const lower = sql.toLowerCase();
-        if (lower === "begin") return { rows: [], rowCount: 0 };
+        const lower = sql.replace(/\s+/g, " ").trim().toLowerCase();
+        if (
+          lower === "begin" ||
+          lower.startsWith("savepoint ") ||
+          lower.startsWith("release savepoint ") ||
+          lower.startsWith("rollback to savepoint ") ||
+          lower.includes("from public.accounting_periods") ||
+          lower.includes("from public.cashflow_months")
+        ) {
+          return { rows: [], rowCount: 0 };
+        }
         if (lower === "rollback") {
           rolledBack = true;
           return { rows: [], rowCount: 0 };

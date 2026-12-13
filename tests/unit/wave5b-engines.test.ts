@@ -805,7 +805,10 @@ describe("Wave 5B — F-51 Assistant Persistent Conversation History", () => {
         return { rows: [], rowCount: 1 };
       }
 
-      if (sql.includes("from public.ai_response_snapshots where conversation_id = $1")) {
+      if (
+        sql.includes("from public.ai_response_snapshots") &&
+        (sql.includes("where conversation_id = $1") || sql.includes("where s.conversation_id = $1"))
+      ) {
         const convId = String(params[0]);
         const rows = [...snapshots.values()]
           .filter((s) => s.conversation_id === convId && s.turn_index != null)
@@ -813,7 +816,10 @@ describe("Wave 5B — F-51 Assistant Persistent Conversation History", () => {
         return { rows, rowCount: rows.length };
       }
 
-      if (sql.includes("from public.assistant_conversations c order by c.updated_at desc")) {
+      if (
+        sql.includes("from public.assistant_conversations c") &&
+        sql.includes("order by c.updated_at desc")
+      ) {
         const rows = [...conversations.values()].map((c) => ({
           ...c,
           turn_count: [...snapshots.values()].filter((s) => s.conversation_id === c.id).length,
@@ -821,7 +827,10 @@ describe("Wave 5B — F-51 Assistant Persistent Conversation History", () => {
         return { rows, rowCount: rows.length };
       }
 
-      if (sql.includes("from public.assistant_conversations where id = $1")) {
+      if (
+        sql.includes("from public.assistant_conversations") &&
+        (sql.includes("where id = $1") || sql.includes("where c.id = $1"))
+      ) {
         const convId = String(params[0]);
         const c = conversations.get(convId);
         return c ? { rows: [c], rowCount: 1 } : { rows: [], rowCount: 0 };

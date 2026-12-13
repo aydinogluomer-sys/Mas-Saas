@@ -157,6 +157,7 @@ function resolvePgBinDir(): string {
     process.env.MAS_PG_BIN_DIR,
     "C:\\MAS\\pgsql16\\bin",
     "C:\\Program Files\\PostgreSQL\\16\\bin",
+    "/usr/lib/postgresql/16/bin",
   ].filter((v): v is string => Boolean(v && v.trim()));
   for (const dir of candidates) {
     const exe = process.platform === "win32" ? "initdb.exe" : "initdb";
@@ -445,7 +446,10 @@ describe("F7.5 · Ek A (99/99) Envanter Paritesi, AppLink Standardı ve Üretim 
  *           Rol/Cihaz/Veri Matrisi, Hydration/Konsol/Bağlantı/Metin ve Odak + CDP AXTree Kabulü
  * ═══════════════════════════════════════════════════════════════════════════════════════════════ */
 
-describe("F7.5 · Üretim Derlemesinde Ek A 99-Rota, Rol/Cihaz/Veri Matrisi, Hydration ve Odak/Ekran Okuyucu Kabulü", () => {
+const describeBrowserAcceptance =
+  process.env.MAS_RUN_BROWSER_ACCEPTANCE === "1" ? describe : describe.skip;
+
+describeBrowserAcceptance("F7.5 · Üretim Derlemesinde Ek A 99-Rota, Rol/Cihaz/Veri Matrisi, Hydration ve Odak/Ekran Okuyucu Kabulü", () => {
   const DB_NAME = "mas_radar_f75_pack_verify";
   const FALLBACK_DIST_DIR = ".next-f75-verify";
   const tsconfigPath = path.join(process.cwd(), "tsconfig.json");

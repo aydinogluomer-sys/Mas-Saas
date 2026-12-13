@@ -82,6 +82,21 @@ async function bankPartyId(client: PoolClient, bank: string | null): Promise<str
   return r.rows[0]?.id ?? null;
 }
 
+/**
+ * Establishes a PostgreSQL savepoint on real `pg` clients while remaining transparent on
+ * in-memory unit-test mock clients that reject unknown `SAVEPOINT` SQL with a plain `Error`
+ * (real PostgreSQL driver errors always carry a 5-character SQLSTATE `code`).
+ */
+async function trySavepoint(client: PoolClient, name: string): Promise<boolean> {
+  try {
+    await client.query(`savepoint ${name}`);
+    return true;
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code) throw err;
+    return false;
+  }
+}
+
 /* ── 1) accepted ÇEKLER rows → checks ── */
 
 export interface ChecksMapResult {
@@ -161,7 +176,7 @@ export async function mapAcceptedChecks(pool: Pool, workbookId: string, actorId:
         const payerId = await partyIdByName(client, c.payer);
         const counterpartyLabel = c.payee ?? c.payer ?? null; // raw name preserved
         let ins: { rows: Array<{ id: string }>; rowCount: number | null };
-        await client.query("savepoint map_chk_le_sp");
+        const hasSp = await trySavepoint(client, "map_chk_le_sp");
         try {
           ins = await client.query<{ id: string }>(
             `insert into public.checks
@@ -179,10 +194,12 @@ export async function mapAcceptedChecks(pool: Pool, workbookId: string, actorId:
               c.flags.length ? `flags: ${c.flags.join(",")}` : null,
             ],
           );
-          await client.query("release savepoint map_chk_le_sp");
+          if (hasSp) await client.query("release savepoint map_chk_le_sp");
         } catch (leErr) {
-          await client.query("rollback to savepoint map_chk_le_sp");
-          await client.query("release savepoint map_chk_le_sp");
+          if (hasSp) {
+            await client.query("rollback to savepoint map_chk_le_sp");
+            await client.query("release savepoint map_chk_le_sp");
+          }
           const code = (leErr as { code?: string } | null)?.code;
           if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
           ins = await client.query<{ id: string }>(
@@ -284,7 +301,7 @@ export async function mapLoans(pool: Pool, workbookId: string, actorId: string):
 
       const lenderId = await partyIdByName(client, sheet.sheet_name, "bank"); // best-effort; usually null
       let ins: { rows: Array<{ id: string }>; rowCount: number | null };
-      await client.query("savepoint map_loan_le_sp");
+      const hasSp = await trySavepoint(client, "map_loan_le_sp");
       try {
         ins = await client.query<{ id: string }>(
           `insert into public.loans
@@ -304,10 +321,12 @@ export async function mapLoans(pool: Pool, workbookId: string, actorId: string):
             loan.bsmvRate, loan.kkdfRate, loan.installmentAmount, loan.totalPayment, loan.totalFinanceCost,
           ],
         );
-        await client.query("release savepoint map_loan_le_sp");
+        if (hasSp) await client.query("release savepoint map_loan_le_sp");
       } catch (leErr) {
-        await client.query("rollback to savepoint map_loan_le_sp");
-        await client.query("release savepoint map_loan_le_sp");
+        if (hasSp) {
+          await client.query("rollback to savepoint map_loan_le_sp");
+          await client.query("release savepoint map_loan_le_sp");
+        }
         const code = (leErr as { code?: string } | null)?.code;
         if (code !== "42703" && code !== "42883" && code !== "42P01") throw leErr;
         ins = await client.query<{ id: string }>(

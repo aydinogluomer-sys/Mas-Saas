@@ -110,6 +110,7 @@ import {
 import { loadOvernightDeltaAttribution } from "@/lib/briefing/delta-attribution";
 import { generateCfoBriefing } from "@/lib/briefing/engine";
 import { getPool, runAsUser } from "@/lib/db";
+import { istanbulDateISO } from "@/lib/time/istanbul";
 import {
   buildBoardPackExcelBuffer,
   evaluateReportFreshness,
@@ -506,6 +507,11 @@ describePg(
         await client.query("alter table public.invoice_lines enable trigger user");
         await client.query("delete from public.action_items");
         await client.query("delete from public.reports");
+        await client.query("delete from public.approval_steps");
+        await client.query("delete from public.approvals");
+        await client.query("delete from public.control_alerts");
+        await client.query("delete from public.payment_run_items");
+        await client.query("delete from public.payment_runs");
         await client.query("delete from public.promise_to_pay");
         await client.query("delete from public.covenant_records");
         await client.query("delete from public.facility_movements");
@@ -525,7 +531,20 @@ describePg(
         await client.query("delete from public.source_workbooks");
         await client.query("delete from public.parties");
         await client.query("delete from public.user_legal_entities");
-        await client.query("delete from public.legal_entities where is_default = false");
+        // `public.audit_logs` is append-only (`0022`) and references `legal_entities(id)` (`0122`);
+        // delete unreferenced secondary entities via savepoint so shared/reused disposable DBs never fail on FK 23503.
+        await client.query("savepoint f62_cleanup_le_sp");
+        try {
+          await client.query(
+            `delete from public.legal_entities le
+              where le.is_default = false
+                and not exists (select 1 from public.audit_logs al where al.legal_entity_id = le.id)`,
+          );
+          await client.query("release savepoint f62_cleanup_le_sp");
+        } catch {
+          await client.query("rollback to savepoint f62_cleanup_le_sp");
+          await client.query("release savepoint f62_cleanup_le_sp");
+        }
         await client.query("commit");
       } catch (err) {
         await client.query("rollback").catch(() => undefined);
@@ -798,7 +817,11 @@ describePg(
     it(
       "4. Snapshot Determinizmi, Yeni İmport Sonrası Güncel vs Eski Kesit Ayrımı, Drill-Down ve SSR GET 0-Yazım Koruması",
       async () => {
-        const TODAY = "2026-12-06";
+        const TODAY = istanbulDateISO();
+        const YESTERDAY = (() => {
+          const [y, m, d] = TODAY.split("-").map(Number);
+          return new Date(Date.UTC(y!, m! - 1, d! - 1)).toISOString().slice(0, 10);
+        })();
         let wb1Id = "";
         let tryBankId = "";
 
@@ -808,8 +831,9 @@ describePg(
           await c1.query("begin");
           const wbRes = await c1.query<{ id: string }>(
             `insert into public.source_workbooks (original_filename, file_sha256, imported_at, status)
-             values ('mas_v2_kesit_1.xlsx', '1111111111111111111111111111111111111111111111111111111111111111', '2026-12-05T10:00:00Z'::timestamptz, 'mapped')
+             values ('mas_v2_kesit_1.xlsx', '1111111111111111111111111111111111111111111111111111111111111111', $1::timestamptz, 'mapped')
              returning id::text as id`,
+            [`${YESTERDAY}T10:00:00Z`],
           );
           wb1Id = wbRes.rows[0]!.id;
           const shRes = await c1.query<{ id: string }>(
@@ -834,12 +858,13 @@ describePg(
           );
           await c1.query(
             `insert into public.bank_transactions (bank_account_id, txn_date, amount, currency, description, status, transaction_kind, dedupe_hash, legal_entity_id)
-             values ($1::uuid, '2026-12-05'::date, 25000.00, 'TRY', 'İlk Tahsilat', 'unmatched', 'standard', 'f62-snap-bt-1', $2::uuid)`,
-            [tryBankId, defaultEntityId],
+             values ($1::uuid, $3::date, 25000.00, 'TRY', 'İlk Tahsilat', 'unmatched', 'standard', 'f62-snap-bt-1', $2::uuid)`,
+            [tryBankId, defaultEntityId, YESTERDAY],
           );
           await c1.query(
             `insert into public.fx_rate_snapshots (base_currency, quote_currency, rate, rate_date, source)
-             values ('USD', 'TRY', 34.5000, '2026-12-05'::date, 'tcmb')`,
+             values ('USD', 'TRY', 34.5000, $1::date, 'tcmb')`,
+            [YESTERDAY],
           );
           await c1.query("commit");
         } catch (err) {
@@ -926,12 +951,13 @@ describePg(
           );
           await c2.query(
             `insert into public.bank_transactions (bank_account_id, txn_date, amount, currency, description, status, transaction_kind, dedupe_hash, legal_entity_id)
-             values ($1::uuid, '2026-12-06'::date, 175000.00, 'TRY', 'Yeni Tahsilat +175k', 'unmatched', 'standard', 'f62-snap-bt-2', $2::uuid)`,
-            [tryBankId, defaultEntityId],
+             values ($1::uuid, $3::date, 175000.00, 'TRY', 'Yeni Tahsilat +175k', 'unmatched', 'standard', 'f62-snap-bt-2', $2::uuid)`,
+            [tryBankId, defaultEntityId, TODAY],
           );
           await c2.query(
             `insert into public.fx_rate_snapshots (base_currency, quote_currency, rate, rate_date, source)
-             values ('USD', 'TRY', 35.1000, '2026-12-06'::date, 'tcmb')`,
+             values ('USD', 'TRY', 35.1000, $1::date, 'tcmb')`,
+            [TODAY],
           );
           await c2.query("commit");
         } catch (err) {
@@ -1179,6 +1205,9 @@ describePg(
         const subLeRes = await adminPool.query<{ id: string }>(
           `insert into public.legal_entities (code, name, tax_id_vkn, base_currency, is_default, is_active)
            values ('MAS-SUB', 'MAS İkincil Sanayi A.Ş.', '9876543210', 'TRY', false, true)
+           on conflict (code) do update
+             set name = excluded.name,
+                 is_active = true
            returning id::text as id`,
         );
         const subEntityId = subLeRes.rows[0]!.id;

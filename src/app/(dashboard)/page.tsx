@@ -39,7 +39,6 @@ import { closingTrend } from "@/lib/home/cockpit";
 import {
   computeOverviewSecondary,
   fetchOverviewSecondaryFast,
-  fetchOverviewSecondaryRaw,
   loadOverviewPrimary,
   type OverviewPrimarySnapshot,
   type OverviewSecondarySnapshot,

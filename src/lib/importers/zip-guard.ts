@@ -24,6 +24,7 @@ export type ZipSafetyCode =
   | "LEGACY_XLS"
   | "INVALID_SIGNATURE"
   | "CORRUPT_ZIP"
+  | "UNSAFE_ENTRY_PATH"
   | "TOO_MANY_ENTRIES"
   | "UNCOMPRESSED_TOO_LARGE";
 
@@ -62,6 +63,27 @@ function findEndOfCentralDirectory(buf: Buffer): number {
     }
   }
   return -1;
+}
+
+/**
+ * Binary Zip-Slip (`CWE-22` / `GHSA-2756-j7rr-9464`) entry-name guard.
+ * Every OOXML `.xlsx` member must use relative POSIX paths without `..`, `.`, `\`, leading `/`,
+ * drive/scheme colons (`:`), or control/NUL bytes.
+ */
+export function isSafeZipEntryPath(entryName: string): boolean {
+  if (!entryName || entryName.length > 512) return false;
+  if (/[\x00-\x1f\x7f]/.test(entryName)) return false;
+  if (entryName.includes("\\") || entryName.includes(":")) return false;
+  if (entryName.startsWith("/")) return false;
+
+  const trimmed = entryName.endsWith("/") ? entryName.slice(0, -1) : entryName;
+  if (!trimmed) return false;
+
+  const segments = trimmed.split("/");
+  for (const seg of segments) {
+    if (seg === "" || seg === "." || seg === "..") return false;
+  }
+  return true;
 }
 
 export function inspectZipSafety(buf: Buffer, limits?: ZipSafetyLimits): ZipSafetyResult {
@@ -178,12 +200,46 @@ export function inspectZipSafety(buf: Buffer, limits?: ZipSafetyLimits): ZipSafe
       };
     }
 
-    // Cross-check Local File Header so a malicious archive cannot hide a giant local uncompressed size.
+    // Cross-check Local File Header so a malicious archive cannot hide a giant local uncompressed size
+    // or spoof a Zip-Slip traversal path (`CWE-22`) that differs from the Central Directory header.
     if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== ZIP_LOCAL_MAGIC) {
       return {
         ok: false,
         code: "CORRUPT_ZIP",
         error: "Bozuk ZIP/XLSX yerel dosya başlığı.",
+      };
+    }
+    if (cursor + 46 + fileNameLen > buf.length) {
+      return {
+        ok: false,
+        code: "CORRUPT_ZIP",
+        error: "Bozuk ZIP/XLSX merkezi dizin dosya adı uzunluğu.",
+      };
+    }
+    const cdFileName = buf.subarray(cursor + 46, cursor + 46 + fileNameLen).toString("utf8");
+    const localFileNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    if (localHeaderOffset + 30 + localFileNameLen > buf.length) {
+      return {
+        ok: false,
+        code: "CORRUPT_ZIP",
+        error: "Bozuk ZIP/XLSX yerel dosya adı uzunluğu.",
+      };
+    }
+    const localFileName = buf
+      .subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localFileNameLen)
+      .toString("utf8");
+    if (cdFileName !== localFileName) {
+      return {
+        ok: false,
+        code: "CORRUPT_ZIP",
+        error: "Bozuk ZIP/XLSX arşivi (merkezi dizin ve yerel başlık dosya adları uyuşmuyor).",
+      };
+    }
+    if (!isSafeZipEntryPath(cdFileName)) {
+      return {
+        ok: false,
+        code: "UNSAFE_ENTRY_PATH",
+        error: "Güvenli olmayan ZIP/XLSX iç dosya yolu tespit edildi (Zip-Slip / CWE-22 koruması).",
       };
     }
     const localUncompressed = buf.readUInt32LE(localHeaderOffset + 22);

@@ -1,5 +1,6 @@
 import Link from "@/components/ui/app-link";
 import { AuditTable, type AuditRow } from "@/components/system/audit-table";
+import { PaginationBar, parsePageParam } from "@/components/ui/pagination-bar";
 import { Panel } from "@/components/ui/panel";
 import { PageHeader } from "@/components/ui/shell";
 import { requireRouteAccess } from "@/lib/authz/route-guard";
@@ -26,6 +27,7 @@ export default async function AuditPage({
   const denied = await requireRouteAccess("/system/audit");
   if (denied) return denied;
   const sp = (await searchParams) ?? {};
+  const { page, limit, offset } = parsePageParam(sp.page, 50);
 
   const entryFilter = (sp.entry ?? "").trim();
   const entityFilter = (sp.entityTable ?? "").trim();
@@ -40,8 +42,8 @@ export default async function AuditPage({
         entityTable: entityFilter,
         action: actionFilter,
         actor: actorFilter,
-        limit: 1_000,
-        offset: 0,
+        limit,
+        offset,
       }),
   );
 
@@ -59,6 +61,11 @@ export default async function AuditPage({
 
   const csvHref = buildCsvDownloadDataUri(auditLogsToCsv(filteredRows));
   const hasActiveFilter = Boolean(entryFilter || entityFilter || actionFilter || actorFilter);
+  const extraParams: Record<string, string> = {};
+  if (entryFilter) extraParams.entry = entryFilter;
+  if (entityFilter) extraParams.entityTable = entityFilter;
+  if (actionFilter) extraParams.action = actionFilter;
+  if (actorFilter) extraParams.actor = actorFilter;
 
   return (
     <div className="space-y-4">
@@ -114,6 +121,13 @@ export default async function AuditPage({
         </form>
 
         <AuditTable rows={tableRows} />
+        <PaginationBar
+          basePath="/system/audit"
+          page={page}
+          pageSize={limit}
+          totalCount={totalCount}
+          params={extraParams}
+        />
       </Panel>
     </div>
   );

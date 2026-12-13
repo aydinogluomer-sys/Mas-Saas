@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiError, withApiHandler } from "@/lib/api-response";
-import * as authModule from "@/lib/auth";
+import { getRequestUser, requireApiSession } from "@/lib/auth";
 import { can } from "@/lib/authz/matrix";
 import { getPool } from "@/lib/db";
 import {
@@ -19,8 +19,8 @@ export async function GET(
 ) {
   return withApiHandler(request, async ({ requestId }) => {
     const auth =
-      (await authModule.requireApiSession()) ??
-      (typeof authModule.getRequestUser === "function" ? await authModule.getRequestUser() : null);
+      (await requireApiSession()) ??
+      (typeof getRequestUser === "function" ? await getRequestUser() : null);
 
     if (!auth) {
       return apiError(401, "Oturum açmanız gerekiyor.", { code: "UNAUTHORIZED", requestId });

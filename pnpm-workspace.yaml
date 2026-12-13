@@ -10,3 +10,12 @@ overrides:
   postcss@<=8.5.17: ">=8.5.18"
   nanoid@<3.3.18: ">=3.3.18"
   source-map-js@>=1.0.0 <1.2.2: ">=1.2.2"
+
+# F8.4-PKG-01 (GHSA-2756-j7rr-9464 / CWE-22 — exceljs@4.4.0 -> unzipper@0.10.14):
+# 1) ExcelJS loads `.xlsx` buffers in-memory via JSZip and never invokes `unzipper.Extract` to write archive entries to disk.
+# 2) Every `.xlsx` ingestion point enforces `inspectZipSafety()` (`src/lib/importers/zip-guard.ts`) at the raw byte boundary,
+#    rejecting `..`, `\`, leading `/`, `:`, NUL/control bytes, and Central/Local header mismatches (`UNSAFE_ENTRY_PATH`) before ExcelJS runs.
+# 3) Recheck & remove waiver once `exceljs` publishes a release bumping `unzipper >= 0.12.5`.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-2756-j7rr-9464

@@ -1,11 +1,11 @@
-# MAS Nakit Radar â€” VeritabanÄ± ÅemasÄ± Kanonik ReferansÄ± (`Migration 0125`)
+# MAS Nakit Radar â€” VeritabanÄ± ÅemasÄ± Kanonik ReferansÄ± (`Migration 0126`)
 
 > **Kanonik CanlÄ± Katalog Ã–zeti (`mas_radar_dev` â€” Yerel Windows PostgreSQL 16.14):**
-> - **Uygulanan Migration AralÄ±ÄŸÄ±:** `0001..0124` (**`124` migration** â€” `supabase/migrations/*.sql`, `public.schema_migrations` `max(version) = '0124'`)
+> - **Uygulanan Migration AralÄ±ÄŸÄ±:** `0001..0126` (**`126` migration** â€” `supabase/migrations/*.sql`, `public.schema_migrations` `max(version) = '0126'`)
 > - **Tablo SayÄ±sÄ±:** **`132` `public` tablo** (`131` iÅŸ/operasyon/gÃ¼venlik tablosu + `schema_migrations`) + **`1` `auth` tablosu** (`auth.users`) = **`133` toplam tablo** (`0112` ile zombi tablolar emekliye ayrÄ±ldÄ±; `0116..0123` ile grup ÅŸirket/ÅŸube, hazine, tam Ã¼retim, birleÅŸik senaryo, grup iÃ§i eliminasyon, parola sÄ±fÄ±rlama/SSO/yorum, `notification_outbox`, `ops_incidents` ve `user_legal_entities` tablolarÄ± eklendi)
 > - **SatÄ±r DÃ¼zeyi GÃ¼venlik (RLS):** **`132 / 132` (`%100`)** `public` tabloda `relrowsecurity = true`
 > - **GÃ¶rÃ¼nÃ¼m (View) SayÄ±sÄ±:** **`91` `public` gÃ¶rÃ¼nÃ¼m**, **`91 / 91` (`%100`)** `WITH (security_invoker = true)` ve yazma yetkileri iptal edilmiÅŸ (`0` materialized view; `0124` ile `public.valid_workbook_imports` eklendi)
-> - **Mimari TarihÃ§e Notu:** AÅŸaÄŸÄ±daki bÃ¶lÃ¼mler ÅŸemanÄ±n `0001` baÅŸlangÄ±cÄ±ndan `0124` kanonik durumuna evrimini kronolojik olarak belgeler; eski faz baÅŸlÄ±klarÄ±ndaki ara tablo sayÄ±larÄ± (Ã¶rn. Faz 1 `22`, Faz 24B `58`, Faz 59 `106`) tarihsel baÄŸlam iÃ§indir ve gÃ¼ncel canlÄ± gerÃ§ek yukarÄ±daki **`0124` (`132` `public` tablo / `91` gÃ¶rÃ¼nÃ¼m)** Ã¶zetidir.
+> - **Mimari TarihÃ§e Notu:** AÅŸaÄŸÄ±daki bÃ¶lÃ¼mler ÅŸemanÄ±n `0001` baÅŸlangÄ±cÄ±ndan `0126` kanonik durumuna evrimini kronolojik olarak belgeler; eski faz baÅŸlÄ±klarÄ±ndaki ara tablo sayÄ±larÄ± (Ã¶rn. Faz 1 `22`, Faz 24B `58`, Faz 59 `106`) tarihsel baÄŸlam iÃ§indir ve gÃ¼ncel canlÄ± gerÃ§ek yukarÄ±daki **`0126` (`132` `public` tablo / `91` gÃ¶rÃ¼nÃ¼m)** Ã¶zetidir.
 
 Tam uygulama fazlarÄ± iÃ§in bkz. `implementation.md`.
 
@@ -2902,4 +2902,8 @@ Salt indeks eklemesi (`0097_hot_path_partial_indexes.sql`); hiÃ§bir tablo kolo
 
 `0125_perf_fk_covering_indexes.sql`, `0122..0124` ile eklenen `legal_entity_id` ve `ops_incidents.acknowledged_by` yabancÄ± anahtarlarÄ± iÃ§in eksik kalan 10 Ã¶rtÃ¼cÃ¼ B-tree indeksini (`idx_approvals_legal_entity_id`, `idx_audit_logs_legal_entity_id`, `idx_bank_transactions_legal_entity_id`, `idx_control_alerts_legal_entity_id`, `idx_notification_outbox_legal_entity_id`, `idx_ops_incidents_acknowledged_by`, `idx_payment_instances_legal_entity_id`, `idx_payment_runs_legal_entity_id`, `idx_reports_legal_entity_id`, `idx_user_legal_entities_legal_entity_id`) idempotent (`IF NOT EXISTS`) olarak tanÄ±mlar; bÃ¶ylece kÄ±sÄ±tlayÄ±cÄ± `matches_active_legal_entity` RLS sorgularÄ± ve FK referans kontrolleri dizin taramasÄ±yla Ã§alÄ±ÅŸÄ±r ve Faz 14 `perf:gate` indekssiz FK tavanÄ± korunur.
 
+## Inlinable InitPlan Legal-Entity RLS Helpers and Route-SLO View/Index Optimizations (F8.3b, migration 0126)
 
+`0126_f83b_inlinable_rls_and_route_slo_perf.sql` closes `R-F83-01` under `DEC-F04-12` without altering the table/view counts (`132` `public` tables with 100% RLS, `91` `public` views with 100% `WITH (security_invoker = true)`):
+- Re-declares `public.current_legal_entity_id()`, `public.current_legal_entity_is_default()`, and `public.matches_active_legal_entity(uuid)` as schema-qualified (`pg_catalog.*`, `public.*`), `proconfig = NULL`, `PARALLEL SAFE` SQL functions, and rewrites the 20 core `*_legal_entity_isolation` `RESTRICTIVE` RLS policies into uncorrelated `InitPlan` predicates over bare `legal_entity_id` columns (preserving Consolidated, HQ/default + legacy `NULL`, and secondary entity `CSG-04` isolation).
+- Optimizes 11 `security_invoker = true` views (`dso_dpo_components`, `working_capital_metrics`, `invoice_duplicate_suspects`, `control_dashboard`, `bank_cash_position`, `bank_reconciliation_summary`, `treasury_liquidity_gap`, etc.) and adds partial covering indexes (`idx_invoices_open_any_due_desc`, `idx_payment_instances_active_due_cover`, `idx_checks_active_maturity_cover`, `bank_tx_has_tms7_keyword`).

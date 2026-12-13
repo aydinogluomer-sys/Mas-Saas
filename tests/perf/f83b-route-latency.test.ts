@@ -113,7 +113,7 @@ describe("F8.3b · Statik şema, güvenlik ve DEC-F04-12 eşik değişmezleri", 
     expect(invoicesPage).toContain("documentsForEntityBatch");
 
     const homePage = readFileSync(path.join(ROOT, "src/app/(dashboard)/page.tsx"), "utf8");
-    expect(homePage).toContain("fetchOverviewSecondaryRaw");
+    expect(homePage).toContain("fetchOverviewSecondaryFast");
   });
 
   it("DEC-F04-12 rota SLO eşikleri (1500 ms TTFB, 2000 ms toplam, 250 ms SQL, 45 sorgu, 8000 ms felaket) gevşetilmemiştir", () => {
