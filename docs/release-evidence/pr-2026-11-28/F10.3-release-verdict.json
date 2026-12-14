@@ -1,0 +1,1259 @@
+{
+  "schemaVersion": "mas-f10.3-release-verdict-v1",
+  "card": "F10.3",
+  "title": "Release Hakemi — Tüm Faz Kanıtlarının (F0.1..F10.2) Bütüncül Değerlendirmesi, §6 Karar Tablosu ve Nihai Sürüm Kararı",
+  "role": "Release Arbiter (F10.3)",
+  "planReference": "docs/production-readiness-plan.md#6-release-karar-tablosu",
+  "planLineReference": "docs/production-readiness-plan.md#L205",
+  "generatedAtUtc": "2026-12-14T03:20:00Z",
+  "dataClass": "RELEASE_AUDIT_READ_ONLY",
+  "candidateLineage": {
+    "branch": "release/production-readiness-2026-11-28",
+    "baseSha": "d7c0054059e8ce9436c2888919cda6a064f22208",
+    "baseShaShort": "d7c0054",
+    "schemaHead": {
+      "migrationCount": 126,
+      "latestVersion": "0126",
+      "latestFile": "supabase/migrations/0126_f83b_inlinable_rls_and_route_slo_perf.sql",
+      "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620"
+    },
+    "canonicalManifest0126": {
+      "path": "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt",
+      "lfNormalizedFileSha256": "84122f938a90ecb9a756999ea60331ce0a7b413b8fe141442890612845484ab1",
+      "entriesOnlySha256": "da667200af7e74a01ec94c21420fd81957da31b1c6ce8fca23df0d8f54557a73",
+      "f02FormatLedgerDigestSha256": "b87b2453db374fbbebd28e271b989754f30a734aa4fb37a8b447f6c77430f299"
+    }
+  },
+  "verdict": {
+    "softwareCandidateStatus": "READY",
+    "overallVerdict": "NO-GO",
+    "confirmedDefectsTotal": 26,
+    "confirmedDefectsClosed": 26,
+    "openConfirmedDefects": 0,
+    "openSoftwareFailures": 0,
+    "externalOrHumanBlockersRemaining": 13,
+    "testSpritePolicyStatus": "NOT_RUN",
+    "rationale": "F0.1..F10.2 aralığındaki tüm uygulama, veritabanı (126/0126), finansal oracle/parite, 99/99 Ek A rota + 38 özellik sicili, güvenlik/RLS (132/132 RLS, 91/91 security_invoker), 8 GB Windows performans (F8.3b 66/66), erişilebilirlik (Chromium+Edge + 5788 interaction:gate:strict), yedek/DR, yükseltme/backout/safe-stop ve 7 günlük sentetik pilot doğrulamaları 0 açık CONFIRMED_DEFECT (26/26 CLOSED) ve 0 açık yazılım FAIL'ı ile tam PASS vermiştir (softwareCandidateStatus=READY). Ancak Master Plan satır 205 ('FAIL/BLOCKED/NOT_RUN varsa NO-GO ve kalan işler') kuralı gereği 12 harici/fiziksel/insan blokajı (G-01, G-02, G-03, G-04, G-05-HOST, HOST-UAC-01, G-06 / RG-03, DISK-FREE-01, HUMAN-OP2-HANDOFF, HUMAN-WIN-UAT-01, OPERATOR_MAINTENANCE_CLONE_PENDING, G-07 [F14-TASK-01..12 + DEC-F04-09 + DEC-F04-12 + 1 haftalık gerçek CFO pilotu]) BLOCKED olduğu ve EXT-TESTSPRITE-01 §2.6 uyarınca NOT_RUN kaldığı için genel sürüm kararı kesin NO-GO olarak hükme bağlanmıştır."
+  },
+  "isolationAndHygieneGuarantees": {
+    "srcFilesModified": 0,
+    "supabaseMigrationsModified": 0,
+    "priorEvidenceFilesModified": 0,
+    "writeScope": [
+      "tests/ops/f103-release-verdict.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F10.3-release-verdict.json",
+      "docs/release-evidence/pr-2026-11-28/F10.3-release-verdict.md"
+    ],
+    "liveDbHostPort": "127.0.0.1:5432",
+    "liveDbName": "mas_radar_dev",
+    "liveDbConnections": 0,
+    "liveAppPort3000Connections": 0,
+    "pnpmInstallExecuted": false,
+    "secretsPasswordsOrRawIbansPublished": 0,
+    "realCompanyPartyOrPersonNamesPublished": 0,
+    "personalWorkstationPathsPublished": 0
+  },
+  "defectAndCoverageSummary": {
+    "ekARoutesTotal": 99,
+    "allAppRoutesTotal": 99,
+    "pageGuardedRoutes": 82,
+    "authPageRoutes": 2,
+    "publicProbeRoutes": 3,
+    "apiGuardedRoutes": 12,
+    "featureRegistryCount": 38,
+    "placeholderGenericTestEntries": 0,
+    "brokenPackageScriptReferences": 0,
+    "f84ConfirmedDefectTotal": 26,
+    "f84ConfirmedDefectClosed": 26,
+    "f84OpenConfirmedDefects": 0,
+    "f85PostFixStatus": "PASS",
+    "openProductDecisionsTracked": [
+      "DEC-F04-09",
+      "DEC-F04-12"
+    ]
+  },
+  "phaseAndCardAudit": [
+    {
+      "cardId": "F0.1",
+      "phase": "F0",
+      "title": "Tam Repo, Rota, Server Action, Worker, Entegrasyon ve V2 Sözleşme Envanteri",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.json",
+        "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.md"
+      ],
+      "summary": "99/99 Ek A rotası (84 page, 15 route handler), 48 action dosyası / 235 işlev, 25 redirect, 263 etkileşim kuralı, 17 V2 sekmesi / 200 sütun ve 0 yetim yetenek çıkarıldı; başlangıç FND-01..09 bulguları aşağı akış kartlarına atandı."
+    },
+    {
+      "cardId": "F0.2",
+      "phase": "F0",
+      "title": "Şema ve Test Altyapısı Baz Çizgisi (0001-0125 Manifesti ve Betik Paritesi)",
+      "dataClass": "REAL_READ_ONLY + DISPOSABLE_SYNTHETIC + DISPOSABLE_REDACTED_CLONE",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.2-schema-and-test-baseline.json",
+        "docs/release-evidence/pr-2026-11-28/F0.2-schema-and-test-baseline.md",
+        "docs/release-evidence/pr-2026-11-28/F0.2-migration-manifest-0125.txt"
+      ],
+      "summary": "0001..0125 şema taban manifesti donduruldu, package.json betik envanteri ve DOC-01..12 sapma kaydı oluşturuldu (tüm DOC sapmaları F9.4 ile kapatıldı)."
+    },
+    {
+      "cardId": "F0.3",
+      "phase": "F0",
+      "title": "Repo Yönetişimi, Sır Tarama ve Yerel Ortam Durum Denetimi",
+      "dataClass": "REAL_READ_ONLY",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.json",
+        "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.md"
+      ],
+      "summary": "Sır taraması (0 sızıntı) temiz. Dış/host blokajları tespit edildi: G-01 (GitHub repo PUBLIC), G-02 (dal koruma/rulesets=0), G-03 (Actions kota kontrolü), G-04 (canlı .env.local AI_FORCE_DETERMINISTIC=0), G-05 (.env.local autologin=1; kod bypass'ı F8.2 ile engellendi)."
+    },
+    {
+      "cardId": "F0.4",
+      "phase": "F0",
+      "title": "Rol İş Akışları, Kaynak Otoritesi Matrisi ve Alan Karar Kaydı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "OPEN_OWNER_SIGNOFF",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+        "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.md"
+      ],
+      "summary": "5+1 rol iş akışı, kaynak otoritesi ve DEC-F04-01..12 tanımlandı (5 LOCKED_IN_CODE, 5 uygulama açığı aşağı akışta kapatıldı, 2 sahip imzası DEC-F04-09 & DEC-F04-12 G-07 kapsamında açık)."
+    },
+    {
+      "cardId": "F1.1",
+      "phase": "F1",
+      "title": "Gerçek Çalışma Kitabı Denetimi ve Tazelik Sınırı",
+      "dataClass": "REAL_READ_ONLY",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F1.1-real-workbook-audit.json",
+        "docs/release-evidence/pr-2026-11-28/F1.1-real-workbook-audit.md"
+      ],
+      "summary": "17 sekme/200 sütun ve 1900 epoch doğrulandı, PII-01..06 sınıflandırıldı. Canlı çalışma kitabı 133.74g (>45g) bayat olduğu için gerçek pilot şeridi G-07 altında BLOCKED; sentetik şerit UNBLOCKED."
+    },
+    {
+      "cardId": "F1.2",
+      "phase": "F1",
+      "title": "CFO QA Sentetik Kabul Veri Seti ve Bağımsız Big.js Finansal Oracle",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.json",
+        "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.md"
+      ],
+      "summary": "0 uygulama import'lu bağımsız oracle (big.js + node:crypto), SHA-256 mühürlü V2/Legacy/MT940/CAMT/Mizan fikstürleri, Ek B G01..G12 kabul vakaları ve 45/45 golden-oracle testi PASS."
+    },
+    {
+      "cardId": "F1.3",
+      "phase": "F1",
+      "title": "Alan Bazlı Kaynak Otoritesi ve Çapraz-Kaynak Çakışma Sözleşmesi",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.json",
+        "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md"
+      ],
+      "summary": "6 kaynak kanalı, 8 provenance alanı, BLANK!=ZERO ve Flag Never Mutate sözleşmesi kilitlendi; CSG-01..06 boşlukları F2-F6 kartlarında kapatıldı."
+    },
+    {
+      "cardId": "F1.4",
+      "phase": "F1",
+      "title": "Mutabakat Hazırlık Ölçümü (Canlı Salt-Okunur Taban)",
+      "dataClass": "REAL_READ_ONLY",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F1.4-reconciliation-readiness.json",
+        "docs/release-evidence/pr-2026-11-28/F1.4-reconciliation-readiness.md"
+      ],
+      "summary": "Salt-okunur prob (SQLSTATE 25006) canlı mas_radar_dev içinde 11 blokaj kodu ölçtü (6/6 hesapta NULL açılış bakiyesi, bank_transactions=0, 53 blokajlı review, 2 mükerrer çek kümesi/6 seri no eksik, 1 >=100k approval_bypass uyarısı, 5 açık uyarı) -> G-07 (exitCode=2)."
+    },
+    {
+      "cardId": "F1-GATE",
+      "phase": "F1",
+      "title": "Faz F1 Kapısı ve Bağımsız CFO QA Onayı",
+      "dataClass": "DISPOSABLE_SYNTHETIC + REAL_READ_ONLY",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F1-phase-gate-cfo-qa-signoff.json",
+        "docs/release-evidence/pr-2026-11-28/F1-phase-gate-cfo-qa-signoff.md"
+      ],
+      "summary": "Bağımsız BigInt yeniden hesaplaması DEFECT-F12QA-01..02'yi kapattı; F2..F9 uygulama şeridi PASS/UNBLOCKED açıldı, gerçek veri pilot şeridi G-07 / F14-TASK-01..12 blokajıyla F10.2'ye devredildi."
+    },
+    {
+      "cardId": "F2.1",
+      "phase": "F2",
+      "title": "V2 Sözleşme, Şablon & Türkçe Yerelleştirme Koruma",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.json",
+        "docs/release-evidence/pr-2026-11-28/F2.1-contract-and-format.md"
+      ],
+      "summary": "PASS — FND-01, DATE1904-GUARD ve Türkçe büyük/küçük harf normalizasyonu (toLocaleLowerCase('tr-TR') / I-ı hatası) çözüldü."
+    },
+    {
+      "cardId": "F2.2",
+      "phase": "F2",
+      "title": "Yükleme & Asenkron İş Kuyruğu + 50MB/100k SLO",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.2-upload-and-async-job.json",
+        "docs/release-evidence/pr-2026-11-28/F2.2-upload-and-async-job.md"
+      ],
+      "summary": "PASS — Asenkron iş kuyruğu ve bench-v2-parser 50k doğrusal ölçek (1.03x) SLO'su doğrulandı."
+    },
+    {
+      "cardId": "F2.3",
+      "phase": "F2",
+      "title": "İnceleme, Ön-İzleme = Kayıt Paritesi ve UUID Koruma",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.3-review-and-commit.json",
+        "docs/release-evidence/pr-2026-11-28/F2.3-review-and-commit.md"
+      ],
+      "summary": "PASS — 15_MALIYET ikincil tablo RBAC'ı, preview=commit paritesi ve UUID doğrulaması kapatıldı."
+    },
+    {
+      "cardId": "F2.4",
+      "phase": "F2",
+      "title": "01-04 & 17 Sekmeleri ve MAS-SUB RLS Eşlemesi",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.json",
+        "docs/release-evidence/pr-2026-11-28/F2.4-payments-checks-loans-mapping.md"
+      ],
+      "summary": "PASS — Ödemeler, çekler, krediler ve MAS-SUB çoklu şirket RLS eşlemesi doğrulandı."
+    },
+    {
+      "cardId": "F2.5",
+      "phase": "F2",
+      "title": "05-13 Sekmeleri, CSG-01/02 ve FND-05 Ürünler",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.5-cash-bank-invoice-dimensions.json",
+        "docs/release-evidence/pr-2026-11-28/F2.5-cash-bank-invoice-dimensions.md"
+      ],
+      "summary": "PASS — Kasa/banka/fatura boyutları, CSG-01/02 ve FND-05 ürünleri kapatıldı."
+    },
+    {
+      "cardId": "F2.6",
+      "phase": "F2",
+      "title": "14-15 Maliyet/Kapasite ve Çoklu Kur Toplamı (FND-06)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.json",
+        "docs/release-evidence/pr-2026-11-28/F2.6-capacity-and-cost-mapping.md"
+      ],
+      "summary": "PASS — Kanonik maliyet kategorileri, çoklu kur rollup ve otomatik karlılık (FND-06) doğrulandı."
+    },
+    {
+      "cardId": "F2.7",
+      "phase": "F2",
+      "title": "16 Makine ROI Sekmesi Eşlemesi (FND-02 / G09)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.7-machine-roi-mapping.json",
+        "docs/release-evidence/pr-2026-11-28/F2.7-machine-roi-mapping.md"
+      ],
+      "summary": "PASS — machine_roi_snapshots aktarımı, FND-02 ve G09 ROI makbuzları doğrulandı."
+    },
+    {
+      "cardId": "F2.8",
+      "phase": "F2",
+      "title": "Makbuz ve Faz F2 Kapısı (V2 & Legacy Çift Format E2E)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F2.8-receipt-and-f2-phase-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F2.8-receipt-and-f2-phase-gate.md"
+      ],
+      "summary": "PASS — 5 yeniden hesaplama adımı, Chromium V2/Legacy çift format commit E2E ve docs/standard-import-v2.md senkronu."
+    },
+    {
+      "cardId": "F3.1",
+      "phase": "F3",
+      "title": "Ödeme Radarı ve 3-Yüzey Paritesi (G02/G03)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.json",
+        "docs/release-evidence/pr-2026-11-28/F3.1-payment-radar.md"
+      ],
+      "summary": "PASS — 3-yüzey radar paritesi, G02/G03 ve /payments/[paymentId]/edit UUID koruması doğrulandı."
+    },
+    {
+      "cardId": "F3.2",
+      "phase": "F3",
+      "title": "4-Göz Onaylar, Kilitler ve Banka İhracı (pain.001)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.json",
+        "docs/release-evidence/pr-2026-11-28/F3.2-approvals-and-bank-export.md"
+      ],
+      "summary": "PASS — 5-rol RLS, eşzamanlı onay kilidi, payment-run-guard ve pain.001/CSV/XLSX ihracı."
+    },
+    {
+      "cardId": "F3.3",
+      "phase": "F3",
+      "title": "Alacaklar, Tahsilat ve 100/102 Mahsup (G05)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F3.3-receivables-and-collections.json",
+        "docs/release-evidence/pr-2026-11-28/F3.3-receivables-and-collections.md"
+      ],
+      "summary": "PASS — G05 tahsilat-fatura eşleştirmesi, kanonik kur arama ve AR yaşlandırma/CSV paritesi."
+    },
+    {
+      "cardId": "F3.4",
+      "phase": "F3",
+      "title": "Banka Ekstreleri ve FIN-03 Açılış Otoritesi (CSG-02/CSG-05)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.json",
+        "docs/release-evidence/pr-2026-11-28/F3.4-bank-and-opening.md"
+      ],
+      "summary": "PASS — MT940/CAMT053/CSV/XLSX para birimi kalkanı, FIN-03 4-yüzey paritesi ve mutabakat görünürlüğü."
+    },
+    {
+      "cardId": "F3.5",
+      "phase": "F3",
+      "title": "Çek Bordroları, DSCR ve Finansman Limitleri",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.json",
+        "docs/release-evidence/pr-2026-11-28/F3.5-checks-and-financing.md"
+      ],
+      "summary": "PASS — Bordro yaşam döngüsü, recourse/fiziksel uyuşmazlık uyarıları ve /finance/loans/[loanId] UUID koruması."
+    },
+    {
+      "cardId": "F3.6",
+      "phase": "F3",
+      "title": "TCMB Kur/VUK 280, Diyanet Vergi Takvimi ve Faz F3 Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F3.6-fx-tax-calendar-and-f3-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F3.6-fx-tax-calendar-and-f3-gate.md"
+      ],
+      "summary": "PASS — rateDate<=asOf koruması, VUK 280 646/656 değerlemesi, Diyanet 2025-2030 tatilleri ve Faz F3 E2E kapısı."
+    },
+    {
+      "cardId": "F4.1",
+      "phase": "F4",
+      "title": "13-Hafta Kayan Nakit Projeksiyonu (G04/G06/FIN-03)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F4.1-rolling-13-week.json",
+        "docs/release-evidence/pr-2026-11-28/F4.1-rolling-13-week.md"
+      ],
+      "summary": "PASS — 13-hafta nakit tahmini ve sapma şelalesi (variance waterfall) doğrulandı."
+    },
+    {
+      "cardId": "F4.2",
+      "phase": "F4",
+      "title": "36-Ay Hibrit Bütçe ve Dönem Kapanışı (G07)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.json",
+        "docs/release-evidence/pr-2026-11-28/F4.2-monthly-budget-and-close.md"
+      ],
+      "summary": "PASS — Tekil sayımlı ortak ay köprüsü, 12_BUTCE, /cashflow/[monthId] UUID guard ve deterministik dönem kilidi."
+    },
+    {
+      "cardId": "F4.3",
+      "phase": "F4",
+      "title": "Yönetim Defteri (TDHP 500.99, Ters Kayıt G10, Geçici Kur)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.json",
+        "docs/release-evidence/pr-2026-11-28/F4.3-management-ledger.md"
+      ],
+      "summary": "PASS — TDHP 500.99 açılış köprüsü, G10 storno ve /api/ledger/reconciliation/[runId]/export FND-08 guard."
+    },
+    {
+      "cardId": "F4.4",
+      "phase": "F4",
+      "title": "4-Yönlü Mutabakat & SMMM Yasal Mizan Köprüsü",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F4.4-smmm-and-four-way-reconciliation.json",
+        "docs/release-evidence/pr-2026-11-28/F4.4-smmm-and-four-way-reconciliation.md"
+      ],
+      "summary": "PASS — 4-yönlü ±0.05 eşik, Flag Never Mutate, 12 SMMM kök neden ve CSG-06 sunucu imzaları."
+    },
+    {
+      "cardId": "F4.5",
+      "phase": "F4",
+      "title": "Harici Entegrasyonlar (Paraşüt/UBL-TR/TCMB Kasa) ve Faz F4 Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F4.5-integrations-and-f4-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F4.5-integrations-and-f4-gate.md"
+      ],
+      "summary": "PASS — Paraşüt v4, e-Fatura UBL-TR, OpenBanking/POS, TCMB SHA-256 kasa, G11 kurtarma ve CFO BigInt F4 Kapısı."
+    },
+    {
+      "cardId": "F5.1",
+      "phase": "F5",
+      "title": "Üretim Kapasitesi ve Operatör Kiosk (G08)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.json",
+        "docs/release-evidence/pr-2026-11-28/F5.1-capacity-and-kiosk.md"
+      ],
+      "summary": "PASS — G08 kapasite determinizmi, vardiya kuralları ve kiosk 5-rol RLS/idempotency doğrulaması."
+    },
+    {
+      "cardId": "F5.2",
+      "phase": "F5",
+      "title": "Maliyet Dağıtımı (Hamilton Kuruş Korunumu) & Karlılık FX Kalkanı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.json",
+        "docs/release-evidence/pr-2026-11-28/F5.2-cost-and-profitability.md"
+      ],
+      "summary": "PASS — F52-DEF-01..07 kapatıldı; 7xx fiili maliyet köprüsü ve FX karlılık kalkanı doğrulandı."
+    },
+    {
+      "cardId": "F5.3",
+      "phase": "F5",
+      "title": "Makine Yatırım Geri Dönüşü (G09 CAPEX 253/257) & Finansman Dağıtımı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F5.3-roi-and-finance-allocation.json",
+        "docs/release-evidence/pr-2026-11-28/F5.3-roi-and-finance-allocation.md"
+      ],
+      "summary": "PASS — F53-DEF-01..04 (DEC-F04-02 #7) ve CAPEX 253/257 ROI eşlemesi kapatıldı."
+    },
+    {
+      "cardId": "F5.4",
+      "phase": "F5",
+      "title": "Senaryo Çalışma Alanı (4 Şok, Bayat Baseline, 0 Canlı Mutasyon)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F5.4-scenario-workspace.json",
+        "docs/release-evidence/pr-2026-11-28/F5.4-scenario-workspace.md"
+      ],
+      "summary": "PASS — F54-DEF-01..05 (DEC-F04-02 #6), /scenarios/[runId] & compare UUID koruyucuları doğrulandı."
+    },
+    {
+      "cardId": "F5.5",
+      "phase": "F5",
+      "title": "Nakit Optimizasyon Çözücüsü ve Faz F5 Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F5.5-optimization-and-f5-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F5.5-optimization-and-f5-gate.md"
+      ],
+      "summary": "PASS — F55-DEF-01..06, O(N log N+H) çözücü, FIN-03 eksikliğinde halted_missing_data ve tek çalışma kitaplı F5 Kapısı."
+    },
+    {
+      "cardId": "F6.1",
+      "phase": "F6",
+      "title": "Ana Sayfa, 13-KPI Sözlüğü ve Analitik İhracı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F6.1-home-and-analytics.json",
+        "docs/release-evidence/pr-2026-11-28/F6.1-home-and-analytics.md"
+      ],
+      "summary": "PASS — CANONICAL_KPI_DICTIONARY, DEC-F04-02 #5, GBP uyumu, CanonicalContextStrip ve /api/analytics/export RBAC."
+    },
+    {
+      "cardId": "F6.2",
+      "phase": "F6",
+      "title": "Raporlar, Brifing ve Görevler (RES-F32-01 & Golden-E2E 8/8)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F6.2-reports-briefing-and-tasks.json",
+        "docs/release-evidence/pr-2026-11-28/F6.2-reports-briefing-and-tasks.md"
+      ],
+      "summary": "PASS — RES-F32-01 kapatıldı (golden-e2e 8/8), DEC-F04-02 #3 ve deterministik XLSX board-pack doğrulandı."
+    },
+    {
+      "cardId": "F6.3",
+      "phase": "F6",
+      "title": "Asistan ve Karar Gerçekleri (SQLSTATE 25006 & AI Veri Minimizasyonu)",
+      "dataClass": "DISPOSABLE_SYNTHETIC + REAL_READ_ONLY",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F6.3-assistant-and-decision-facts.json",
+        "docs/release-evidence/pr-2026-11-28/F6.3-assistant-and-decision-facts.md"
+      ],
+      "summary": "PASS — Son DEC-F04-02 #2 yüzeyi (facts/engine.ts), salt-okunur 25006, 429/500/timeout geri dönüşü ve FND-08 korumaları."
+    },
+    {
+      "cardId": "F6.4",
+      "phase": "F6",
+      "title": "Hatırlatıcılar ve Operatör Kanalları (Outbox SENDING Fence & Maskeleme)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F6.4-reminders-and-operator-channels.json",
+        "docs/release-evidence/pr-2026-11-28/F6.4-reminders-and-operator-channels.md"
+      ],
+      "summary": "PASS — delivery_uncertain insan masası ve Telegram/E-posta IBAN/token maskelemesi doğrulandı."
+    },
+    {
+      "cardId": "F6.5",
+      "phase": "F6",
+      "title": "Arka Plan Worker ve Sistem İşleri (Tekil Kilit, Timeout, Artifact RBAC)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F6.5-worker-and-system-jobs.json",
+        "docs/release-evidence/pr-2026-11-28/F6.5-worker-and-system-jobs.md"
+      ],
+      "summary": "PASS — Tekil worker kilidi, reapStuckJobs, AbortSignal zaman aşımı ve /api/jobs/[jobId]/artifact FND-08 koruyucusu."
+    },
+    {
+      "cardId": "F6.6",
+      "phase": "F6",
+      "title": "Arama, Belgeler, Kalite, Denetim ve Faz F6 Kapısı (G12)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F6.6-search-documents-quality-and-f6-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F6.6-search-documents-quality-and-f6-gate.md"
+      ],
+      "summary": "PASS — G12 pg_dump/pg_restore + CAS taraması ve tek oturumlu F6 Kapısı doğrulandı."
+    },
+    {
+      "cardId": "F7.1",
+      "phase": "F7",
+      "title": "Bilgi Mimarisi, Rol Menüsü ve 4 Kullanıcı Yolculuğu",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F7.1-workflows-and-ia.json",
+        "docs/release-evidence/pr-2026-11-28/F7.1-workflows-and-ia.md"
+      ],
+      "summary": "PASS — CFO/Operasyon/Onay/Denetim iş akışları ve rol-kapılı menüler."
+    },
+    {
+      "cardId": "F7.2",
+      "phase": "F7",
+      "title": "Paylaşılan UI Bileşenleri, Klavye Odağı ve Boş/Hata Durumları",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.json",
+        "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.md"
+      ],
+      "summary": "PASS — Ortak UI kütüphanesi ve odak/durum tutarlılığı doğrulandı."
+    },
+    {
+      "cardId": "F7.3",
+      "phase": "F7",
+      "title": "WCAG 2.1 AA Kontrast, 360-1440px Duyarlılık ve Tarayıcı Erişilebilirliği",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F7.3-responsive-and-accessibility.json",
+        "docs/release-evidence/pr-2026-11-28/F7.3-responsive-and-accessibility.md"
+      ],
+      "summary": "PASS — >=4.65:1 kontrast, >=5.77:1 focus halkası ve 360/768/1280/1440 viewport sıfır taşma."
+    },
+    {
+      "cardId": "F7.4",
+      "phase": "F7",
+      "title": "Grafikler, Etkileşimli Matkap (Drilldown) ve Yazdırma/İhraç Paritesi",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F7.4-charts-and-data-labels.json",
+        "docs/release-evidence/pr-2026-11-28/F7.4-charts-and-data-labels.md"
+      ],
+      "summary": "PASS — Grafik -> filtreli tablo geçişleri, sözlük/FX etiketleri ve yazdırma paritesi."
+    },
+    {
+      "cardId": "F7.5",
+      "phase": "F7",
+      "title": "99 Ek A Üretim Ekran Paketi, Çift Tarayıcı, AXTree & Sıkı Etkileşim Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "HUMAN_UAT_PENDING",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F7.5-screen-pack-and-f7-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F7.5-screen-pack-and-f7-gate.md"
+      ],
+      "summary": "Yazılım/tarayıcı otomasyonu PASS: 99/99 Ek A üretim derlemesi x 4 viewport (Chromium 149 + Edge 158, 0 console/hydration/5xx), CDP AXTree, interaction:gate:strict 5788 PASS + 73 EXPECTED_DISABLED (0 FAIL, 0 UNTESTED). Gerçek Windows CFO kabul imzası HUMAN-WIN-UAT-01'de."
+    },
+    {
+      "cardId": "F8.1",
+      "phase": "F8",
+      "title": "Veri Mimarisi, Kapasite/Optimizasyon Tekil Kaynağı & 0114->0125 Yükseltme",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.1-data-architecture.json",
+        "docs/release-evidence/pr-2026-11-28/F8.1-data-architecture.md"
+      ],
+      "summary": "PASS — F8.1-ITEM-01..04 ve F8.1-ARCH-05; 0114->0125 veri taşıyan yükseltme 0 kuruş farkla doğrulandı."
+    },
+    {
+      "cardId": "F8.2",
+      "phase": "F8",
+      "title": "Savunma Derinliği, Üretim Autologin Kodu Engeli & 4 Veritabanı Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "HOST_ENV_CLEANUP_PENDING",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.2-defense-and-roles.json",
+        "docs/release-evidence/pr-2026-11-28/F8.2-defense-and-roles.md"
+      ],
+      "summary": "Kod PASS (G-05-CODE production fail-closed, db:roles 8/8, roles-rls 40/40, security-matrix 17/17, export-leakage 43/43, phase16 18/18); canlı .env.local temizliği G-05-HOST ile takip ediliyor."
+    },
+    {
+      "cardId": "F8.3",
+      "phase": "F8",
+      "title": "İlk Performans Ölçümü (Duvar Saati Rota SLO İlk FAIL -> F8.3b ile Kapatıldı)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "FAIL_SUPERSEDED_BY_F83B",
+      "liveOrHostStatus": "SUPERSEDED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.3-performance.json",
+        "docs/release-evidence/pr-2026-11-28/F8.3-performance.md"
+      ],
+      "summary": "Tarihsel ilk FAIL (53/66 wallclock rota SLO; R-F83-01 non-inlinable RLS proconfig darboğazı); deterministik perf:gate 14/14, write-slo 8/8 ve bench-v2-parser PASS etti; tüm açıklar F8.3b'de kapatıldı."
+    },
+    {
+      "cardId": "F8.3b",
+      "phase": "F8",
+      "title": "0126 InitPlan RLS & Tek-Geçiş Görünümler ile Rota Gecikmesi Kapatma (R-F83-01)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS_REF_WINDOWS_DEC_F04_12_PENDING",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.3b-route-latency.json",
+        "docs/release-evidence/pr-2026-11-28/F8.3b-route-latency.md"
+      ],
+      "summary": "PASS — 0126_f83b_inlinable_rls_and_route_slo_perf.sql ile R-F83-01 kapatıldı: 8 GB Windows referansında (60k bank / 24k inv / 19.3k pay / 6k çek) 66/66 wallclock route-slo + 34/34 CI mode, 0n drift (6/6), tüm DB savunma kapıları 126/0126 üzerinde PASS."
+    },
+    {
+      "cardId": "F8.4",
+      "phase": "F8",
+      "title": "CI ve Teknik Borç Kapatma — 99/99 Rota/Özellik & Birleşik Bulgu Sicili",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.json",
+        "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.md"
+      ],
+      "summary": "PASS — 99/99 Ek A = ALL_APP_ROUTES, 38 FEATURE_REGISTRY (0 placeholder), CWE-22 zip-guard, Vitest 223 dosya (216 PASS | 7 koşullu skip | 0 FAIL, 3429 geçen), birleşik bulgu sicilinde 26/26 CONFIRMED_DEFECT CLOSED (0 açık)."
+    },
+    {
+      "cardId": "F8.5b",
+      "phase": "F8",
+      "title": "F85-DEF-01 Düzeltmesi — V2 FIN-03 Açılış Bakiyesi Otoritesi ve Çakışma Kalkanı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "CLOSED",
+      "liveOrHostStatus": "CLOSED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.5b-bank-opening-authority-fix.json",
+        "docs/release-evidence/pr-2026-11-28/F8.5b-bank-opening-authority-fix.md"
+      ],
+      "summary": "CLOSED — QA v1 tarafından yakalanan P1 F85-DEF-01 (writeBankAccount boş V2 tekrarında FIN-03 açılış bakiyesini NULL ile ezme hatası) Flag Never Mutate / SQL coalesce kalkanı ile düzeltildi ve F8.4 sicili 26/26 CLOSED olarak güncellendi."
+    },
+    {
+      "cardId": "F8.5",
+      "phase": "F8",
+      "title": "Bağımsız QA v2 Entegre Regresyon ve Faz F8 Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "PASS",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.5-integrated-regression-and-f8-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F8.5-integrated-regression-and-f8-gate.md"
+      ],
+      "summary": "PASS (Faz F8 Kapısı PASS) — v1 FAIL (987a937) sonrasında F8.5b (bd184af) ile izole PG 16.14 üzerinde Aşama 1..7 + 4b 10/10 PASS; 0 açık CONFIRMED_DEFECT."
+    },
+    {
+      "cardId": "F9.1",
+      "phase": "F9",
+      "title": "Windows PG16 Kurulumu, Loopback Sınırı, /ready /health /version & Dry-Run",
+      "dataClass": "REAL_READ_ONLY + DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F9.1-install-and-restart.json",
+        "docs/release-evidence/pr-2026-11-28/F9.1-install-and-restart.md"
+      ],
+      "summary": "Yazılım/dry-run 18/18 PASS; canlı Windows hostta MAS-PostgreSQL16 hizmeti, S4U görevleri, .env.local temizliği ve gerçek reboot HOST-UAC-01 nedeniyle BLOCKED."
+    },
+    {
+      "cardId": "F9.2",
+      "phase": "F9",
+      "title": "Günlük DB + 36 CAS Yedekleme, Retention, DR Tatbikatı & Harici Hedef",
+      "dataClass": "REAL_READ_ONLY + DISPOSABLE_REDACTED_CLONE + DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F9.2-backup-and-dr.json",
+        "docs/release-evidence/pr-2026-11-28/F9.2-backup-and-dr.md"
+      ],
+      "summary": "Yerel DB+36 CAS yedek ve izole DR tatbikatı PASS (12/12 tablo, 11/11 parasal toplam, RTO=20.623 ms); fiziksel harici USB/NAS hedefi (G-06 / RG-03) bağlı olmadığı için strict off-device BLOCKED."
+    },
+    {
+      "cardId": "F9.3",
+      "phase": "F9",
+      "title": "Telemetri, Uyarılar, Olay Yönetimi ve İzole İkinci Operatör Tatbikatı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F9.3-monitoring-and-second-operator.json",
+        "docs/release-evidence/pr-2026-11-28/F9.3-monitoring-and-second-operator.md"
+      ],
+      "summary": "4 adım / 29 sav izole tatbikat + dürüst düşük disk alarmı PASS (freeGiB=3.98 < 5 GiB); canlı hostta DISK-FREE-01 ve gerçek ikinci insan operatör devri HUMAN-OP2-HANDOFF BLOCKED."
+    },
+    {
+      "cardId": "F9.4",
+      "phase": "F9",
+      "title": "Tek Güncel İşletim Rehberi, Kanonik 0126 Manifest ve Faz F9 Kapısı",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md",
+        "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt"
+      ],
+      "summary": "technicalAndRunbookStatus=PASS (126/0126 kanonik manifest, DOC-01..12 + DOC-F91-01..02 + DOC-F93-01..10 kapalı, 43 tarihsel arşiv etiketi); phaseF9GateStatus=BLOCKED (HOST-UAC-01, RG-03/G-06, DISK-FREE-01, HUMAN-OP2-HANDOFF)."
+    },
+    {
+      "cardId": "F10.1",
+      "phase": "F10",
+      "title": "Yükseltme Provası, Backout Geri Dönüş & Güvenli Duruş (Safe-Stop)",
+      "dataClass": "DISPOSABLE_SYNTHETIC",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "OPERATOR_MAINTENANCE_CLONE_PENDING",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F10.1-upgrade-rehearsal.json",
+        "docs/release-evidence/pr-2026-11-28/F10.1-upgrade-rehearsal.md"
+      ],
+      "summary": "rehearsalStatus=PASS (5/5 PG16: temiz 126/0126, 0114->0126 F1.4-biçimli klon 0 kuruş fark / 25 tablo, pg_restore 0114 backout, safe-stop 4A 503/4B checksum fail-closed/4C /version buildId); canlı fiziksel klon provası OPERATOR_MAINTENANCE_CLONE_PENDING."
+    },
+    {
+      "cardId": "F10.2",
+      "phase": "F10",
+      "title": "Finans Sorumlusu ve Pilot Paketi (İki-Makbuz)",
+      "dataClass": "DISPOSABLE_SYNTHETIC + REAL_HOST_STEWARD_PENDING",
+      "softwareOrTechnicalStatus": "PASS",
+      "liveOrHostStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F10.2-finance-steward-and-pilot.json",
+        "docs/release-evidence/pr-2026-11-28/F10.2-finance-steward-and-pilot.md"
+      ],
+      "summary": "Makbuz #1 (7 günlük sentetik pilot) PASS (20/20 self-test, 11->0 blokaj, 4/4 mutabakat, 0 fark Mizan, 2026-11 kilitli); Makbuz #2 (gerçek host) BLOCKED (0/15 steward imzası, 11 hazırlık blokajı -> G-07)."
+    },
+    {
+      "cardId": "F10.3",
+      "phase": "F10",
+      "title": "Release Hakemi — §6 Karar Tablosu ve Nihai GO/NO-GO Hükmü",
+      "dataClass": "RELEASE_AUDIT_READ_ONLY",
+      "softwareOrTechnicalStatus": "READY",
+      "liveOrHostStatus": "NO-GO",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F10.3-release-verdict.json",
+        "docs/release-evidence/pr-2026-11-28/F10.3-release-verdict.md"
+      ],
+      "summary": "softwareCandidateStatus=READY (0 açık CONFIRMED_DEFECT, 0 açık yazılım FAIL), overallVerdict=NO-GO (12 BLOCKED harici/fiziksel/insan kapısı + 1 NOT_RUN TestSprite §2.6)."
+    }
+  ],
+  "releaseDecisionTableSection6": [
+    {
+      "gate": "Fonksiyon",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "PARTIAL / BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.1-repo-inventory.json",
+        "docs/release-evidence/pr-2026-11-28/F2.8-receipt-and-f2-phase-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F3.6-fx-tax-calendar-and-f3-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F4.5-integrations-and-f4-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F5.5-optimization-and-f5-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F6.6-search-documents-quality-and-f6-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F7.5-screen-pack-and-f7-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.json",
+        "docs/release-evidence/pr-2026-11-28/F8.5-integrated-regression-and-f8-gate.json"
+      ],
+      "blockingIds": [
+        "HUMAN-WIN-UAT-01",
+        "G-07"
+      ],
+      "notes": "99/99 Ek A rotası = ALL_APP_ROUTES, 38/38 FEATURE_REGISTRY yeteneği (0 placeholder), F2..F8 entegre regresyon 10/10 PASS. Gerçek CFO Windows masaüstü kabülü (HUMAN-WIN-UAT-01) ve canlı veri akışı (G-07) bekleniyor."
+    },
+    {
+      "gate": "Finans",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F1.1-real-workbook-audit.md",
+        "docs/release-evidence/pr-2026-11-28/F1.2-fixtures-and-oracle.json",
+        "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.json",
+        "docs/release-evidence/pr-2026-11-28/F1.4-reconciliation-readiness.json",
+        "docs/release-evidence/pr-2026-11-28/F1-phase-gate-cfo-qa-signoff.json",
+        "docs/release-evidence/pr-2026-11-28/F8.5b-bank-opening-authority-fix.json",
+        "docs/release-evidence/pr-2026-11-28/F10.2-finance-steward-and-pilot.json"
+      ],
+      "blockingIds": [
+        "G-07"
+      ],
+      "notes": "Sentetik şerit tam PASS (45/45 bağımsız Big.js oracle, Ek B G01..G12, F10.2 Makbuz #1 7 günlük pilot 0 kuruş fark & 2026-11 kilitli). Gerçek makinede F14-TASK-01..12, DEC-F04-09, DEC-F04-12 (0/15 steward imzası, 11 hazır-olma blokajı) BLOCKED."
+    },
+    {
+      "gate": "CI",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "BLOCKED / NOT_RUN",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.json",
+        "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.json",
+        "docs/release-evidence/pr-2026-11-28/F8.5-integrated-regression-and-f8-gate.json"
+      ],
+      "blockingIds": [
+        "G-02",
+        "G-03",
+        "EXT-TESTSPRITE-01"
+      ],
+      "notes": "Yerel temiz runner tam PASS (F8.4: 223 Vitest dosyası / 3429 geçen, 0 FAIL, eslint 0 uyarı, tsc 0 hata, verify-secret-exposure 0 sızıntı, CWE-22 zip-guard). GitHub dal koruma/8 check (G-02) ve Actions kota doğrulaması (G-03) BLOCKED; TestSprite §2.6 gereği NOT_RUN (EXT-TESTSPRITE-01)."
+    },
+    {
+      "gate": "Operasyon",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F9.1-install-and-restart.json",
+        "docs/release-evidence/pr-2026-11-28/F9.2-backup-and-dr.json",
+        "docs/release-evidence/pr-2026-11-28/F9.3-monitoring-and-second-operator.json",
+        "docs/release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.json",
+        "docs/release-evidence/pr-2026-11-28/F10.1-upgrade-rehearsal.json"
+      ],
+      "blockingIds": [
+        "HOST-UAC-01",
+        "G-06 / RG-03",
+        "DISK-FREE-01",
+        "HUMAN-OP2-HANDOFF",
+        "OPERATOR_MAINTENANCE_CLONE_PENDING"
+      ],
+      "notes": "Tüm teknik/izole DR & yükseltme tatbikatları PASS (F9.1 18/18, F9.2 36 CAS & 20.6 ms RTO, F9.3 29/29, F9.4 0126 manifest, F10.1 5/5). Fiziksel Windows Yönetici kurulumu, harici USB/NAS hedefi, C: disk tamponu, insan 2. operatör devri ve canlı klon provası BLOCKED."
+    },
+    {
+      "gate": "Yönetişim",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F0.3-repo-governance.json",
+        "docs/release-evidence/pr-2026-11-28/F0.4-workflow-and-decision-record.json",
+        "docs/release-evidence/pr-2026-11-28/F8.2-defense-and-roles.json",
+        "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.json",
+        "docs/release-evidence/pr-2026-11-28/F10.2-finance-steward-and-pilot.json"
+      ],
+      "blockingIds": [
+        "G-01",
+        "G-02",
+        "G-04",
+        "G-05-HOST",
+        "HUMAN-OP2-HANDOFF",
+        "G-07"
+      ],
+      "notes": "Kod ve DB yönetişimi PASS (verify-secret-exposure 0 sızıntı, 132/132 RLS, 91/91 security_invoker, G-05-CODE production fail-closed). GitHub repo görünürlüğü (G-01), dal koruma (G-02), canlı .env.local AI/autologin bayrakları (G-04, G-05-HOST) ve karar sahibi imzaları (DEC-F04-09, HUMAN-OP2-HANDOFF) BLOCKED."
+    },
+    {
+      "gate": "Performans",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F8.3-performance.json",
+        "docs/release-evidence/pr-2026-11-28/F8.3b-route-latency.json"
+      ],
+      "blockingIds": [
+        "G-07",
+        "DISK-FREE-01"
+      ],
+      "notes": "8 GB Windows 11 referans iş istasyonunda 60k bank / 24k inv / 19.3k pay / 6k çek yükünde F8.3b 66/66 wallclock route-slo + 34/34 CI mode, perf:gate 14/14, perf:write-slo 8/8 ve bench-v2-parser 50k 1.03x PASS. Hedef canlı makine üzerinde DEC-F04-12 sahip SLO imzası (G-07 kapsamında) ve C: disk boşluk tamponu (DISK-FREE-01) bekleniyor."
+    },
+    {
+      "gate": "Erişilebilirlik",
+      "softwareSyntheticStatus": "PASS",
+      "livePhysicalHumanStatus": "BLOCKED",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F7.2-shared-ui-components.json",
+        "docs/release-evidence/pr-2026-11-28/F7.3-responsive-and-accessibility.json",
+        "docs/release-evidence/pr-2026-11-28/F7.4-charts-and-data-labels.json",
+        "docs/release-evidence/pr-2026-11-28/F7.5-screen-pack-and-f7-gate.json"
+      ],
+      "blockingIds": [
+        "HUMAN-WIN-UAT-01"
+      ],
+      "notes": "Otomatik & çift tarayıcı tam PASS: WCAG 2.1 AA >=4.65:1 / focus >=5.77:1, Chromium 149 + Edge 158 64/64 viewport 0px taşma, CDP AXTree, interaction:gate:strict 5788 PASS (0 FAIL, 0 UNTESTED). Gerçek CFO Windows masaüstü (%100/%125 DPI) kabulü (HUMAN-WIN-UAT-01) BLOCKED."
+    },
+    {
+      "gate": "Sürüm",
+      "softwareSyntheticStatus": "READY",
+      "livePhysicalHumanStatus": "NO-GO",
+      "evidencePaths": [
+        "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt",
+        "docs/release-evidence/pr-2026-11-28/F10.1-upgrade-rehearsal.json",
+        "docs/release-evidence/pr-2026-11-28/F10.2-finance-steward-and-pilot.json",
+        "docs/release-evidence/pr-2026-11-28/F10.3-release-verdict.json"
+      ],
+      "blockingIds": [
+        "G-01",
+        "G-02",
+        "G-03",
+        "G-04",
+        "G-05-HOST",
+        "HOST-UAC-01",
+        "G-06 / RG-03",
+        "DISK-FREE-01",
+        "HUMAN-OP2-HANDOFF",
+        "HUMAN-WIN-UAT-01",
+        "OPERATOR_MAINTENANCE_CLONE_PENDING",
+        "G-07",
+        "EXT-TESTSPRITE-01"
+      ],
+      "notes": "Aday sürüm d7c0054 / 126-0126 yazılım ve kanıt olarak READY; ancak §6 ve satır 205 zorunlu kapıları içinde 12 BLOCKED dış/fiziksel/insan maddesi ve 1 NOT_RUN (EXT-TESTSPRITE-01 §2.6) nedeniyle genel karar NO-GO."
+    }
+  ],
+  "remainingBlockers": [
+    {
+      "id": "G-01",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Yönetişim",
+        "Sürüm"
+      ],
+      "ownerRole": "REPO-OWNER",
+      "currentState": "BLOCKED — GitHub deposu PUBLIC görünürlükte (F0.3 ölçümü: visibility=PUBLIC, isPrivate=false).",
+      "exactCommandOrUiPath": "GitHub Web UI -> Repository Settings -> Danger Zone -> Change repository visibility -> Make private VEYA `gh repo edit aydinogluomer-sys/Mas-Saas --visibility private --accept-visibility-change-consequences`",
+      "closureThreshold": "`gh repo view aydinogluomer-sys/Mas-Saas --json isPrivate` çıktısında `isPrivate: true` doğrulanması.",
+      "goReevaluationTrigger": "REPO-OWNER repo görünürlüğünü PRIVATE olarak değiştirip `gh repo view` JSON kanıtını eklediğinde G-01 kapatılır."
+    },
+    {
+      "id": "G-02",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "CI",
+        "Yönetişim",
+        "Sürüm"
+      ],
+      "ownerRole": "REPO-OWNER",
+      "currentState": "BLOCKED — Uzak master/main dal koruması 404 ve rulesets=[] (F0.3).",
+      "exactCommandOrUiPath": "GitHub Web UI -> Settings -> Branches / Rulesets -> `master` & `main` koruma kuralı: PR zorunluluğu + `.github/workflows/ci.yml` 8 zorunlu check + `enforce_admins=true` + force-push engeli.",
+      "closureThreshold": "`gh api repos/aydinogluomer-sys/Mas-Saas/branches/master/protection` `exit 0` ve 8 zorunlu status check aktif.",
+      "goReevaluationTrigger": "Dal koruması + 8 zorunlu CI check API sorgusuyla 0 hata döndürdüğünde G-02 kapatılır."
+    },
+    {
+      "id": "G-03",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "CI",
+        "Sürüm"
+      ],
+      "ownerRole": "REPO-OWNER",
+      "currentState": "BLOCKED — Depo PRIVATE olduktan sonra GitHub Actions dakika/fatura kotası doğrulanmadı (F0.3).",
+      "exactCommandOrUiPath": "GitHub Web UI -> Account/Organization Billing -> GitHub Actions quota kontrolü + `gh api /user/settings/billing/actions` ve `.github/workflows/ci.yml` üzerinde 1 tam yeşil koşu.",
+      "closureThreshold": "Aylık Actions kotasında >=500 dakika güvenli tampon ve PRIVATE depo üzerinde 8/8 CI işinin yeşil tamamlaması.",
+      "goReevaluationTrigger": "G-01 sonrası Actions kota doğrulaması ve yeşil workflow run ID'si kaydedildiğinde G-03 kapatılır."
+    },
+    {
+      "id": "G-04",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Yönetişim",
+        "Sürüm"
+      ],
+      "ownerRole": "PRODUCT-OWNER",
+      "currentState": "BLOCKED — Canlı host `.env.local` içinde `AI_FORCE_DETERMINISTIC=0` ve `OPENAI_API_KEY` tanımlı (F0.3 / F6.3).",
+      "exactCommandOrUiPath": "Canlı `.env.local`: `AI_FORCE_DETERMINISTIC=1` ayarlayın (önerilen varsayılan) VEYA OpenAI Zero-Data-Retention (ZDR) onay belgesini imzalayıp `MAS_AI_ZDR_APPROVED=1` / `DEC-F04-09` kaydına ekleyin.",
+      "closureThreshold": "Canlı çalışma ortamında `AI_FORCE_DETERMINISTIC=1` doğrulanması VEYA yazılı ZDR veri işleme onayı.",
+      "goReevaluationTrigger": "PRODUCT-OWNER seçimi uygulanıp canlı `/insights/ask` sağlık doğrulaması geçtiğinde G-04 kapatılır."
+    },
+    {
+      "id": "G-05-HOST",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Yönetişim",
+        "Sürüm"
+      ],
+      "ownerRole": "HOST-OPERATOR",
+      "currentState": "BLOCKED — Kod `NODE_ENV=production` altında fail-closed (F8.2), ancak canlı Windows host `.env.local` dosyasında `MAS_LOCAL_PASSWORDLESS=1` ve `MAS_LOCAL_WORKSTATION_AUTOLOGIN=1` anahtarları hâlâ yazılıdır.",
+      "exactCommandOrUiPath": "Canlı `<HOST_REPO_ROOT>\\.env.local` dosyasında `MAS_LOCAL_PASSWORDLESS=0` ve `MAS_LOCAL_WORKSTATION_AUTOLOGIN=0` yapın; ardından `cmd /c stop-production.cmd --no-pause ; cmd /c start-production.cmd --no-browser --no-pause`.",
+      "closureThreshold": "Canlı `.env.local` üzerinde her iki anahtar `0` ve `/api/auth/login` kimliksiz korumalı.",
+      "goReevaluationTrigger": "HOST-OPERATOR canlı `.env.local` temizliğini tamamlayıp `HOST-UAC-01` doğrulamasını geçirdiğinde G-05-HOST kapatılır."
+    },
+    {
+      "id": "HOST-UAC-01",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Operasyon",
+        "Sürüm"
+      ],
+      "ownerRole": "HOST-OPERATOR",
+      "currentState": "BLOCKED — `MAS-PostgreSQL16` (`NetworkService`) hizmet kaydı, `C:\\MAS\\pgdata16` ACL, 3 S4U görev yükseltmesi, `db:migrate`, `pnpm build` ve gerçek Windows yeniden başlatma doğrulaması Yönetici UAC oturumu bekliyor (F9.1 / F9.4).",
+      "exactCommandOrUiPath": "Yönetici PowerShell (Elevated UAC): `cmd /c stop-production.cmd --no-pause ; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1 ; pnpm ops:worker:schedule install --apply ; pnpm ops:backup:schedule install --apply ; pnpm ops:telemetry:schedule install --apply ; pnpm db:migrate ; pnpm build ; cmd /c start-production.cmd --no-browser --no-pause ; (reboot) ; pnpm exec tsx scripts/ops/verify-windows-host-startup.ts --require-installed-service --json`",
+      "closureThreshold": "Gerçek Windows yeniden başlatması sonrasında `verify-windows-host-startup.ts --require-installed-service --json` `exit 0` (`status=PASS`).",
+      "goReevaluationTrigger": "Yükseltilmiş kurulum + gerçek reboot sonrası verify-windows-host-startup JSON raporu `exit 0` verdiğinde HOST-UAC-01 kapatılır."
+    },
+    {
+      "id": "G-06 / RG-03",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Operasyon",
+        "Sürüm"
+      ],
+      "ownerRole": "HOST-OPERATOR",
+      "currentState": "BLOCKED — Ana makinede yalnızca dahili Disk 0 (`C:`) bağlı; harici fiziksel USB SSD (`D:\\`) veya bağımsız NAS/SMB hedefi takılı değil (F9.2: `classifyOffDeviceTarget=LOCAL_STANDIN`, `offDeviceSatisfied=false`).",
+      "exactCommandOrUiPath": "Harici USB SSD (`BusType=USB`, `DiskNumber != 0`) veya NAS paylaşımını bağlayın; `.env.local` içine `MAS_OFFDEVICE_BACKUP_DIR=D:\\MAS-Backups\\mas_radar_dev` yazın; `pnpm exec tsx scripts/ops/offdevice-copy.ts --dry-run ; pnpm ops:backup:daily ; pnpm backup:offdevice:verify -- --strict-offdevice --json ; pnpm ops:restore:drill-fast`",
+      "closureThreshold": "`verify-offdevice-backup.ts --strict-offdevice --json` `exit 0` ve harici kopyadan DR geri yükleme (`ops:restore:drill-fast`) `exit 0`.",
+      "goReevaluationTrigger": "Fiziksel harici medya bağlanıp `.offdevice.json` doğrulanmış yedek + off-device DR restore `exit 0` verdiğinde G-06 / RG-03 kapatılır."
+    },
+    {
+      "id": "DISK-FREE-01",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Operasyon",
+        "Performans",
+        "Sürüm"
+      ],
+      "ownerRole": "HOST-OPERATOR",
+      "currentState": "BLOCKED — Canlı host `C:` serbest alanı P1 eşiği (<5 GiB) ve >=20 GiB güvenli işletim tamponunun altında ölçüldü (F9.2 ~3.96 GB / F9.3 3.98 GiB; F10.1 FreeMB=141 düşük RAM OOM gözlemi).",
+      "exactCommandOrUiPath": "`docs/ops/db-full.md` Adım A + Adım B (`pnpm ops:backup:prune -- --apply`, yalnız off-device doğrulandıktan sonra) + Adım C (eski `.next-*` / geçici dizin temizliği) ardından `pnpm ops:telemetry:watch`",
+      "closureThreshold": "Canlı `C:` üzerinde operasyonel hedef `>= 20 GiB` boş alan (asgari telemetri `ALL CLEAR` >= 5 GiB, önerilen güvenli eşik >= 20 GiB) ve `ops:telemetry:watch` temiz.",
+      "goReevaluationTrigger": "Canlı host `C:` `>= 20 GiB` boş alan tamponuna ulaşıp `ops:telemetry:watch` `disk_free_gb` uyarısız döndüğünde DISK-FREE-01 kapatılır."
+    },
+    {
+      "id": "HUMAN-OP2-HANDOFF",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Operasyon",
+        "Yönetişim",
+        "Sürüm"
+      ],
+      "ownerRole": "SECOND-OPERATOR + HOST-OPERATOR",
+      "currentState": "BLOCKED — İzole teknik 2. operatör tatbikatı 29/29 PASS etti (F9.3), ancak gerçek iş istasyonunda 2. fiziksel insan operatörün yardımsız devir tatbikatı ve ıslak/kayıtlı imzası bekleniyor (F9.3 / F9.4).",
+      "exactCommandOrUiPath": "`docs/ops/kullanim.md` rehberiyle 2. insan operatör `start-production.cmd` / `stop-production.cmd`, `ops:backup:daily`, `ops:restore:drill-fast`, kullanıcı/4-göz onay ve `ops_incidents` kapatma akışını yardımsız yürütür.",
+      "closureThreshold": "İkinci fiziksel operatör tarafından yardımsız çalıştırılmış doğrulama logu + imzalı devir tutanağı.",
+      "goReevaluationTrigger": "İmzalı 2. operatör devir tutanağı F9.4/F10.3 ekine işlendiğinde HUMAN-OP2-HANDOFF kapatılır."
+    },
+    {
+      "id": "HUMAN-WIN-UAT-01",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Erişilebilirlik",
+        "Fonksiyon",
+        "Sürüm"
+      ],
+      "ownerRole": "CFO-USER (finance_manager)",
+      "currentState": "BLOCKED — Chromium 149 + Edge 158, AXTree ve 5788 interaction:gate:strict otomatik olarak PASS etti (F7.5), ancak gerçek Windows masaüstünde (%100/%125 DPI) insan kullanıcı görsel/ergonomik UAT oturumu yapılmadı (F7.5 / F10.2).",
+      "exactCommandOrUiPath": "Hedef Windows iş istasyonunda `%100` ve `%125` DPI ölçeklemede `/overview`, `/payments`, `/cashflow`, `/finance`, `/analytics`, `/reports`, `/insights/briefing` ekranlarını gerçek CFO ile yürütün.",
+      "closureThreshold": "Gerçek CFO kullanıcısının %100/%125 DPI Windows masaüstü kabul imzası (`F10.2` stewardSignoffMatrix).",
+      "goReevaluationTrigger": "İmzalı Windows masaüstü UAT kaydı `verify-financial-source-readiness` / `F10.2` matrisinde kapandığında HUMAN-WIN-UAT-01 kapatılır."
+    },
+    {
+      "id": "OPERATOR_MAINTENANCE_CLONE_PENDING",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Operasyon",
+        "Sürüm"
+      ],
+      "ownerRole": "OPS-RELEASE + HOST-OPERATOR",
+      "currentState": "BLOCKED — F10.1 temiz kurulum ve F1.4-biçimli harcanabilir klonda 5/5 PASS etti, ancak canlı `mas_radar_dev` fiziksel veritabanı klonu üzerinde bakım penceresi yükseltme provası (0125 -> 0126) operatör penceresi bekliyor (F10.1).",
+      "exactCommandOrUiPath": "`G-06 / RG-03` off-device yedeği alındıktan sonra operatör bakım penceresinde canlı yedeği harcanabilir klon DB'ye restore edin -> `pnpm db:migrate` (0125 -> 0126) -> `prepare-runtime` -> backout geri yükleme -> `0` kuruş fark doğrulaması -> klonu silin.",
+      "closureThreshold": "Canlı verinin harcanabilir klonu üzerinde 0125->0126 geçiş, backout geri yükleme ve tablo/bakiye paritesi 0 farkla tamamlanır.",
+      "goReevaluationTrigger": "Bakım penceresi canlı klon provası raporu eklendiğinde OPERATOR_MAINTENANCE_CLONE_PENDING kapatılır."
+    },
+    {
+      "id": "G-07",
+      "category": "EXTERNAL_BLOCKER",
+      "gates": [
+        "Finans",
+        "Fonksiyon",
+        "Yönetişim",
+        "Performans",
+        "Sürüm"
+      ],
+      "ownerRole": "FINANCE-STEWARD + CFO-COMMITTEE + PRODUCT-OWNER",
+      "currentState": "BLOCKED — Canlı `mas_radar_dev` üzerinde F1.4 tabanında 11 hazırlık blokajı ve F10.2 Makbuz #2 içinde 0/15 sorumlu imzası (`F14-TASK-01..12`, `DEC-F04-09`, `DEC-F04-12`, `HUMAN-WIN-UAT-01` ve 1 haftalık gerçek CFO pilotu) açık (F1.1, F1.4, F10.2).",
+      "exactCommandOrUiPath": "`docs/operations/financial-source-recovery-runbook.md` ve F10.2 `stewardSignoffMatrix` sırasıyla: taze `<=45g` V2 kitabı yükle (`F14-TASK-07`), 6 kasa/banka FIN-03 açılışı (`F14-TASK-01..06`), güncel banka ekstreleri & IBAN (`F14-TASK-08`), 53 mapping review (`F14-TASK-09`), mükerrer/seri no'suz çek tasfiyesi (`F14-TASK-10`), `approval_bypass` + 5 uyarı + `DEC-F04-09` komite tutanağı (`F14-TASK-11`, `DEC-F04-09`), SMMM mizan & 2026-11 kilidi (`F14-TASK-12`), hedef makine `DEC-F04-12` SLO imzası + 1 haftalık gerçek CFO pilotu -> `pnpm exec tsx scripts/ops/verify-financial-source-readiness.ts --json`",
+      "closureThreshold": "15/15 `stewardSignoffMatrix` görevi CLOSED + 1 haftalık gerçek CFO pilotu PASS + `verify-financial-source-readiness.ts --json` `exit 0` (`status=\"PASS\"`, 0 blokaj).",
+      "goReevaluationTrigger": "`verify-financial-source-readiness.ts --json` `exit 0` ve imzalı F10.2 Makbuz #2 gerçek pilot tutanağı üretildiğinde G-07 kapatılır."
+    },
+    {
+      "id": "EXT-TESTSPRITE-01",
+      "category": "EXTERNAL_POLICY_NOT_RUN",
+      "gates": [
+        "CI",
+        "Sürüm"
+      ],
+      "ownerRole": "SEC-POLICY",
+      "currentState": "NOT_RUN — Master Plan §2.6 ve AGENTS.md uyarınca finansal verili yerel Windows iş istasyonu dış tünele/genel URL'ye açılmaz; TestSprite yalnızca kamuya açık `--target-url` kabul eder.",
+      "exactCommandOrUiPath": "Yerel doğrulama eşdeğerleri çalışır durumdadır (`pnpm run interaction:gate:strict` 5788 PASS, Playwright 147/147, Vitest 223 dosya). Yalnız kurum ileride finans verisi olmayan sentetik bir bulut önizleme URL'si yayımlarsa: `testsprite test run ... --target-url <PUBLIC_SYNTHETIC_STAGING_URL> --wait --output json`.",
+      "closureThreshold": "Kamuya açık finansal-verisiz ortam yoksa kapalı devre Windows hedefinde §2.6 muafiyeti belgelenir; bulut önizleme kurulursa TestSprite CLI `exit 0`.",
+      "goReevaluationTrigger": "Kapsam değişikliğiyle kamuya açık sentetik staging kurulup TestSprite `exit 0` dönmedikçe §2.6 muafiyet kaydı F10.4 arşivine taşınır."
+    }
+  ],
+  "goReevaluationOrder": [
+    {
+      "step": 1,
+      "title": "Depo ve CI Yönetişimi Kilidi",
+      "blockers": [
+        "G-01",
+        "G-02",
+        "G-03"
+      ],
+      "whyFirst": "Kaynak kod deposu gizlenir, dal koruması ve 8 zorunlu Actions kontrolü kilitlenir."
+    },
+    {
+      "step": 2,
+      "title": "Host Kapasitesi, Ortam Hijyeni & UAC Kurulumu",
+      "blockers": [
+        "DISK-FREE-01",
+        "G-04",
+        "G-05-HOST",
+        "HOST-UAC-01"
+      ],
+      "whyFirst": "C: sürücüsünde >=20 GiB boş alan, güvenli .env.local ve S4U/NetworkService reboot kararlılığı sağlanır."
+    },
+    {
+      "step": 3,
+      "title": "Fiziksel Off-Device Yedek, Canlı Klon Yükseltme & 2. Operatör Devri",
+      "blockers": [
+        "G-06 / RG-03",
+        "OPERATOR_MAINTENANCE_CLONE_PENDING",
+        "HUMAN-OP2-HANDOFF"
+      ],
+      "whyFirst": "D:\\ harici SSD/NAS yedeği ve geri dönüş doğrulandıktan sonra canlı klon yükseltmesi ve 2. insan operatör devri tamamlanır."
+    },
+    {
+      "step": 4,
+      "title": "Finans Sorumlusu Veri Temizliği, Karar İmzaları & 1 Haftalık Gerçek CFO Pilotu",
+      "blockers": [
+        "G-07",
+        "HUMAN-WIN-UAT-01"
+      ],
+      "whyFirst": "F14-TASK-01..12, DEC-F04-09, DEC-F04-12 ve %100/%125 DPI gerçek CFO masaüstü UAT imzalanır; `verify-financial-source-readiness.ts --json` exit 0 alınır."
+    },
+    {
+      "step": 5,
+      "title": "F10.4 Hakem Yeniden Değerlendirme ve Canlıya Geçiş (GO)",
+      "blockers": [
+        "EXT-TESTSPRITE-01"
+      ],
+      "whyFirst": "Tüm BLOCKED kapılar kapanıp TestSprite §2.6 muafiyeti/koşusu teyit edildiğinde Release Hakemi F10.4 oturumunda GO kararını verir."
+    }
+  ],
+  "verificationGates": [
+    {
+      "id": "GATE-F103-TEST",
+      "command": "node node_modules/vitest/vitest.mjs run tests/ops/f103-release-verdict.test.ts --reporter=verbose",
+      "status": "PASS",
+      "summary": "5 passed (5), 0 failed — tüm 58 kart kanıtı geçerli JSON, 26/26 CLOSED (0 açık CONFIRMED_DEFECT), 99/99 Ek A + 38 FEATURE_REGISTRY paritesi, LF-normalize 0126 manifest SHA-256 paritesi, §6 8-kapı & 13 blokaj READY/NO-GO tutarlılığı"
+    },
+    {
+      "id": "GATE-F84-TEST",
+      "command": "node node_modules/vitest/vitest.mjs run tests/ci/f84-ci-and-debt-closure.test.ts --reporter=verbose",
+      "status": "PASS",
+      "summary": "6 passed (6), 0 failed — rota kapsami, 38 özellik sicili, kod hijyeni, CWE-22 zip-guard ve 26/26 CLOSED sicil doğrulandı"
+    },
+    {
+      "id": "GATE-F94-TEST",
+      "command": "node node_modules/vitest/vitest.mjs run tests/ops/f94-handbook-and-runbook-parity.test.ts --reporter=verbose",
+      "status": "PARTIAL_CRLF_WORKTREE",
+      "summary": "3 passed | 1 failed (4): test #2/#3/#4 PASS; test #1 line 33 (expect(f94Raw.includes('\\r')).toBe(false)) Windows core.autocrlf=true worktree checkout'unun F9.4-migration-manifest-0126.txt dosyasını CRLF indirmesi nedeniyle kaldı (git index i/lf sağlam; LF-normalize doğrulama F10.3 test #4 içinde PASS)"
+    },
+    {
+      "id": "GATE-ESLINT",
+      "command": "node node_modules/eslint/bin/eslint.js tests/ops/f103-release-verdict.test.ts --max-warnings 0",
+      "status": "PASS",
+      "summary": "exit 0 (0 errors, 0 warnings)"
+    },
+    {
+      "id": "GATE-TSC",
+      "command": "node node_modules/typescript/bin/tsc --noEmit",
+      "status": "PASS",
+      "summary": "exit 0 (0 errors)"
+    },
+    {
+      "id": "GATE-SECRET-SCAN",
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "status": "PASS",
+      "summary": "ALL PASS (0 leaks, selfTest=8/8 positive & 5/5 allowlisted, trackedFiles=1864, textFilesEvaluated=1557, forbiddenPaths=0, secretFindings=0)"
+    },
+    {
+      "id": "GATE-TESTSPRITE",
+      "command": "testsprite (Master Plan §2.6 / AGENTS.md)",
+      "status": "NOT_RUN",
+      "summary": "Kapalı devre finansal yerel iş istasyonu dış tünele açılmaz; yerel Playwright/Vitest kapıları ikame kanıttır."
+    }
+  ]
+}
