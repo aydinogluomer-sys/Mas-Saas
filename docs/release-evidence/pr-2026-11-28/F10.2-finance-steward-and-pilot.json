@@ -1,0 +1,455 @@
+{
+  "schemaVersion": "mas-f10.2-finance-steward-pilot-v1",
+  "phase": "F10.2",
+  "cardId": "F10.2",
+  "title": "Finans Sorumlusu ve Pilot Paketi (İki-Makbuz: Sentetik 7 Günlük Pilot PASS vs Gerçek Veri/Windows Kabulü BLOCKED)",
+  "gitBaseSha": "047c593",
+  "schemaHead": {
+    "count": 126,
+    "latestVersion": "0126"
+  },
+  "testSpriteStatus": "NOT_RUN",
+  "testSpriteReason": "Master Plan §2.6 uyarınca yerel/izole finansal veriler harici TestSprite bulut uçlarına açılmaz; doğrulama yerel izole PG 16.14 Vitest provası ve tek operatör readiness komutuyla yapılır.",
+  "receipt_1_synthetic_pilot": {
+    "scope": "DISPOSABLE_SYNTHETIC",
+    "status": "PASS",
+    "dbTarget": "127.0.0.1:55492/mas_radar_f102_pilot_verify (izole PG 16.14, -F, data_checksums=on)",
+    "zeroProductionTouch": true,
+    "zeroDev5432Touch": true,
+    "selfTestExitCode": 0,
+    "selfTestAssertionsPassed": 20,
+    "blockersBefore": 11,
+    "blockersBeforeCodes": [
+      "STALE_WORKBOOK_IMPORT",
+      "MISSING_OPENING_BALANCES_FIN03",
+      "MISSING_BANK_PROFILES_OR_VERIFIED_IBANS",
+      "ZERO_BANK_STATEMENT_TRANSACTIONS",
+      "OPEN_BLOCKING_MAPPING_REVIEWS",
+      "DUPLICATE_CHECK_HUMAN_TRIAGE_PENDING",
+      "ACTIVE_CHECKS_MISSING_SERIAL_NO",
+      "HISTORICAL_APPROVAL_BYPASS_SIGN_OFF_PENDING",
+      "OPEN_CRITICAL_CONTROL_ALERTS",
+      "FOUR_WAY_SUBLEDGER_NOT_ALIGNED",
+      "MISSING_STATUTORY_TRIAL_BALANCE_RECONCILIATION"
+    ],
+    "blockersAfter": 0,
+    "readOnlyProbeSqlState": "25006",
+    "fourWayAligned": "4/4",
+    "fourWayTotalDeltaKurus": "0",
+    "statutoryMizanDeltaKurus": "0",
+    "lockedPeriodMonth": "2026-11",
+    "boardPackReportIdPrefix": "ee2eb088",
+    "boardPackCsvSha256": "d48a1a279023c996719457f60577d3eb750c027109960f9eee00800b2d7e66a8",
+    "boardPackXlsxSha256": "bb35c828058f5ff61a6412278f56c6a68fcb0a88109087995bc7897bebff1949",
+    "historicalBypassHandling": {
+      "note": "DEC-F04-09 gereği tarihî >=100k payment_instances (120.000 TRY) satırı ve approvals tablosu mutasyona uğratılmadan (Flag, Never Mutate) korundu; yalnız control_alerts (approval_bypass) CAS belge eki + komite karar notuyla resolved edildi.",
+      "alertStatus": "resolved",
+      "paymentInstanceMutated": false,
+      "syntheticApprovalInserted": false
+    },
+    "rehearsalTestFile": "tests/ops/f102-pilot-rehearsal.test.ts"
+  },
+  "receipt_2_authorized_real_pilot": {
+    "scope": "REAL_HOST_STEWARD_PENDING",
+    "status": "BLOCKED",
+    "realDbTarget": "mas_radar_dev (F1.4 salt-okunur taban ölçümü; F10.2 sentetik provasında canlı geliştirme veritabanına sıfır bağlantı ve sıfır yazma)",
+    "blockingReasonCodes": [
+      "STALE_WORKBOOK_IMPORT",
+      "MISSING_OPENING_BALANCES_FIN03",
+      "MISSING_BANK_PROFILES_OR_VERIFIED_IBANS",
+      "ZERO_BANK_STATEMENT_TRANSACTIONS",
+      "OPEN_BLOCKING_MAPPING_REVIEWS",
+      "DUPLICATE_CHECK_HUMAN_TRIAGE_PENDING",
+      "ACTIVE_CHECKS_MISSING_SERIAL_NO",
+      "HISTORICAL_APPROVAL_BYPASS_SIGN_OFF_PENDING",
+      "OPEN_CRITICAL_CONTROL_ALERTS",
+      "FOUR_WAY_SUBLEDGER_NOT_ALIGNED",
+      "MISSING_STATUTORY_TRIAL_BALANCE_RECONCILIATION"
+    ],
+    "humanUatStatus": "PENDING_OPERATOR_EXECUTION",
+    "stewardSignoffsCompleted": 0,
+    "stewardSignoffsRequired": 15,
+    "singleOperatorCommand": "pnpm exec tsx scripts/ops/verify-financial-source-readiness.ts --json",
+    "upstreamEvidenceRefs": [
+      "docs/release-evidence/pr-2026-11-28/F1.1-real-workbook-audit.md",
+      "docs/release-evidence/pr-2026-11-28/F1.4-reconciliation-readiness.json",
+      "docs/release-evidence/pr-2026-11-28/F1.4-reconciliation-readiness.md",
+      "docs/release-evidence/pr-2026-11-28/F7.5-screen-pack-and-f7-gate.md",
+      "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.md"
+    ]
+  },
+  "stewardSignoffMatrix": [
+    {
+      "taskId": "F14-TASK-01",
+      "title": "[CASH_ACCOUNT_REDACTED_1] (3796caeb-... · cash · TRY) FIN-03 açılış mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/documents -> /finance/bank",
+      "requiredEvidence": "Islak imzalı dönem başı Fiziki Kasa Sayım Tutanağı (TRY) ve CAS SHA-256 arşivi",
+      "acceptanceCheck": "opening_balance IS NOT NULL, opening_balance_date dolu, sıfır dışı tutarda TDHP 100 <-> 500.99 fişi posted",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-02",
+      "title": "[CASH_ACCOUNT_REDACTED_2] (620b9f31-... · check_account · TRY) FIN-03 açılış mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/documents -> /finance/bank",
+      "requiredEvidence": "Resmi çek/tahsil hesabı dönem başı banka portföy mutabakat cetveli ve hesap özeti",
+      "acceptanceCheck": "opening_balance IS NOT NULL, opening_balance_date dolu, sıfır dışı tutarda TDHP 500.99 fişi posted",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-03",
+      "title": "[CASH_ACCOUNT_REDACTED_3] (7be95a92-... · bank_account · TRY) IBAN + FIN-03 açılış mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager / finance_approver",
+      "uiRoute": "/data/documents -> /finance/bank -> /data/approvals",
+      "requiredEvidence": "Banka kaşeli dönem başı hesap ekstresi + resmi 26 haneli TR IBAN teyit belgesi",
+      "acceptanceCheck": "MOD-97 geçerli IBAN, 4-göz ibans.approval_status='approved', FIN-03 açılışı ve TDHP 102 <-> 500.99 posted",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-04",
+      "title": "[CASH_ACCOUNT_REDACTED_4] (b2167ee0-... · credit_card · TRY) FIN-03 açılış mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/documents -> /finance/bank",
+      "requiredEvidence": "Resmi kurumsal kredi kartı dönem başı hesap özeti ve kesim tarihi belgesi",
+      "acceptanceCheck": "opening_balance IS NOT NULL, opening_balance_date dolu, sıfır dışı tutarda TDHP 500.99 fişi posted",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-05",
+      "title": "[CASH_ACCOUNT_REDACTED_5] (d4c5bdef-... · bank_account · TRY) IBAN + FIN-03 açılış mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager / finance_approver",
+      "uiRoute": "/data/documents -> /finance/bank -> /data/approvals",
+      "requiredEvidence": "Banka kaşeli dönem başı hesap ekstresi + resmi 26 haneli TR IBAN teyit belgesi",
+      "acceptanceCheck": "MOD-97 geçerli IBAN, 4-göz ibans.approval_status='approved', FIN-03 açılışı ve TDHP 102 <-> 500.99 posted",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-06",
+      "title": "[CASH_ACCOUNT_REDACTED_6] (f19bdfa8-... · credit_card · TRY) FIN-03 açılış mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/documents -> /finance/bank",
+      "requiredEvidence": "Resmi kurumsal kredi kartı dönem başı hesap özeti ve kesim tarihi belgesi",
+      "acceptanceCheck": "opening_balance IS NOT NULL, opening_balance_date dolu, sıfır dışı tutarda TDHP 500.99 fişi posted",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-07",
+      "title": "[WORKBOOK_REDACTED_1] (f7af8764-... · 134 gün bayat) <=45 gün güncel V2 yükleme & 53 mapping_reviews triyajı",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/imports/v2 -> /data/reviews",
+      "requiredEvidence": "CFO imzalı güncel 17 sekmeli Standart Import V2 (.xlsx, G-07 <=45 gün) ve eksik tutarlı şablon/kalem dayanakları",
+      "acceptanceCheck": "valid_workbook_imports ageDays <= 45 (isStale=false) ve mapping_reviews open+rejected = 0",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-08",
+      "title": "bank_transactions (0 satır) resmi ekstre yükleme, eşleştirme ve kapanış mutabakatı",
+      "ownerRole": "finance_operator -> finance_approver / finance_manager",
+      "uiRoute": "/finance/bank -> /data/approvals",
+      "requiredEvidence": "Aktif banka hesapları için resmi ekstreler (MT940/camt.053/CSV) ve >=100k çıkış dekontları",
+      "acceptanceCheck": "activeNonIgnoredRows > 0, unmatched+suggested = 0, bank_match_conflicts = 0, stated_minus_derived = 0.00 TRY",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-09",
+      "title": "F-16 Küme #1 ([COUNTERPARTY_REDACTED_1] · 3 çek 528f6b52/4aa4a727/78db5fe2 · 100.000 TRY) mükerrer çek koçan kararı",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/documents -> /finance/checks -> /system/controls",
+      "requiredEvidence": "Fiziki çek dip koçanları (serial_no), keşide bordrosu ve banka takas dekontları",
+      "acceptanceCheck": "Küme #1 control_duplicate_checks = 0 çift, korunan çeklerde serial_no IS NOT NULL, kopyalar SQL DELETE olmadan cancelCheckAction ile iptal",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-10",
+      "title": "F-16 Küme #2 ([COUNTERPARTY_REDACTED_2] · 2 çek bba2d423/0e172cec · 45.000 TRY) + tekil çek seri no",
+      "ownerRole": "finance_operator -> finance_manager",
+      "uiRoute": "/data/documents -> /finance/checks -> /system/controls",
+      "requiredEvidence": "Fiziki çek dip koçanları (serial_no), bba2d423 takas dekontu ve tekil aktif çekin koçan seri no'su",
+      "acceptanceCheck": "Küme #2 control_duplicate_checks = 0 çift, tüm aktif çeklerde serial_no IS NOT NULL (activeMissingSerialNoCount = 0)",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-11",
+      "title": "F-17 / RG-11 Geçmiş onay atlama kaydı (33ad79cf-... · 120.000 TRY · alarm 759f030b-...) komite kapanışı",
+      "ownerRole": "finance_operator -> finance_manager / admin (CFO Committee)",
+      "uiRoute": "/data/documents -> /system/controls -> /data/approvals",
+      "requiredEvidence": "2026-06-09 ekstre + 120.000 TRY dekont + CFO/Finans Komitesi Post-Facto Mutabakat Tutanağı",
+      "acceptanceCheck": "759f030b-... alarmı komite karar notuyla resolved; payment_instances/approvals mutasyonu YOK, allow_single_operator_self_approval = false",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "F14-TASK-12",
+      "title": "4 yönlü alt defter (100/102, 120/320, 101/103, 300/400) ve SMMM Yasal Mizan + dönem kilidi mutabakatı",
+      "ownerRole": "finance_operator -> finance_manager / finance_approver",
+      "uiRoute": "/finance/ledger -> /data/trial-balance-bridge -> /data/reconciliation",
+      "requiredEvidence": "SMMM onaylı dönem sonu Yasal Mizan, çek portföy/keşide bordroları ve kredi anapara açılış planları",
+      "acceptanceCheck": "fourWay alignedCount = 4, trial_balance_reconciliation_runs >= 1 (discrepancyGroupCount = 0), reconciliation_signoffs signed_clean & dönem locked",
+      "status": "BLOCKED",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "DEC-F04-09",
+      "title": "33ad79cf-... (120.000 TRY) tarihî onay atlama komite kararı + canlı AI/dış entegrasyon anahtar politikası sahip imzası",
+      "ownerRole": "cfo_committee / system_owner",
+      "uiRoute": "/system/controls -> /data/documents",
+      "requiredEvidence": "İmzalı Finans Komitesi tutanağı ve hedef host .env.local AI/SMTP sahip onay kaydı",
+      "acceptanceCheck": "Geçmiş kayıt silinmeden yazılı komite kararı + dış AI/entegrasyon anahtar politikası sahip imzası tamamlanmış",
+      "status": "PENDING",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "DEC-F04-12",
+      "title": "Canlı Windows iş istasyonu performans/SLO kabul imzası (<=45 sorgu, <=2000 ms medyan, <=250 ms SQL)",
+      "ownerRole": "product_owner / ops_operator",
+      "uiRoute": "Windows Host CLI & /overview",
+      "requiredEvidence": "Hedef Windows host üzerinde imzalı performans/SLO kabul makbuzu",
+      "acceptanceCheck": "F8.3b SLO bütçelerinin gerçek Windows hedef makinesinde ürün sahibi tarafından onaylanması",
+      "status": "PENDING",
+      "signedBy": null,
+      "signedAt": null
+    },
+    {
+      "taskId": "HUMAN-WIN-UAT-01",
+      "title": "Gerçek CFO kullanıcısı %100/%125 Windows DPI görsel/ergonomik masaüstü kabulü ve 1 haftalık gerçek pilot imzası",
+      "ownerRole": "cfo_user / finance_manager",
+      "uiRoute": "/ -> /overview -> /cashflow -> /insights/briefing",
+      "requiredEvidence": "Gerçek CFO kullanıcısının Windows tarayıcı UAT tutanağı ve 7 günlük gerçek pilot/kapanış günlüğü",
+      "acceptanceCheck": "Gerçek şirket verisi üzerinde en az 7 pilot günü + 1 dönem kapanışının insan imzalı kabulü",
+      "status": "PENDING",
+      "signedBy": null,
+      "signedAt": null
+    }
+  ],
+  "pilot_daily_log": [
+    {
+      "day": 1,
+      "dateISO": "2026-11-23",
+      "title": "Güncel V2 İçe Aktarma + 6 Hesap FIN-03 Açılışı & 4-Göz IBAN Onayı + Belge Kasası",
+      "sourceCountSummary": {
+        "freshWorkbooksWithin45Days": 1,
+        "fin03KnownAccounts": 6,
+        "fin03NullRemaining": 0,
+        "verifiedApprovedBankIbans": 4,
+        "casDocumentsUploaded": 1,
+        "provisionalFxOpeningEntriesPendingTcmb": 2
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "2000000",
+        "loans300400DeltaKurus": "30000000",
+        "statutoryMizanDeltaKurus": "UNRUN",
+        "totalAbsFourWayKurus": "32000000"
+      },
+      "issues": [
+        "Akbank USD (10.000 USD) ve Yapı Kredi EUR (5.000 EUR) 500.99 fişleri Gün 4 TCMB bülteni gelene dek provisional_fx bekliyor",
+        "Banka ekstre hareketi 0, mükerrer çekler/açık incelemeler henüz kapanmadı"
+      ],
+      "actions": [
+        "CAS belge kasasına V2 ön onay PDF yüklendi",
+        "17 sekmeli güncel V2 (0 gün bayatlık) önizlendi ve onaylandı",
+        "6 kasa/banka hesabı için FIN-03 açılışı ve 500.99 fişleri kaydedildi",
+        "4 şirket banka IBAN'ı için maker!=checker 4-göz onayı tamamlandı (kendi onayı reddedildi)"
+      ],
+      "decision": "DEVAM — Bayat V2 ve FIN-03 engelleri kapatıldı; Gün 2 resmi ekstre ve çek koçan triyajına geçildi."
+    },
+    {
+      "day": 2,
+      "dateISO": "2026-11-24",
+      "title": "Resmi Banka Ekstresi + Eşleştirme + İlk Mükerrer Çek Kararı (F14-TASK-09/10)",
+      "sourceCountSummary": {
+        "bankTransactionsActive": 2,
+        "unmatchedBankTransactions": 0,
+        "activeChecksMissingSerial": 0,
+        "duplicateClustersActive": 0,
+        "cancelledDuplicateChecksZeroSqlDelete": 3
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "3000000",
+        "loans300400DeltaKurus": "30000000",
+        "statutoryMizanDeltaKurus": "UNRUN",
+        "totalAbsFourWayKurus": "33000000"
+      },
+      "issues": [
+        "Açık mapping_reviews (6) ve tarihî >=100k onay atlama kritik uyarısı Gün 3 triyajı bekliyor"
+      ],
+      "actions": [
+        "Garanti BBVA ve İş Bankası resmi CSV ekstreleri ithal edildi ve mutabık kılındı",
+        "3 fiziki çek koçanı CAS'a yüklendi, seri no (CHQ-2026-101/201/301) işlendi ve fiziksel denetimden geçti",
+        "3 mükerrer kopya SQL DELETE olmadan cancelCheckAction ile iptal edildi, duplicate_check uyarısı kapatıldı"
+      ],
+      "decision": "DEVAM — Banka ekstresi ve mükerrer çek engelleri kapatıldı; Gün 3 mapping_reviews ve DEC-F04-09 incelemesine geçildi."
+    },
+    {
+      "day": 3,
+      "dateISO": "2026-11-25",
+      "title": "Kalan mapping_reviews Kapanışı (0 Engel) & Tarihî Onay İstisnası (DEC-F04-09)",
+      "sourceCountSummary": {
+        "blockingMappingReviewsRemaining": 0,
+        "openCriticalAlertsRemaining": 0,
+        "historicalBypassMutated": false,
+        "syntheticApprovalsInserted": 0
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "3000000",
+        "loans300400DeltaKurus": "30000000",
+        "statutoryMizanDeltaKurus": "UNRUN",
+        "totalAbsFourWayKurus": "33000000"
+      },
+      "issues": [
+        "Gün 1 USD/EUR açılış fişleri henüz geçici kur (provisional_fx) durumunda; Gün 4 TCMB bülteni bekleniyor"
+      ],
+      "actions": [
+        "viewer rolü için toplu inceleme güncellemesinin FORBIDDEN olduğu doğrulandı",
+        "Tüm 6 açık/reddedilmiş mapping_reviews kaydı resolved yapıldı",
+        "Tarihî 120.000 TRY payment_instances satırı korunarak CAS belgesi + DEC-F04-09 notuyla kritik alarm kapatıldı"
+      ],
+      "decision": "DEVAM — Veri inceleme ve kritik alarm engelleri 0; Gün 4 TCMB bülteni ve ödeme koşusuna geçildi."
+    },
+    {
+      "day": 4,
+      "dateISO": "2026-11-26",
+      "title": "TCMB Kur Bülteni (USD/EUR/GBP) + CFO Brifingi + 4-Göz Ödeme Paketi (pain.001)",
+      "sourceCountSummary": {
+        "tcmbRatesInserted": 3,
+        "revaluedProvisionalEntries": 2,
+        "provisionalFxRemaining": 0,
+        "paymentRunsExported": 1,
+        "pain001Sha256Prefix": "2ec5bc136212"
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "3000000",
+        "loans300400DeltaKurus": "30000000",
+        "statutoryMizanDeltaKurus": "UNRUN",
+        "totalAbsFourWayKurus": "33000000"
+      },
+      "issues": [
+        "Açık müşteri faturaları henüz Gün 5 banka tahsisini ve V2 çakışma testini bekliyor"
+      ],
+      "actions": [
+        "TCMB USD/EUR/GBP bülteni ithal edildi; geçici FX fişleri değerlenip 0'a indirildi",
+        "Deterministik CFO sabah brifingi oluşturuldu (0 LLM)",
+        "Tedarikçi IBAN ve ödeme paketi maker!=checker ile onaylandı, pain.001 XML üretildi"
+      ],
+      "decision": "DEVAM — FX değerleme ve 4-göz ödeme ihracı tam; Gün 5 tahsilat ve V2 koruma testine geçildi."
+    },
+    {
+      "day": 5,
+      "dateISO": "2026-11-27",
+      "title": "Çoklu Fatura Tahsisatı + Çek Bordrosu Kapanışı + Flag-Never-Mutate Çakışma Koruması",
+      "sourceCountSummary": {
+        "allocatedInvoicesCount": 2,
+        "clearedCheckBordros": 1,
+        "fin03OpeningPreservedOnConflictTry": "500000.00",
+        "conflictReviewsFlaggedAndResolved": 1
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "3000000",
+        "loans300400DeltaKurus": "30000000",
+        "statutoryMizanDeltaKurus": "UNRUN",
+        "totalAbsFourWayKurus": "33000000"
+      },
+      "issues": [
+        "Yönetim defteri son senkronizasyonu ve ön-kapanış 101/103/300 açılış fişleri Gün 6 mutabakatına kaldı"
+      ],
+      "actions": [
+        "CHQ-2026-201 (40.000 TRY) bankaya tahsile verme bordrosuyla (in_bank_collection) işlendi",
+        "24.000 TRY müşteri tahsilatı 20.000 TRY (tam) + 4.000 TRY (kısmi, 6.000 TRY açık) faturalara dağıtıldı",
+        "999.999 TRY çelişkili V2 yüklemesi Garanti 500.000 TRY FIN-03 açılışını bozmadan cross_source_opening_balance_conflict olarak bayraklandı ve çözüldü"
+      ],
+      "decision": "DEVAM — Operasyonel tahsilat ve veri koruma kalkanı doğrulandı; Gün 6 tam 4 yönlü mutabakat başlıyor."
+    },
+    {
+      "day": 6,
+      "dateISO": "2026-11-28",
+      "title": "Ön-Kapanış & 4 Yönlü Mutabakat (4/4 aligned, 0 kuruş farkı) + Salt-Okunur Prob",
+      "sourceCountSummary": {
+        "fourWayAlignedCount": 4,
+        "fourWayTotalPillars": 4,
+        "provisionalFxRemaining": 0,
+        "operationalBlockersOpen": 0,
+        "statutoryMizanPendingDay7": 1
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "0",
+        "loans300400DeltaKurus": "0",
+        "statutoryMizanDeltaKurus": "UNRUN",
+        "totalAbsFourWayKurus": "0"
+      },
+      "issues": [
+        "Yalnız Gün 7 SMMM Yasal Mizan yüklemesi ve dönem kapanışı imzaları kaldı"
+      ],
+      "actions": [
+        "101/103 çek portföyü ve 300 kredi açılış fişleri (500.99) kesildi; yönetim defteri senkronize edildi",
+        "4 yönlü alt defter sağlığı 4/4 aligned (0n kuruş farkı) olarak doğrulandı",
+        "Salt-okunur prob SQLSTATE 25006 ve 0 mutasyon ile tüm operasyonel engellerin kapandığını kanıtladı"
+      ],
+      "decision": "ÖN-KAPANIŞ ONAYLANDI — Gün 7 SMMM yasal mizan köprüsü, 4-göz mutabakat imzası ve dönem kilidine hazır."
+    },
+    {
+      "day": 7,
+      "dateISO": "2026-11-29",
+      "title": "SMMM Yasal Mizan Köprüsü + 4-Göz Dönem Kapanışı (2026-11) + Dondurulmuş İhraç",
+      "sourceCountSummary": {
+        "mizanSelfBalanced": true,
+        "mizanDiscrepancyGroups": 0,
+        "reconciliationSignoffsClean": 4,
+        "cashflowPeriodLocked": "2026-11",
+        "accountingPeriodLocked": "2026-11",
+        "blockersRemainingClosedViaProbe": 0,
+        "boardPackExportXlsxSha256Prefix": "bb35c828058f"
+      },
+      "discrepancyKurus": {
+        "bank102DeltaKurus": "0",
+        "arAp120320DeltaKurus": "0",
+        "checks101103DeltaKurus": "0",
+        "loans300400DeltaKurus": "0",
+        "statutoryMizanDeltaKurus": "0",
+        "totalAbsFourWayKurus": "0"
+      },
+      "issues": [],
+      "actions": [
+        "SMMM Yasal Mizan CSV içe aktarıldı ve yönetim defteriyle 0 farkla eşleştirildi",
+        "4 kapsamda (bank_cash, ar_ap, workbook_source, trial_balance) signed_clean 4-göz imzaları atıldı",
+        "2026-11 cashflow_months + accounting_periods kilitlendi; geriye dönük fiş yazımı reddedildi",
+        "Dondurulmuş yönetim kurulu kapanış paketi .csv ve .xlsx olarak SHA-256 mühürlü ihraç edildi"
+      ],
+      "decision": "TAMAMLANDI (PASS) — 7 günlük sentetik CFO pilotu ve 2026-11 dönem kapanışı 0 sapmayla başarıyla kapandı."
+    }
+  ]
+}
