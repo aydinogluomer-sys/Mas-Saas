@@ -1,7 +1,7 @@
 # RUNBOOK — db full (disk doldu / veritabanı yer sıkıntısı)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Saklama politikası:** `docs/backup-restore-policy.md`
 
 ---
@@ -18,7 +18,7 @@ Yerel PostgreSQL 16 kümesi (`C:\MAS\pgdata16`) ve yedek dizini (`backups/`) do�
 
 | # | Koşul | Nasıl doğrulanır |
 |---|---|---|
-| 1 | Sorunun gerçekten disk olduğu ölçüldü | aşağıdaki 1. adım |
+| 1 | Sorunun gerçekten disk olduğu ölçüldü | aşağıdaki 1. adım (`disk_free_gb`: uyarı `MAS_DISK_MIN_FREE_GB=5`, kritik `< 2 GB`) |
 | 2 | Neyin silineceği **okundu** (kuru koşu) | `pnpm ops:backup:prune` |
 | 3 | En az bir geçerli yedek elde ve okunabilir | `pnpm backup:offdevice:verify` ([backup.md](backup.md)) |
 
@@ -40,13 +40,13 @@ WRITE EXPECTED? : NO — gerçek veritabanına yazılmaz; silinen şeyler yalnı
 ### 1) Ölçün — doluluk nereden geliyor
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
 Get-PSDrive C | Select-Object Used, Free
 (Get-ChildItem backups -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB
 (Get-ChildItem backups -File -ErrorAction SilentlyContinue).Count
 
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d postgres -c "SET default_transaction_read_only = on; select datname, pg_size_pretty(pg_database_size(datname)) from pg_database where datistemplate = false order by pg_database_size(datname) desc;"
@@ -62,7 +62,7 @@ try {
 Doğrulama koşuları zaman zaman harcanabilir klonlar bırakabilir. `mas_radar_dev`, `postgres`, `template0`, `template1` **ASLA düşürülmez**; yalnızca adında `verify`, `clone`, `restore`, `drill`, `probe`, `test`, `sandbox`, `tmp` geçen harcanabilir veritabanları düşürülür.
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   # ÖNCE listeyi okuyun:
@@ -116,7 +116,7 @@ Remove-Item -Recurse -Force .next-restore-drill -ErrorAction SilentlyContinue
 Bu adım nadiren gerekir ve **uygulama durdurulmuşken** yapılır ([stop.md](stop.md)).
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "vacuum (verbose, analyze);"
@@ -133,7 +133,7 @@ try {
 Get-PSDrive C | Select-Object Used, Free
 pnpm backup:offdevice:verify
 
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select count(*), max(version) from public.schema_migrations;" -c "select count(*) from public.payments;" -c "select count(*) from public.users;"
@@ -150,8 +150,10 @@ try {
 prune kuru koşu       ->  "Budanacak: n (x MB)" + "KURU KOŞU — hiçbir dosya silinmedi."
 prune --apply         ->  aynı sayı kadar dosya silindi, IMMUTABLE sayısı DEĞİŞMEDİ
 C: boş alan           ->  işlemden sonra ARTMIŞ olmalı
-schema_migrations     ->  113|0113 (DEĞİŞMEMİŞ olmalı)
+schema_migrations     ->  126|0126 (DEĞİŞMEMİŞ olmalı)
 ```
+
+> **Telemetri Eşikleri (`disk_free_gb`):** `pnpm ops:telemetry:watch` varsayılan olarak `MAS_DISK_MIN_FREE_GB=5` (`>= 5 GB`) altında uyarı (`WARN`), `< 2 GB` altında kritik (`P0` / `CRITICAL` · `exit 3`) üretir; ayrıntılar için [telemetry-alerting.md](telemetry-alerting.md).
 
 ---
 
@@ -197,7 +199,7 @@ backups sayısı/boyut  :
 uygulanan adımlar     :  A / B / C / D
 düşürülen klonlar     :  (adları)
 prune --apply         :  silinen n dosya, IMMUTABLE korundu
-schema_migrations     :  113|0113
+schema_migrations     :  126|0126
 ```
 
 ---

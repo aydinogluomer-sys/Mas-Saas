@@ -1,7 +1,7 @@
 # RUNBOOK — restore (yedekten harcanabilir klona geri yükle)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Politika:** `docs/backup-restore-policy.md` · **Yedek alma:** [backup.md](backup.md)
 
 ---
@@ -16,8 +16,8 @@ Bu runbook'un kapsadığı tek senaryo budur. **Gerçek veritabanının üzerine
 
 | Amaç | Sıklık | Yol |
 |---|---|---|
-| "Yedeğim geri yükleniyor mu?" tatbikatı | **Ayda bir** | Yol A (`pnpm release:restore-drill`) |
-| "Şu eski kayda bakmam lazım" | İhtiyaç oldukça | Yol B (yerel `createdb.exe` + `pg_restore.exe`) |
+| "Yedeğim geri yükleniyor mu?" tatbikatı | **Ayda bir** | Yol A (`pnpm ops:restore:drill-fast` veya tam uygulama smokelu `pnpm release:restore-drill`) |
+| "Şu eski kayda bakmam lazım" | İhtiyaç oldukça | Yol B (yerel `createdb.exe` + `pg_restore.exe` + CAS `-documents.tar.gz`) |
 
 ---
 
@@ -68,15 +68,19 @@ WRITE EXPECTED?  : YES — YALNIZ harcanabilir hedefe. Gerçek veritabanına HAY
 
 ## COMMANDS
 
-### Yol A — tam tatbikat (yedek → restore → karşılaştırma → uygulama açılışı)
+### Yol A — hızlı DR tatbikatı (`ops:restore:drill-fast`) veya tam uygulama smokelu tatbikat (`release:restore-drill`)
 
-Bu kapı satır sayılarını ve parasal toplamları kaynakla karşılaştırır, sonra uygulamayı geri yüklenen kopyaya karşı izole portta başlatır:
+Hızlı DR kapısı (`scripts/ops/verify-restore-drill-fast.ts`) `.dump` + CAS doküman kasası (`-documents.tar.gz` + `manifest.json`) bütünlüğünü, şema defterini (`126/0126`), `132/132` RLS ve `91/91` görünüm paritesini izole DB üzerinde doğrular; tam `release:restore-drill` buna ek olarak geri yüklenen kopyaya karşı izole portta uygulama açılışı yapar:
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
+# Hızlı DB + CAS doküman kasası tatbikatı (onerilen düzenli kontrol):
+pnpm ops:restore:drill-fast
+
+# Alternatif — tam uygulama duman testli geri yükleme tatbikatı:
 $env:SOURCE_DATABASE_URL = ((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:RESTORE_DB = "mas_radar_restore_drill"
 $env:SMOKE_PORT = "3290"
 $env:MAS_NEXT_DIST_DIR = ".next-restore-drill"
@@ -88,10 +92,10 @@ Remove-Item Env:SOURCE_DATABASE_URL, Env:RESTORE_DB, Env:SMOKE_PORT, Env:MAS_NEX
 
 **Neden `SMOKE_PORT` ve `MAS_NEXT_DIST_DIR` veriliyor:** canlı sunucu port 3000'i ve `.next` dizinini kullanır. Bu iki değişken canlı derlemenin ezilmesini engeller.
 
-### Yol B — tek bir dump'ı yerel `pg_restore.exe` ile harcanabilir klona yükle
+### Yol B — tek bir dump ve CAS doküman kasasını (`-documents.tar.gz`) harcanabilir klona yükle
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 $targetDb = "mas_radar_restore_20261112"
 $dumpFile = "backups\<dump-adi>.dump"
 
@@ -99,7 +103,7 @@ if ($targetDb -in @('mas_radar_dev','postgres','template0','template1') -or $tar
   throw "GÜVENLİK DURDURMASI: Hedef ad harcanabilir olmalı ($targetDb)."
 }
 
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\createdb.exe -h 127.0.0.1 -p 5432 -U postgres $targetDb
@@ -109,10 +113,27 @@ try {
 }
 ```
 
+#### CAS Doküman Kasası (`-documents.tar.gz` + `manifest.json`) Doğrulama ve Geri Yükleme
+
+Günlük yedekler PostgreSQL `.dump` yanında içerik-adresli doküman kasasını (`<yedek-eki>-documents.tar.gz` ve `<yedek-eki>-documents.manifest.json`, `G12`) üretir. Canlı `.runtime\documents` klasörüne **dokunmadan** izole bir doğrulama dizinine açıp `manifest.json` içindeki SHA-256 ve dosya sayısını teyit edin:
+
+```powershell
+$casArchive  = "backups\<yedek-eki>-documents.tar.gz"
+$casManifest = "backups\<yedek-eki>-documents.manifest.json"
+$casRestoreTestDir = ".runtime\cas-restore-verify"
+
+tar -tzf $casArchive | Select-Object -First 10
+Get-Content $casManifest | ConvertFrom-Json | Select-Object fileCount, totalBytes, generatedAt
+New-Item -ItemType Directory -Force -Path $casRestoreTestDir | Out-Null
+tar -xzf $casArchive -C $casRestoreTestDir
+# Doğrulama bitince geçici dizini temizleyin:
+Remove-Item -Recurse -Force $casRestoreTestDir -ErrorAction SilentlyContinue
+```
+
 ### Geri yüklenen kopyayı doğrulayın (kaynakla salt-okunur karşılaştırma)
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   Write-Host "--- HEDEF ($targetDb) ---"
@@ -129,7 +150,7 @@ try {
 
 ```powershell
 $env:DATABASE_URL = ((Select-String -Path .env.local -Pattern '^DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^DATABASE_URL=','') -replace 'mas_radar_dev','mas_radar_restore_20261112'
+  Select-Object -First 1).Line -replace '^DATABASE_URL=','').Trim().Trim('"').Trim("'") -replace 'mas_radar_dev','mas_radar_restore_20261112'
 $env:PORT = "3290"
 $env:MAS_NEXT_DIST_DIR = ".next-restore-drill"
 pnpm start
@@ -141,10 +162,10 @@ pnpm start
 $targetDb = "mas_radar_restore_20261112"
 if ($targetDb -eq "mas_radar_dev") { throw "ASLA mas_radar_dev düşürülmez!" }
 
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
-  & C:\MAS\pgsql16\bin\dropdb.exe -h 127.0.0.1 -p 5432 -U postgres $targetDb
+  & C:\MAS\pgsql16\bin\dropdb.exe -h 127.0.0.1 -p 5432 -U postgres --force --if-exists $targetDb
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d postgres -t -A -c "select datname from pg_database where datistemplate = false order by datname;"
 } finally {
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
@@ -157,9 +178,10 @@ Remove-Item -Recurse -Force .next-restore-drill -ErrorAction SilentlyContinue
 ## EXPECTED
 
 ```text
+pnpm ops:restore:drill-fast ->  backups/latest-restore-drill.json içinde passed=true, schemaLedger=126/0126, CAS=PASS
 pnpm release:restore-drill ->  BACKUP EXISTS / READABLE / RESTORABLE / DATA MATCHES / APP STARTS
                                beşi de YES; exit 0
-hedef sayıları             ->  schema_migrations 113|0113 · payments & users kaynakla BİREBİR aynı
+hedef sayıları             ->  schema_migrations 126|0126 · 132 RLS tablo · 91 görünüm · payments & users kaynakla BİREBİR aynı
 /health (3290 portunda)    ->  {"status":"ok","app":"up","db":"up",...}
 ```
 
@@ -205,7 +227,7 @@ hedef veritabanı      :  (harcanabilir ad)
 BACKUP EXISTS         :
 BACKUP READABLE       :
 BACKUP RESTORABLE     :
-DATA MATCHES          :  kaynak 113/0113 = hedef 113/0113
+DATA MATCHES          :  kaynak 126/0126 = hedef 126/0126
 APP STARTS            :
 exit kodu             :
 hedef düşürüldü mü    :  EVET/HAYIR
@@ -213,7 +235,9 @@ hedef düşürüldü mü    :  EVET/HAYIR
 
 Otomatik üretilen kanıt:
 
-- `docs/release-evidence/final-production-readiness/05-real-backup-restore.md`
+- `backups/latest-restore-drill.json` (güncel DR tatbikatı)
+- `docs/release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md` (`F9.2` / `F9.4` kapısı)
+- `docs/release-evidence/final-production-readiness/05-real-backup-restore.md` *(tarihsel arşiv)*
 
 ---
 

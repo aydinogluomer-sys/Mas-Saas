@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** Önceki `final-production-readiness` / v2-v6 hazırlık turlarına (`2026-08`..`2026-11`, `093573e` / `remediation/v2-hardening`) ait tarihsel rapor.
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](../pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](../pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # PHASE 2 — FINANCIAL CORRECTNESS FINAL CLOSURE: Tier 2 + Tier 3 (2026-09-13)
 
 Kaynak tarama: [`phase2-currency-scan.md`](phase2-currency-scan.md) (73 nokta) · Tier 1: [`phase2-tier1-closure.md`](phase2-tier1-closure.md)

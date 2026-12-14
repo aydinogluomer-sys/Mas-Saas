@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** `2026-08`..`2026-11` dönemine ait tarihsel release hazırlık / cutover kanıt belgesi (`093573e` / `9bc77bc` / ön-0126).
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # Faz 2 — legacy Playwright harness kanıtı
 
 **Tarih:** 2026-08-24 · **Branch:** `release/production-readiness-hardening`

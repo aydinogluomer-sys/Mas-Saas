@@ -113,7 +113,7 @@ Politika modeli:
 - `TRUNCATE` hiÃ§bir tabloda `authenticated`'e verilmez. Uygulama hiÃ§ TRUNCATE kullanmaz;
   yalnÄ±z operatÃ¶r/gate script'leri kullanÄ±r ve onlar owner baÄŸlantÄ±sÄ±yla Ã§alÄ±ÅŸÄ±r.
 
-**KapatÄ±lan geÃ§miÅŸ aÃ§Ä±k (`0058` & `0098` ile kapatÄ±ldÄ± â€” artÄ±k `106/106` = `%100` RLS aktif):** 0007'nin dÃ¶ngÃ¼sÃ¼ yalnÄ±z o an var olan tablolarÄ± kapsadÄ±ÄŸÄ± iÃ§in Faz 15'te aÃ§Ä±k kalan
+**KapatÄ±lan geÃ§miÅŸ aÃ§Ä±k (`0058` & `0098` ile o dönemki `106/106` tablo kapatıldı; güncel `0126` şemasında `132/132` `public` tablo `%100` RLS aktif):** 0007'nin dÃ¶ngÃ¼sÃ¼ yalnÄ±z o an var olan tablolarÄ± kapsadÄ±ÄŸÄ± iÃ§in Faz 15'te aÃ§Ä±k kalan
 eklenen 11 tabloda RLS hiÃ§ aÃ§Ä±lmamÄ±ÅŸtÄ±r (`capacity_models`, `cost_models`, `machine_assets`,
 `machine_roi_snapshots`, `part_profitability_runs`, `production_parts`, `scenario_assumptions`,
 `scenario_comparisons`, `scenario_run_lines`, `scenario_runs`, `scenarios`). Bunlarda eriÅŸimi
@@ -123,7 +123,7 @@ alÄ±nmadÄ±, ayrÄ± bir dilim olarak kapatÄ±lmalÄ±dÄ±r.
 ## Migration ledger (P0-C, migration 0020/0021)
 
 - **schema_migrations**(version pk, name, checksum, applied_at, applied_by) â€” hangi `supabase/migrations/*.sql` dosyasÄ±nÄ±n hangi checksum ile uygulandÄ±ÄŸÄ±nÄ± izler. `applied_by`: `baseline-backfill` (0001-0019, `scripts/db/legacy-baseline-0019.json` manifest'i ile doÄŸrulanÄ±p yalnÄ±z kayÄ±t edildi, SQL'i tekrar Ã§alÄ±ÅŸtÄ±rÄ±lmadÄ±) veya `migrate-script` (gerÃ§ekten Ã§alÄ±ÅŸtÄ±rÄ±ldÄ±). RLS aÃ§Ä±k, `authenticated`'e policy verilmez (0007'nin blanket-authenticated dÃ¶ngÃ¼sÃ¼nden istisna) â€” `revoke all ... from public, anon, authenticated`.
-- Runner: `scripts/db/migrate.ts` (`npm run db:migrate`) â€” dÃ¶rt durumlu state machine (EMPTY / LEGACY_COMPLETE / LEDGER_MANAGED / LEDGER_EMPTY_RECOVERY), tek advisory lock, checksum her zaman yeni SQL'den Ã¶nce doÄŸrulanÄ±r, var olan DB'ye pending migration'larÄ± atomik+yedekli uygular. `scripts/db/migrate-verify.ts` (`npm run db:migrate:verify`) disposable DB'lerde 8 senaryoyu doÄŸrular.
+- Runner: `scripts/db/migrate.ts` (`pnpm db:migrate`) â€” dÃ¶rt durumlu state machine (EMPTY / LEGACY_COMPLETE / LEDGER_MANAGED / LEDGER_EMPTY_RECOVERY), tek advisory lock, checksum her zaman yeni SQL'den Ã¶nce doÄŸrulanÄ±r, var olan DB'ye pending migration'larÄ± atomik+yedekli uygular. `scripts/db/migrate-verify.ts` (`pnpm db:migrate:verify`) disposable DB'lerde 8 senaryoyu doÄŸrular.
 - `mas_radar_dev` 2026-07-18'de `LEGACY_COMPLETE` yoluyla migre edildi: 0001-0019 backfill, 0020-0021 gerÃ§ek Ã§alÄ±ÅŸtÄ±rma, 21 satÄ±r, veri deÄŸiÅŸmedi (payments=19, cashflow_months=35, checks=7).
 
 ## KayÄ±t bÃ¼tÃ¼nlÃ¼ÄŸÃ¼ ve yaÅŸam dÃ¶ngÃ¼sÃ¼ sertleÅŸtirmesi (migration 0022-0034)

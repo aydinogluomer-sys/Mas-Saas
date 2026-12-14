@@ -1,7 +1,7 @@
 # RUNBOOK — role change (rol değiştir · hesap kapat · kilit aç)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (komut gerekiyorsa):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (komut gerekiyorsa):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Yeni hesap açma:** [user-creation.md](user-creation.md)
 
 ---
@@ -81,9 +81,9 @@ Bütün işlemler tek ekrandadır: **Sistem → Güvenlik** (`/system/security`)
 Ortada giriş yapabilen bir yönetici yoksa, komut satırından bir yönetici hesabı yeniden kurulur:
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 $env:MIGRATION_DATABASE_URL = ((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 pnpm exec tsx scripts/db/seed-admin.ts --username <mevcut-kullanici> --display-name "<Ad Soyad>" --role admin
 Remove-Item Env:MIGRATION_DATABASE_URL -ErrorAction SilentlyContinue
 ```
@@ -100,12 +100,13 @@ Yerel PostgreSQL 16 üzerinden salt-okunur doğrulama:
 
 ```powershell
 $kullanici = "<kullanici-adi>"
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -v usr="$kullanici" -c "SET default_transaction_read_only = on; select username, role, is_active, locked_until from public.users where username = :'usr';"
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -v usr="$kullanici" -c "SET default_transaction_read_only = on; select count(*) as acik_oturum from public.sessions s join public.users u on u.id = s.user_id where u.username = :'usr' and s.revoked_at is null and s.expires_at > now();"
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; select created_at, action, entity_table from public.audit_logs order by created_at desc limit 5;"
+  & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; select allow_single_operator_self_approval from public.approval_governance_settings limit 1;"
 } finally {
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
 }
@@ -113,6 +114,7 @@ try {
 
 - **Beklenen (kapatma sonrası `acik_oturum`):** `0`.
 - **Beklenen (`audit_logs`):** `set_user_role` / `deactivate_user` / `activate_user` / `unlock_user` / `reset_user_password` satırlarından biri.
+- **2. operatör / onaylayıcı rol yükseltmesinde 4-göz (`maker <> checker`) kilidi:** Bir kullanıcı `finance_approver`, `finance_manager` veya `admin` yapıldığında `/system/security` üzerinden `approval_governance_settings.allow_single_operator_self_approval = false` kilidinin aktif olduğunu ve aktif onaylayıcı sayısının (`activeApproverCount`) `>= 2` kaldığını doğrulayın.
 
 ---
 
@@ -133,7 +135,7 @@ try {
 2. `admin` rolü verme talebinin sahibi belirsizse → **vermeyin**, doğrulayın.
 3. Aktif yönetici sayısı 1'e düştüyse → başka bir değişiklik yapmadan önce aktif yönetici sayısını kontrol edin:
    ```powershell
-   $u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+   $u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
    $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
    try {
      & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select count(*) from public.users where role='admin' and is_active;"

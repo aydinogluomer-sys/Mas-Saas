@@ -12,16 +12,16 @@ Takip ettiği başlıca modüller:
 - **Çift Taraflı TDHP Yönetim Defteri** (`management_ledger_*`, mizan, yönetim bilançosu, gelir tablosu, EBITDA, otomatik storno ve geçici kur değerleme) ve **SMMM Yasal Mizan Mutabakat Köprüsü**,
 - **Üretim Kapasite, Maliyet & Kârlılık Analitiği** (TDHP `7xx` fiili gider ↔ tezgâh `TL/dk` canlı başabaş köprüsü), veri kalitesi merkezi ve deterministik sabah brifingi.
 
-**Doğruluk kuralı:** İncelemeden geçmiş içe aktarımdan sonra tek doğruluk kaynağı yerel PostgreSQL 16 veritabanıdır (`mas_radar_dev`, kanonik şema **`0115`**). AI yalnızca deterministik gerçekleri (`DecisionFacts`) açıklayan yorum katmanıdır — hiçbir kaydı ödendi işaretleyemez, silemez, tutar veya vade değiştiremez (`AI_FORCE_DETERMINISTIC=1` kapalı devre varsayılanı).
+**Doğruluk kuralı:** İncelemeden geçmiş içe aktarımdan sonra tek doğruluk kaynağı yerel PostgreSQL 16 veritabanıdır (`mas_radar_dev`, kanonik şema **`0126`**). AI yalnızca deterministik gerçekleri (`DecisionFacts`) açıklayan yorum katmanıdır — hiçbir kaydı ödendi işaretleyemez, silemez, tutar veya vade değiştiremez (`AI_FORCE_DETERMINISTIC=1` kapalı devre varsayılanı).
 
-## Teknoloji yığını ve mimari özet (`Migration 0115`)
+## Teknoloji yığını ve mimari özet (`Migration 0126`)
 
-Bu bölüm `package.json` ve canlı şema (`0001..0115`) baz alınarak yazılmıştır; eski dokümanlarda geçen bazı araçlar bu projede **kullanılmamaktadır**.
+Bu bölüm `package.json` ve canlı şema (`0001..0126`) baz alınarak yazılmıştır; eski dokümanlarda geçen bazı araçlar bu projede **kullanılmamaktadır**.
 
 | Katman | Gerçekte kullanılan |
 | --- | --- |
-| Uygulama | Next.js 15.5.20 (App Router), React 19.1.0, TypeScript strict |
-| Veritabanı | Yerel Windows PostgreSQL 16 (`postgresql-x64-16` / `MAS-PostgreSQL16`, yalnız `127.0.0.1`/`::1`) — ham `pg` sürücüsü (8.x), `115` migration (`0001..0115`), `106` `public` tablo (`%100` RLS) + `87` `public` görünüm (`%100` `security_invoker = true`) |
+| Uygulama | Next.js 15.5.29 (App Router), React 19.1.0, TypeScript strict |
+| Veritabanı | Yerel Windows PostgreSQL 16 (`postgresql-x64-16` / `MAS-PostgreSQL16`, yalnız `127.0.0.1`/`::1`) — ham `pg` sürücüsü (8.x), `126` migration (`0001..0126`), `132` `public` tablo (`%100` RLS) + `91` `public` görünüm (`%100` `security_invoker = true`) |
 | Kesin Para Aritmetiği | PostgreSQL `numeric(p,s)` + TypeScript `big.js` (`float8` / JS `Number` para hesabı yasak) |
 | Doğrulama | Zod 4 (`src/lib/validation/` sınır doğrulaması) |
 | Tablolar & Arayüz | TanStack Table 8, Radix primitifleri + sıcak-krem (`warm editorial paper`) CFO bileşen sistemi, Tailwind v4, Geist, `sonner` |
@@ -53,7 +53,7 @@ Veritabanı rolleri ikiye ayrılmıştır (`mas_radar_owner` şema sahibi ve `ma
 pnpm db:app-role:password
 
 # 2) Aynı parolayı .env.local içindeki DATABASE_URL'e yazın (mas_radar_app rolüyle).
-# 3) Kanonik şemayı (0001..0115) uygulayın ve rol/RLS izolasyonunu doğrulayın:
+# 3) Kanonik şemayı (0001..0126) uygulayın ve rol/RLS izolasyonunu doğrulayın:
 pnpm db:migrate
 pnpm db:roles:verify
 ```
@@ -67,9 +67,11 @@ pnpm exec tsx scripts/db/seed-admin.ts --username admin --display-name "Admin"
 Arka plan işçisi ve yedek doğrulaması:
 
 ```powershell
-pnpm ops:worker:schedule            # MAS-Background-Worker Windows zamanlanmış görevini kur/güncelle
+pnpm ops:worker:schedule -- install --apply  # MAS-Background-Worker zamanlanmış görevini kur/güncelle (Yönetici PowerShell)
 pnpm ops:backup:daily               # PG16 .dump + doküman kasası günlük yedeği
 pnpm backup:offdevice:verify        # Yedek arşivinin pg_restore --list okunabilirlik ve tazelik kontrolü
+pnpm ops:restore:drill-fast         # İzole geri yükleme (DB + CAS doküman kasası) tatbikatı
+pnpm ops:telemetry:watch            # Temiz kabuk uyumlu canlı telemetri & alert kontrolü
 ```
 
 Geliştirme veya yerel üretim sunucusu:
@@ -88,16 +90,17 @@ Faz sonu kapısının tam komut zinciri `implementation.md` → *"Kalıcı Doğr
 
 ## Dokümanlar
 
-- **`implementation.md`** — Faz 1'den Faz 59'a (`0115`) kadar kanonik mühendislik yol haritası ve kabul kapıları.
-- **`docs/database-schema.md`** — `0001..0115` kanonik şema, `106` `public` tablo, `87` `security_invoker` görünüm ve RLS mimarisi.
+- **`implementation.md`** — Faz 1'den Faz 65'e ve `0126` / `F9.4` üretim adayı kapanışına kadar mühendislik yol haritası ve kabul kapıları.
+- **`docs/database-schema.md`** — `0001..0126` kanonik şema, `132` `public` tablo, `91` `security_invoker` görünüm ve RLS mimarisi.
 - **`docs/calculation-rules.md`** — Deterministik finansal hesaplama, 13-hafta likidite, TDHP yönetim defteri ve kovenant kuralları.
-- **`docs/local-production-deploy.md`** ve **`docs/ops/*.md`** — Yerel Windows PostgreSQL 16 dağıtım, yedekleme, geri yükleme ve operasyon runbook'ları.
-- **`docs/risk-register.md`**, **`docs/MAS_360_SYNTHESIS_REPORT.md`**, **`docs/todo.md`** — Güvenlik/operasyon risk kaydı, 360° denetim kapanış matrisi (`115/115`) ve görev sicili.
+- **`docs/local-production-deploy.md`**, **`docs/ops/kullanim.md`**, **`docs/ops/*.md`** ve **`docs/operations/financial-source-recovery-runbook.md`** — Yerel Windows PostgreSQL 16 dağıtım, yedekleme, geri yükleme, telemetri, 2. operatör devri ve finansal kurtarma el kitapları.
+- **`docs/release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md`** & **`docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt`** — Tek güncel işletim & Faz F9 kapısı özeti ve kanonik `0126` migration manifest'i (`fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620`).
+- **`docs/risk-register.md`**, **`docs/MAS_360_SYNTHESIS_REPORT.md`**, **`docs/todo.md`** — Güvenlik/operasyon risk kaydı, tarihsel (Faz 59) 360° denetim matrisi ve görev sicili (tarihsel arşiv raporları için [docs/release-evidence/README.md](docs/release-evidence/README.md)).
 
 ## Güvenlik
 
 - Depo **private**'dır ve öyle kalmalıdır: gerçek finansal iş mantığını ve operasyon dokümanlarını taşır.
 - Sırlar **yalnızca ortam değişkenlerinde** tutulur. Depoda hiçbir parola, token veya API anahtarı bulunmaz; `.env.local` ve düz metin `.env*.bak*` kopyaları asla tutulamaz (`scripts/check-env.ts` kapısı).
-- Üretim ortamında `MAS_LOCAL_PASSWORDLESS=0` zorunludur; `80/80` dashboard sayfası `requireRouteAccess` RBAC kalkanıyla korunur.
+- Üretim ortamında `MAS_LOCAL_PASSWORDLESS=0` zorunludur; `82/82` dashboard `page.tsx` sayfası (`99/99` Ek A rotası) `requireRouteAccess` RBAC kalkanıyla korunur.
 - Uygulama veritabanına `mas_radar_app` rolüyle bağlanır (`NOSUPERUSER`, `NOBYPASSRLS`) ve işlem bazında 5 katmanlı RLS rolüne düşer. Şema değiştiren script'ler ayrı owner bağlantısı (`MIGRATION_DATABASE_URL`) kullanır.
 - PostgreSQL yalnız `127.0.0.1` / `::1` loopback arayüzünü dinler; dış ağa kapalıdır.

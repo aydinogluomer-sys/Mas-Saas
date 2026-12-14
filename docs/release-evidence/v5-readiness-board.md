@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** `2026-11-11` tarihli v5 / Faz 39-56 (`9bc77bc`, şema `0096 -> 0108`) klon göç provası kaydı.
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # MAS Nakit Radar v5 — Nihai Sürüm Hazırlık ve Klon Göç Provası Panosu (`Faz 39` – `Faz 56`)
 
 ```text

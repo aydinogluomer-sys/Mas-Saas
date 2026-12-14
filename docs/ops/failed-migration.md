@@ -1,7 +1,7 @@
 # RUNBOOK — failed migration (migration yarıda kaldı / reddedildi)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Cutover bağlamı:** [cutover.md](cutover.md) · **Kanıt toplama:** [incident.md](incident.md)
 
 ---
@@ -53,7 +53,7 @@ WRITE EXPECTED? : YES — şema değişir. Gerçek veritabanında YALNIZ bakım/
 ### 0) Hangi arıza? — üç kontrol
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
 # a) Migration dosyaları bütün mü? (OPS-01)
 (Get-ChildItem supabase\migrations\*.sql).Count
@@ -61,7 +61,7 @@ cd "C:\Users\Trade Bilisim\Mas Saas"
 git status --porcelain supabase/migrations/
 
 # b) Veritabanı hangi sürümde? (yalnız okuma)
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select count(*), max(version) from public.schema_migrations;"
@@ -74,13 +74,13 @@ git rev-parse HEAD
 git rev-parse --abbrev-ref HEAD
 ```
 
-Beklenen sağlıklı değerler: `*.sql` = **113**, `hidden-for` = **0**, `git status` **boş**, ledger = **113 / 0113**.
+Beklenen sağlıklı değerler: `*.sql` = **126**, `hidden-for` = **0**, `git status` **boş**, ledger = **126 / 0126**.
 
 ---
 
 ### ARIZA 1 — OPS-01: `git status` silinmiş migration dosyaları gösteriyor
 
-**Belirti:** diskte `.sql` sayısı 113'ten az; `git status` silinmiş dosyalar gösteriyor; `db:migrate` ve CI düşüyor.
+**Belirti:** diskte `.sql` sayısı 126'dan az; `git status` silinmiş dosyalar gösteriyor; `db:migrate` ve CI düşüyor.
 
 **Mekanizma:** `pnpm db:legacy-repair:verify` bazı senaryoları kurmak için migration dosyalarını geçici olarak `.hidden-for-legacy-repair-verify-<pid>-<epoch>` adına çevirir ve koşu sonunda geri alır. Süreç arada öldürülürse dosyalar gizli kalır.
 
@@ -107,7 +107,7 @@ Get-ChildItem supabase\migrations\*hidden-for-legacy-repair-verify-* | ForEach-O
 
 ```powershell
 git status --porcelain supabase/migrations/                                                    # hiçbir şey yazmamalı
-(Get-ChildItem supabase\migrations\*.sql).Count                                                # 113 olmalı
+(Get-ChildItem supabase\migrations\*.sql).Count                                                # 126 olmalı
 (Get-ChildItem supabase\migrations\ | Where-Object { $_.Name -like "*hidden-for*" }).Count     # 0 olmalı
 pnpm exec vitest run tests/financial                                                           # ağaç hâlâ yükleniyor mu
 ```
@@ -147,7 +147,7 @@ LEDGER_MANAGED checksum doğrulaması başarısız, hiçbir yeni SQL çalıştı
 
 ```powershell
 git rev-parse HEAD
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select count(*), max(version) from public.schema_migrations;"
@@ -156,7 +156,7 @@ try {
 }
 ```
 
-**Çözüm:** ikisini aynı kanonik sürüme (`0113`) getirin:
+**Çözüm:** ikisini aynı kanonik sürüme (`0126`) getirin:
 
 - Şema geride ise → bakım penceresinde `pnpm db:migrate` çalıştırın ([cutover.md](cutover.md)).
 - Kod geride ise → çalışan sürümü hedef commit'e alın, `pnpm build`, `pnpm start`.
@@ -165,13 +165,13 @@ try {
 
 ### ARIZA 4 — migration yarıda kaldı (bir kısmı uygulandı)
 
-**Belirti:** rapor `pending uygulandı: 01NN` diyor ama sonra hata var; ledger sayısı `113`'e ulaşmamış.
+**Belirti:** rapor `pending uygulandı: 01NN` diyor ama sonra hata var; ledger sayısı `126`'ya ulaşmamış.
 
 **Ne yapılır:**
 
 1. **Tekrar denemeyin** — önce durumu okuyun:
    ```powershell
-   $u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+   $u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
    $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
    try {
      & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; select version, name, applied_by, applied_at from public.schema_migrations order by version desc limit 10;"
@@ -205,9 +205,9 @@ Değişiklik yok — DB zaten güncel.
 Sonrasında:
 
 ```text
-schema_migrations   ->  113 satır, en son 0113
-pnpm db:roles:verify->  Hedef: db=mas_radar_dev user=mas_radar_app   +   8/8 kontrol geçti.
-*.sql / hidden-for  ->  113 / 0
+schema_migrations   ->  126 satır, en son 0126
+pnpm db:roles:verify -> Hedef: db=mas_radar_dev user=mas_radar_app   +   8/8 kontrol geçti.
+*.sql / hidden-for  ->  126 / 0
 git status          ->  temiz
 ```
 
@@ -252,8 +252,8 @@ git status          ->  temiz
 tarih/saat            :
 arıza                 :  1 (OPS-01) / 2 (checksum) / 3 (kod-şema) / 4 (yarıda)
 git HEAD / branch     :
-*.sql / hidden-for    :  ... (113 / 0 bekleniyor)
-ledger                :  113 / 0113
+*.sql / hidden-for    :  ... (126 / 0 bekleniyor)
+ledger                :  126 / 0126
 otomatik yedek        :  backups/migrate-...dump (boyut)
 verilen karar         :  RETRY / CONFIG ROLLBACK / DB RESTORE / ESCALATE
 ```

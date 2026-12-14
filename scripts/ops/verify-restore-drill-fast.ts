@@ -2,7 +2,7 @@
 //
 // Ne yapar:
 //   1. `mas_radar_dev` veritabanından salt-okunur (`default_transaction_read_only=on`) referans
-//      şema defteri (`125/0125`), RLS tablo sayısı (`132/132`), `security_invoker=true` görünüm
+//      şema defteri (`126/0126`, diskteki `supabase/migrations/` ile dinamik doğrulama), RLS tablo sayısı (`132/132`), `security_invoker=true` görünüm
 //      sayısı (`91/91`), RPO veri tazeliği damgaları, `attachments` CAS referansları ve finansal
 //      toplamları (`payments`, `payment_instances`, `checks`, `loans`, `invoices`, vb.) okur.
 //   2. `pg_dump -Fc` ile `backups/dr-verify-<timestamp>.dump` tam yedeğini ve doküman kasası
@@ -14,7 +14,7 @@
 //   4. Doküman kasası `.tar.gz` arşivini izole geçici bir dizine açar; arşiv SHA-256 özetini,
 //      manifest dosya sayısını, her bir dosyanın bayt + SHA-256 bütünlüğünü (`readStored` / `verifyStored`)
 //      ve geri yüklenen DB `public.attachments` kayıtlarıyla CAS eşleşmesini doğrular (`G12`).
-//   5. Geri yüklenen veritabanında şema defteri (`125/0125`), RLS (`132/132`), `security_invoker`
+//   5. Geri yüklenen veritabanında şema defteri (`126/0126`), RLS (`132/132`), `security_invoker`
 //      görünümler (`91/91`), satır sayıları, parasal toplamlar ve `mas_radar_app` çalışma zamanı rolü
 //      (`NOSUPERUSER + NOBYPASSRLS + NOINHERIT` + `checkSchemaParity`) paritesini doğrular.
 //   6. YALNIZ izole harcanabilir veritabanını (`DROP DATABASE IF EXISTS ... WITH (FORCE)`) ve geçici

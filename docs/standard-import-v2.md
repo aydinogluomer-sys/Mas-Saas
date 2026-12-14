@@ -195,7 +195,8 @@ formül hatası     → NULL   "hesaplanamadı" · formula_error (yüksek) · sa
 
 ### Sonraki Fazlarda (`F3`–`F9`) Ele Alınacak Açık Sınırlar
 - **`pending_resolution` (`11` `not_persisted` kolon):** Yukarıda §2.1 altında listelenen 11 alan veritabanı şemasında ayrı kolon açılana kadar `import_rows.row_json` içinde kayıpsız ham kanıt olarak tutulur.
-- **Alt akış rapor/senaryo döviz yüzeyleri (`F3.5`, `F5.4`, `F6.1`–`F6.3`):** Senaryo, CFO raporu ve brifing paketlerindeki ek döviz konsolidasyon yüzeyleri ilgili domain fazlarında doğrulanır.
-- **Windows Görev Zamanlayıcısı (`F6.5` / `F9.1`):** `mas-worker` arka plan işçisinin gerçek Windows hedef makinesinde servis/görev olarak sürekli koşumu operasyon fazında doğrulanır.
+- **Alt akış rapor/senaryo döviz yüzeyleri (`F3.5`, `F5.4`, `F6.1`–`F6.3`):** Senaryo, CFO raporu ve brifing paketlerindeki ek döviz konsolidasyon yüzeyleri ilgili domain fazlarında **kapatıldı** (0121..0126 şema serisi + `golden-end-to-end-cfo-suite`).
+- **Windows Görev Zamanlayıcısı (`F6.5` / `F9.1`):** `MAS-Background-Worker` (`pnpm ops:worker:schedule install --apply`, Yönetici PowerShell / S4U) zamanlayıcı sözleşmesi `F9.1` ve `F9.3`'te doğrulandı; canlı host aktivasyonu Faz F9 fiziksel operatör kapısında ([F9.4-operations-handbook-and-f9-gate.md](release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md)) izlenir.
+- **Güncel Şema Paritesi (`0126`):** `126 / 0126` kanonik şema (`fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620`, `132` RLS tablo, `91` `security_invoker` görünüm) üzerinde V2 `17` sekme / `200` kolon (`56` direct, `2` read_from_source, `131` supported_optional, `11` pending_resolution) sözleşmesi değişmezdir.
 
 Doğrulama kapıları: `pnpm import:template:v2`, `pnpm import:enum-parity:v2`, `pnpm import:e2e:v2`, `pnpm import:currency-safety:v2`, `pnpm import:concurrency:v2`.

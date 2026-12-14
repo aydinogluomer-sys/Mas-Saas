@@ -1,7 +1,7 @@
 # RUNBOOK — backup (yedek al ve doğrula)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Politika ve saklama süreleri:** `docs/backup-restore-policy.md` ·
 > **Zamanlanmış görev kurulumu:** [backup-schedule.md](backup-schedule.md)
 
@@ -56,7 +56,7 @@ Yedek alma gerçek veritabanına **tek bir satır yazmaz**. Yapılan iş yerel `
 Dump + doküman kasası arşivi + Stage07 makbuzu + off-device kopya + saklama kuru koşusu, tek komutta:
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 pnpm ops:backup:daily
 ```
 
@@ -73,9 +73,9 @@ Bu, Windows Görev Zamanlayıcı'daki `MAS-Nakit-Radar-Gunluk-Yedek` görevinin 
 Bu yol, dump'ı **hangi kod sürümüyle ve hangi yerel PostgreSQL 16 kümesinden** aldığınızı kanıtlar. Temiz bir git ağacı ister.
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   $sysId = (& C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select system_identifier from pg_control_system();" | Select-Object -Last 1).Trim()
@@ -87,7 +87,7 @@ $headSha = (git rev-parse HEAD).Trim()
 $branch  = (git rev-parse --abbrev-ref HEAD).Trim()
 
 $env:MIGRATION_DATABASE_URL = ((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 
 pnpm exec tsx scripts/db/backup-receipt.ts `
   --expected-database-name mas_radar_dev `
@@ -150,7 +150,7 @@ koşu kaydı                   ->  backups/daily-runs.jsonl'e yeni satır
 Yedek sonrası doğrulama (yalnız okuma) — kaynaktaki şema kanonik sürümde mi:
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select count(*), max(version) from public.schema_migrations;"
@@ -159,7 +159,7 @@ try {
 }
 ```
 
-**Beklenen:** `113|0113`.
+**Beklenen:** `126|0126`.
 
 ---
 

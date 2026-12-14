@@ -1,7 +1,7 @@
 # RUNBOOK — incident (olay: kanıt topla, karar ver)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Yaşanmış arıza biçimleri ve çıkış yolları:** [incident-recovery-notes.md](incident-recovery-notes.md)
 
 ---
@@ -46,7 +46,7 @@ Sırayla çalıştırın. Her komutun çıktısını, çalışmasa bile, kopyala
 ### 1) Zaman ve kod sürümü
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 Get-Date -Format "yyyy-MM-dd HH:mm:ss K"
 git rev-parse HEAD
 git rev-parse --abbrev-ref HEAD
@@ -85,7 +85,7 @@ pnpm db:env:source
 ```powershell
 & C:\MAS\pgsql16\bin\pg_isready.exe -h 127.0.0.1 -p 5432
 
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select current_database(), current_user;" -c "SET default_transaction_read_only = on; select count(*), max(version) from public.schema_migrations;" -c "SET default_transaction_read_only = on; select count(*) from public.payments;" -c "SET default_transaction_read_only = on; select count(*) from public.users;"
@@ -99,17 +99,37 @@ try {
 
 ```powershell
 $env:DATABASE_URL = ((Select-String -Path .env.local -Pattern '^DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^DATABASE_URL=','').Trim().Trim('"').Trim("'")
 pnpm db:roles:verify
 Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
 ```
 
 ### 7) Telemetri anlık görüntüsü ve en güncel yedek doğrulaması
 
+*(Temiz PowerShell kabuğunda `ops:telemetry:watch` kullanın — `.env.local` dosyasını otomatik okur ve `exit 0/2/3` ile olay kaydı döner; yalnızca kabukta `DATABASE_URL` zaten yüklüyse `pnpm ops:telemetry` da çalışır.)*
+
 ```powershell
-pnpm ops:telemetry
+pnpm ops:telemetry:watch
 pnpm backup:offdevice:verify
 ```
+
+### 7b) Açık Operasyon Olayları (`ops_incidents`) ve Bildirim Teslim Belirsizliği (`notification_outbox`)
+
+Temiz kapanmamış arızalar veya yarıda kesilmiş harici bildirim gönderimleri (`SMS` / `WhatsApp` / `E-posta` / `Telegram`) için salt-okunur sorgu:
+
+```powershell
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
+$env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
+try {
+  & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; SELECT id, signal_key, severity, status, opened_at, acknowledged_at FROM public.ops_incidents WHERE status IN ('OPEN', 'ACKNOWLEDGED') ORDER BY opened_at DESC LIMIT 20;"
+  & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; SELECT id, channel, status, attempts, last_error, created_at FROM public.notification_outbox WHERE status = 'delivery_uncertain' ORDER BY created_at DESC LIMIT 20;"
+} finally {
+  Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+}
+```
+
+- **`ops_incidents` yaşam döngüsü (`OPEN` → `ACKNOWLEDGED` → `RESOLVED`):** Olayı üstlendiğinizde `/system/controls` veya olay kayıt aracından `ACKNOWLEDGED` durumuna geçirin. Kapanış (`RESOLVED`) için kök nedeni ve iyileşme kanıtını doğrulayan **`IncidentResolutionEvidence`** (`resolvedBy`, `resolutionNote`, telemetri/yedek/kontrol kanıt referansı) zorunludur; kanıtsız `RESOLVED` kapatma reddedilir.
+- **`notification_outbox.status = 'delivery_uncertain'`:** Sağlayıcı yanıtı zaman aşımına düştüğünde veya koptuğunda mesaj çift gönderimi önlemek için otomatik tekrar denenmez (`delivery_uncertain` kilidinde bekletilir). Sağlayıcı panelinden gerçek teslim durumunu teyit edip mutabakatı kaydedin.
 
 ### 8) Disk alanı
 
@@ -146,10 +166,10 @@ Sağlıklı bir sistemde:
 pnpm db:env:source            ->  ENV SOURCE: gölgeleme yok.
 roles:verify ilk satır        ->  Hedef: db=mas_radar_dev user=mas_radar_app
 roles:verify son satır        ->  8/8 kontrol geçti.
-schema_migrations             ->  113|0113
-pnpm ops:telemetry            ->  TELEMETRY: ALL CLEAR
-pnpm backup:offdevice:verify  ->  BACKUP_VERIFY_STATUS = PASS
-migrations *.sql sayısı       ->  113
+schema_migrations             ->  126|0126
+pnpm ops:telemetry:watch        ->  TELEMETRY: ALL CLEAR (veya çıkış 2/3 incelemesi)
+pnpm backup:offdevice:verify    ->  BACKUP_VERIFY_STATUS = PASS
+migrations *.sql sayısı         ->  126
 *hidden-for* sayısı           ->  0
 git status supabase/migrations->  boş
 port 3000 dinleyici           ->  tam olarak 1 (uygulama çalışıyorsa)
@@ -222,11 +242,11 @@ TOPLANAN KANIT
   /health /ready    :
   db:env:source     :
   kimlik satırı     : Hedef: db=mas_radar_dev user=mas_radar_app
-  ledger            : 113|0113
+  ledger            : 126|0126
   telemetri         :
   backup:verify     : PASS / FAIL
   disk (C: boş)     :
-  migrations sayımı : *.sql=113  hidden-for=0
+  migrations sayımı : *.sql=126  hidden-for=0
 
 VERİLEN KARAR       : STOP / RETRY / CONFIG ROLLBACK / DB RESTORE / ESCALATE
 ```

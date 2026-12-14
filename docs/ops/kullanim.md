@@ -13,7 +13,7 @@
 Windows'ta **PowerShell** açın, proje klasörüne gidin:
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"   # ör. C:\MAS\Mas-Saas
 ```
 
 Bütün `pnpm …` komutları bu klasörden çalışır.
@@ -37,9 +37,9 @@ Runbook: [postgres-service.md](postgres-service.md) · [start.md](start.md)
 | 1 | Yerel PostgreSQL 16 hizmeti ayakta | `pnpm db:ensure` | `PostgreSQL hazır (native, 127.0.0.1:5432).` |
 | 2 | Bağlantı dosyası var | `Test-Path .env.local` | `True` (`MAS_LOCAL_PASSWORDLESS=0`) |
 | 3 | Ortam doğru | `pnpm exec tsx scripts/deploy/check-env.ts` | hata yok |
-| 4 | Şema kanonik sürümde (`0113`) | `pnpm db:migrate` | `Değişiklik yok — DB zaten güncel.` |
-| 5 | Arka plan işçisi kayıtlı | `Get-ScheduledTask -TaskName "MAS-Background-Worker" -ErrorAction SilentlyContinue` | `Ready` (yoksa `pnpm ops:worker:schedule install --apply`) |
-| 6 | Uygulamayı derle ve başlat | `pnpm build` ve `pnpm start` | `http://127.0.0.1:3000` |
+| 4 | Şema kanonik sürümde (`0126`) | `pnpm db:migrate` | `Değişiklik yok — DB zaten güncel.` |
+| 5 | Arka plan işçisi kayıtlı | `Get-ScheduledTask -TaskName "MAS-Background-Worker" -ErrorAction SilentlyContinue` | `Ready` (yoksa Yönetici PowerShell ile `pnpm ops:worker:schedule -- install --apply`) |
+| 6 | Uygulamayı derle ve başlat | `cmd /c start-production.cmd --no-browser --no-pause` *(veya `pnpm build; pnpm start`)* | `http://127.0.0.1:3000` |
 | 7 | Sağlık kontrolü | `curl.exe -s http://127.0.0.1:3000/health` | `{"status":"ok","app":"up","db":"up",...}` |
 | 8 | Sürüm kontrolü | `curl.exe -s http://127.0.0.1:3000/version` | `commit` 40 karakterlik SHA |
 
@@ -75,8 +75,10 @@ Yedek her gece **03:00**'te otomatik alınır (`MAS-Nakit-Radar-Gunluk-Yedek`). 
 
 ```powershell
 pnpm backup:offdevice:verify
-pnpm ops:telemetry
+pnpm ops:telemetry:watch
 ```
+
+*(Temiz PowerShell kabuğunda `ops:telemetry:watch` `.env.local`'i otomatik okur; `DATABASE_URL` zaten ortamda yüklüyse `pnpm ops:telemetry` da çalışır.)*
 
 - `BACKUP_VERIFY_STATUS = PASS` (boyut `> 0`, yaş `<= 48 saat` ve `pg_restore --list` okunabilir) görmelisiniz.
 - `TELEMETRY: ALL CLEAR` görmelisiniz. `ALERT` varsa [telemetry-alerting.md](telemetry-alerting.md) adımlarını izleyin.
@@ -107,7 +109,7 @@ Get-Service MAS-PostgreSQL16, postgresql-x64-16 -ErrorAction SilentlyContinue
 Get-ScheduledTask -TaskName "MAS-Background-Worker", "MAS-Nakit-Radar-Gunluk-Yedek", "MAS-Nakit-Radar-Telemetri-Gozetim" -ErrorAction SilentlyContinue | Select-Object TaskName, State
 
 # 3. Sistem telemetrisi ve yedek durumu ne diyor?
-pnpm ops:telemetry
+pnpm ops:telemetry:watch
 pnpm backup:offdevice:verify
 
 # 4. Alarm günlüğünün son satırları
@@ -117,7 +119,7 @@ Get-Content logs\alerts.jsonl -Tail 5 -ErrorAction SilentlyContinue
 | Belirti | Muhtemel sebep | Runbook |
 |---|---|---|
 | `/health` → `db: "down"` veya `pg_isready.exe` hata veriyor | Yerel PostgreSQL 16 hizmeti durmuş | [postgres-service.md](postgres-service.md) |
-| `/version` → `commit: "unknown"` | Yanlış/eski derleme çalışıyor | [start.md](start.md) (`pnpm build && pnpm start`) |
+| `/version` → `commit: "unknown"` | Yanlış/eski derleme çalışıyor | [start.md](start.md) (`pnpm build; pnpm start`) |
 | Sayfa açılmıyor, port 3000 boş | Uygulama sunucusu düşmüş | [start.md](start.md) |
 | `git status` silinmiş migration dosyası gösteriyor | Yarıda kesilmiş doğrulama — **`git checkout` YAPMAYIN** | [failed-migration.md](failed-migration.md) |
 | Disk doldu | Eski klonlar veya budanmamış yedekler | [db-full.md](db-full.md) |
@@ -130,7 +132,7 @@ Runbook: [stop.md](stop.md)
 
 Bilgisayarı kapatmadan veya güncelleme yapmadan önce:
 
-1. `pnpm start` penceresinde **Ctrl-C** yapın (veya [stop.md](stop.md) Yol 2 ile yalnız port 3000 sürecini durdurun).
+1. Otomatik durdurma (`cmd /c stop-production.cmd --no-pause`) veya `pnpm start` penceresinde **Ctrl-C** (ayrıntı: [stop.md](stop.md)).
 2. `curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:3000/ready` çıktısının `000` olduğunu doğrulayın.
 3. Tam makine bakımı yapacaksanız yönetici PowerShell'de `Stop-Service MAS-PostgreSQL16` çalıştırabilirsiniz ([postgres-service.md](postgres-service.md)).
 
@@ -144,7 +146,7 @@ Runbook: [restore.md](restore.md)
 
 ```powershell
 $env:SOURCE_DATABASE_URL = ((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:RESTORE_DB = "mas_radar_restore_drill"
 $env:SMOKE_PORT = "3290"
 $env:MAS_NEXT_DIST_DIR = ".next-restore-drill"
@@ -167,9 +169,9 @@ Remove-Item Env:SOURCE_DATABASE_URL, Env:RESTORE_DB, Env:SMOKE_PORT, Env:MAS_NEX
 ## Kısa özet — rutin takvim
 
 ```text
-Her sabah : pnpm backup:offdevice:verify  →  pnpm ops:telemetry  →  ALERT yoksa devam
+Her sabah : pnpm backup:offdevice:verify  →  pnpm ops:telemetry:watch  →  ALERT yoksa devam
 Gün içi   : /overview → /payments → /cashflow/13-week → /finance/treasury
 Akşam     : Windows açık/uykuda (gece 03:00 yedeği StartWhenAvailable ile telafili çalışır)
 Haftada 1 : Harici USB/NAS tak → pnpm ops:backup:offdevice → pnpm backup:offdevice:verify -- --strict-offdevice
-Ayda 1    : pnpm release:restore-drill (veya pnpm release:stage07-backup-gate)
+Ayda 1    : pnpm ops:restore:drill-fast (hızlı DB+CAS prova) veya pnpm release:restore-drill / pnpm release:stage07-backup-gate
 ```

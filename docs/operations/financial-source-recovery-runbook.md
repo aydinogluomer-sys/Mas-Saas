@@ -2,7 +2,8 @@
 
 - **Belge Sahibi:** `Agent 14` (Üretim Veri Operasyonları / Finans ve Fiziksel Yedekleme Sorumlusu)
 - **Program & Dal:** V2 Üretim Sertleştirme (`remediation/v2-hardening` · Üst Commit `65f29251ad9a98b4a87d50b25a807c5f00da631a`)
-- **Ölçüm Zamanı (UTC):** `2026-11-20T04:48:46.083Z` (`mas_radar_dev` şema defteri: `125/0125`)
+- **Ölçüm Zamanı (UTC):** `2026-11-20T04:48:46.083Z` (Tarihsel ölçüm anında `mas_radar_dev` şema defteri: `125/0125`)
+- **Güncel Release Çizgisi (`F9.4` Tek Doğruluk Kaynağı):** Kanonik şema başı **`126 / 0126`** (`supabase/migrations/0126_f83b_inlinable_rls_and_route_slo_perf.sql`, `public.get_schema_ledger_summary().checksum_digest = fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620`, manifest: [F9.4-migration-manifest-0126.txt](../release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt)). Aşağıdaki Bölüm 1 tablosu `2026-11-20` canlı salt-okunur teşhis ölçümünü tarihsel olarak korur; güncel açık/kapalı Faz F9 çıkış kapısı ve tüm operasyon rehberi bağlantıları için tek yetkili özet [F9.4-operations-handbook-and-f9-gate.md](../release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) belgesindedir.
 - **Veri Güvenliği ve Gizlilik Güvencesi:** Tüm teşhis sorguları `default_transaction_read_only=on` oturum kilidi altında çalıştırılmıştır (`SQLSTATE 25006` negatif yazma kontrolü doğrulandı, `prod_db_writes = 0`). Bu belgede hiçbir gerçek cari/şirket unvanı, kişi adı, tam IBAN, parola veya bağlantı dizesi yer almaz; tüm varlıklar `[COUNTERPARTY_REDACTED_*]`, `[CASH_ACCOUNT_REDACTED_*]` ve 8 karakterlik UUID önekleriyle maskelenmiştir.
 
 ---
@@ -13,7 +14,7 @@
 
 | Bulgu / Kapı | Alan | Ölçülen Canlı Durum (`mas_radar_dev` & Ana Makine) | Durum | Engelleyici Dış Girdi / Donanım Gereksinimi |
 | :--- | :--- | :--- | :---: | :--- |
-| **`F-11` / `RG-03`** | Fiziksel Aygıt Dışı (Off-Device) Yedekleme & Geri Yükleme | `MAS_OFFDEVICE_BACKUP_DIR=D:\MAS-Backups\mas_radar_dev` tanımlı ancak `D:\` sürücüsü takılı değil (`existsSync = false`). Ana makinede yalnız dahili `C:` diski bağlı (`~2,33 GB` boş alan). `classifyOffDeviceTarget` sonucu `LOCAL_STANDIN` (`offDeviceSatisfied = false`). Yerel izole DR tatbikatı (`backups/latest-restore-drill.json`, `124/0124`) başarılı; `backups/` altında sahte `.offdevice.json` makbuzu üretilmedi (`0` adet). | **`BLOCKED`** | Bağımsız fiziksel harici USB SSD (`BusType=USB`, ayrı fiziksel disk) veya bağımsız NAS/SMB ağ paylaşımı bağlanmalı ve `<dump>.offdevice.json` makbuzu + güncel `125/0125` izole geri yükleme kanıtı üretilmelidir. |
+| **`F-11` / `RG-03`** | Fiziksel Aygıt Dışı (Off-Device) Yedekleme & Geri Yükleme | `MAS_OFFDEVICE_BACKUP_DIR=D:\MAS-Backups\mas_radar_dev` tanımlı ancak `D:\` sürücüsü takılı değil (`existsSync = false`). Ana makinede yalnız dahili `C:` diski bağlı (`~2,33 GB` boş alan). `classifyOffDeviceTarget` sonucu `LOCAL_STANDIN` (`offDeviceSatisfied = false`). Yerel izole DR tatbikatı (`backups/latest-restore-drill.json`, `124/0124`) başarılı; `backups/` altında sahte `.offdevice.json` makbuzu üretilmedi (`0` adet). | **`BLOCKED`** | Bağımsız fiziksel harici USB SSD (`BusType=USB`, ayrı fiziksel disk) veya bağımsız NAS/SMB ağ paylaşımı bağlanmalı ve `<dump>.offdevice.json` makbuzu + güncel `126/0126` izole geri yükleme kanıtı üretilmelidir. |
 | **`F-15` / `RG-09` / `RG-10`** | Finansal Kaynak Tazeliği, Kasa/Banka Açılış Tamlığı ve 4 Yönlü Mutabakat | `public.valid_workbook_imports` içindeki son geçerli çalışma kitabı (`f7af8764-...`, `[WORKBOOK_REDACTED_1.xlsx]`) `2026-07-17T13:14:28.804Z` tarihli (`125,65` / `126` gün > `45` gün eşiği -> `isStale = true`). Aktif `6/6` TRY `cash_accounts` kaydında `opening_balance IS NULL` (`0` bilinen açılış, `0` `bank_accounts` IBAN profili). `public.bank_transactions = 0` satır. 4 yönlü alt defter mutabakatında yalnız `1/4` sütun uyumlu (`bank_102 = unknown_opening_balance`, `checks_101_103 = divergent`, `loans_300_400 = divergent`). | **`BLOCKED`** | Yetkili finans ekibi tarafından onaylı resmi banka ekstreleri, kasa sayım tutanağı, doğrulanmış dönem başı açılış bakiyeleri ve güncel çalışma kitabı içe aktarılmalıdır (`NULL -> 0` veya sentetik `seed:demo` kesinlikle yasaktır). |
 | **`F-16`** | Olası Mükerrer Çek Adaylarının İnsan Triyajı | `public.checks` tablosunda `7` kayıt (`6` aktif, `1` arşivli; aktiflerin `6/6`'sında `serial_no IS NULL`). Aynı `(cari, tutar, vade)` imzasını paylaşan **`2` küme (`5` aktif çek, `public.control_duplicate_checks` içinde `4` çift)** mevcut; açık uyarı alarmı `e28ee09e-...` aktif. Otomatik birleştirme yapılmadı (`autoMergedCount = 0`). | **`BLOCKED`** | Fiziki çek koçanı (`seri_no`), keşide/teminat bordrosu ve banka takas dekontları üzerinden insan finans sorumlusu doğrulaması ve denetim izli karar kaydı gereklidir. |
 | **`F-17` / `RG-11`** | Geçmiş Dönem Onay Atlama Kaydının Denetlenebilir Korunması | `public.control_approval_bypass` görünümünde **`1` açık kayıt** (`payment_instance_id = 33ad79cf-...`, vade `2026-06-09`, `120.000,00 TRY >= 100.000 TRY` eşiği, `2026-07-17T13:14:33Z` ilk veri geçişi kapanışı) ve `public.control_alerts` altında **`1` açık kritik alarm** (`759f030b-...`) korunmaktadır. İleriye dönük tek operatör kendi kendine onay kilidi kapalıdır (`allow_single_operator_self_approval = false`, `2` aktif yönetici). | **`BLOCKED`** *(İnsan Komite Kararı Bekliyor)* | Teknik ileriye dönük kapılar aktiftir; geçmiş `33ad79cf-...` kaydının kapatılması yalnız Finans Komitesi / CFO belge incelemesi ve `/system/controls` üzerinden denetim notuyla yapılabilir. |
@@ -108,7 +109,7 @@
    - Çıktıda `LOCAL_STANDIN` veya `BLOCKED` görülürse **durun**; hedef aynı fiziksel disktedir veya birim erişilemez durumdadır.
 
 ### Adım 2.3 — Tam Günlük Yedek, Aygıt Dışı Kopyalama ve Makbuz Doğrulaması
-1. Güncel şema (`125/0125`) üzerinden taze yerel yedek ve eşzamanlı aygıt dışı kopya üretin:
+1. Güncel şema (`126/0126`) üzerinden taze yerel yedek ve eşzamanlı aygıt dışı kopya üretin:
    ```powershell
    pnpm ops:backup:daily
    ```
@@ -127,11 +128,12 @@
 ### Adım 2.4 — Harcanabilir Veritabanında İzole Tam `pg_restore` Tatbikatı (`RG-03`)
 1. Yedeğin yalnız TOC listesini değil, tam şema + RLS + parasal toplam geri yüklenebilirliğini kanıtlamak için izole tatbikat betiğini çalıştırın:
    ```powershell
-   node --import tsx scripts/ops/verify-restore-drill-fast.ts
+   pnpm ops:restore:drill-fast
+   # eşdeğer doğrudan çağrı: node --import tsx scripts/ops/verify-restore-drill-fast.ts
    ```
 2. `backups/latest-restore-drill.json` dosyasını kontrol edin:
    - `"passed": true`, `"sourceDb": "mas_radar_dev"`, `"isolatedDb": "mas_radar_dr_verify_test"`, `"isolatedDbDropped": true`
-   - `"schemaLedger": "125/0125"`, `"rlsTablesVerified"` === `"tablesVerified"`
+   - `"schemaLedger": "126/0126"`, `"rlsTablesVerified"` === `"tablesVerified"` (`132/132`)
    - `"countsMatched": true`, `"aggregatesMatched": true`, `"runtimeRoleParityVerified": true`.
 3. Üretilen son DR `.dump` dosyasını da `pnpm ops:backup:offdevice` ile harici diske kopyalayıp tekrar `pnpm backup:offdevice:verify -- --strict-offdevice` çalıştırarak `F-11` / `RG-03` kapısını kapatın.
 
@@ -249,7 +251,7 @@ Her içe aktarılan kaynak ve açılış kaydı için sistemde şu **8 zorunlu i
 
 Operatör adımları tamamlandığında tüm blokajların kalktığını doğrulamak için aşağıdaki salt-okunur kontrollerin tamamı `PASS` vermelidir:
 1. `pnpm backup:offdevice:verify -- --strict-offdevice` -> `BACKUP_VERIFY_STATUS = PASS (mode=offdevice, offDeviceSatisfied=true)`.
-2. `node --import tsx scripts/ops/verify-restore-drill-fast.ts` -> `backups/latest-restore-drill.json` içinde `"passed": true`, `"schemaLedger": "125/0125"`.
+2. `pnpm ops:restore:drill-fast` -> `backups/latest-restore-drill.json` içinde `"passed": true`, `"schemaLedger": "126/0126"`, `"rlsTablesVerified": 132`.
 3. `public.valid_workbook_imports` son geçerli içe aktarım yaşı `<= 45` gün (`isStale = false`).
 4. Aktif `public.cash_accounts` hesaplarında `opening_balance IS NULL` sayısı `= 0` ve `public.bank_transactions` içinde doğrulanmış dönem ekstre hareketleri mevcut (`> 0`).
 5. `/data/reconciliation` 4 yönlü alt defter sağlığı: `alignedCount = 4`, `unknownCount = 0`, `divergentCount = 0`, `failedCount = 0`.

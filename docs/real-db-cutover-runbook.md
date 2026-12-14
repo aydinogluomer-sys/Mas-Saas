@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** Tarihsel `0034 -> 0087` (`093573e`, `2026-08`) cutover runbook'u; güncel cutover giriş kapısı `docs/ops/cutover.md` (`126 / 0126`) ve tek çıkış özeti `F9.4` belgelerindedir.
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # Gerçek veritabanı cutover runbook'u (`mas_radar_dev`, şema 0034 → 0087)
 
 > **Bu belge yalnızca YAZILMIŞTIR, UYGULANMAMIŞTIR.** Aşağıdaki hiçbir adım

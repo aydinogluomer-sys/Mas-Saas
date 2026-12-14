@@ -53,7 +53,7 @@ Sonra üç şeyi de KANITLAYIN:
 
 ```bash
 git status --porcelain supabase/migrations/     # hiçbir şey yazmamalı
-ls supabase/migrations/*.sql | wc -l            # 113 olmalı (0001..0113)
+ls supabase/migrations/*.sql | wc -l            # 126 olmalı (0001..0126)
 ls supabase/migrations/ | grep -c hidden-for    # 0 olmalı
 pnpm exec vitest run tests/financial            # ağaç hâlâ yükleniyor mu
 ```
@@ -62,7 +62,7 @@ PowerShell eşdeğeri:
 
 ```powershell
 git status --porcelain supabase/migrations/
-(Get-ChildItem supabase\migrations\*.sql).Count                       # 113 olmalı (0001..0113)
+(Get-ChildItem supabase\migrations\*.sql).Count                       # 126 olmalı (0001..0126)
 (Get-ChildItem supabase\migrations\*hidden-for* -ErrorAction SilentlyContinue).Count  # 0 olmalı
 ```
 

@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** Önceki `final-production-readiness` / v2-v6 hazırlık turlarına (`2026-08`..`2026-11`, `093573e` / `remediation/v2-hardening`) ait tarihsel rapor.
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](../pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](../pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # PHASE 4 — Import V2 Product Flow (2026-09-13)
 
 Dal: `feature/standard-import-v2`, commit'ler `c6b16d0` (akış) → `30489af` (canlı kanıt + iki düzeltme) → `aa61115`.

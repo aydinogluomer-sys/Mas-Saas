@@ -1,7 +1,7 @@
 # RUNBOOK — stop (uygulamayı ve isteğe bağlı veritabanı hizmetini durdur)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 
 ---
 
@@ -45,14 +45,23 @@ Durdurma veritabanına yazmaz. Yalnız açık bağlantılar kapanır.
 
 ## COMMANDS
 
-### Yol 1 — sunucu kendi penceresindeyse (tercih edilen)
+### Yol 0 — otomatik durdurma betiği (`stop-production.cmd`, önerilen)
+
+```powershell
+cd "<KURULUM_DİZİNİ>"
+cmd /c stop-production.cmd --no-pause
+```
+
+*(Etkileşimli pencerede bekletmek için `--no-pause` bayrağını kaldırın.)*
+
+### Yol 1 — sunucu kendi penceresindeyse (elle)
 
 `pnpm start` komutunu çalıştırdığınız terminale gidin ve **Ctrl-C** yapın.
 
 ### Yol 2 — pencere kayıpsa: süreci kimliğiyle bulun ve yalnız onu durdurun
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
 # 1) Port 3000'i dinleyen sürecin numarası
 $pid3000 = (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue |
@@ -64,7 +73,7 @@ Get-CimInstance Win32_Process -Filter "ProcessId = $pid3000" |
   Select-Object ProcessId, Name, CommandLine | Format-List
 ```
 
-Komut satırında **`Mas Saas`** ile **`start-standalone.ts`** veya **`next`** kelimelerini görmelisiniz. Görmüyorsanız **DURUN** — o süreç başka bir uygulamaya aittir.
+Komut satırında kurulum dizininiz (`<KURULUM_DİZİNİ>`) ile **`start-standalone.ts`** veya **`next`** kelimelerini görmelisiniz. Görmüyorsanız **DURUN** — o süreç başka bir uygulamaya aittir.
 
 ```powershell
 # 3) Yalnız o süreci durdur
@@ -109,7 +118,7 @@ Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue
 Veritabanı tarafında açık bağlantı kalmadığının kanıtı (cutover / şema geçişi öncesi zorunlu, yalnız okuma):
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -t -A -c "SET default_transaction_read_only = on; select count(*) from pg_stat_activity where datname='mas_radar_dev' and pid <> pg_backend_pid();"
@@ -143,7 +152,7 @@ Get-Service MAS-PostgreSQL16, postgresql-x64-16 -ErrorAction SilentlyContinue | 
 Kimin bağlı olduğunu görmek (yalnız okuma):
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; select pid, usename, application_name, state from pg_stat_activity where datname='mas_radar_dev' and pid <> pg_backend_pid();"
@@ -168,10 +177,10 @@ try {
 
 Durdurmanın geri alınması yeniden başlatmaktır: [start.md](start.md) (ve devre dışı bırakıldıysa `Enable-ScheduledTask -TaskName "MAS-Background-Worker"`).
 
-Yarıda kesilen bir arka plan işi kaldıysa, yeniden başlattıktan sonra kontrol edin:
+Yarıda kesilen bir arka plan işi kaldıysa, yeniden başlattıktan sonra kontrol edin (temiz PowerShell kabuğunda `.env.local` okuyan `ops:telemetry:watch` kullanın):
 
 ```powershell
-pnpm ops:telemetry
+pnpm ops:telemetry:watch
 ```
 
 `jobs_stuck` satırı `0` olmalıdır. Değilse `pnpm ops:worker:once` çalıştırın veya [incident.md](incident.md) adımlarını izleyin.

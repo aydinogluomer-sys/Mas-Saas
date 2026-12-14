@@ -3,7 +3,7 @@
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
 > **Kural:** Bu belgedeki komutlar olduğu gibi kopyalanıp yapıştırılabilir. Belgede olmayan bir
 > komutu kendiliğinizden eklemeyin.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 
 ---
 
@@ -75,7 +75,7 @@ Bu yüzden `pnpm start` "zararsız bir okuma" değildir. Bakım/dondurma pencere
 ### 1) PostgreSQL 16 (Windows Yerel Hizmet)
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 Get-Service MAS-PostgreSQL16, postgresql-x64-16 -ErrorAction SilentlyContinue
 & C:\MAS\pgsql16\bin\pg_isready.exe -h 127.0.0.1 -p 5432
 pnpm db:ensure
@@ -103,15 +103,26 @@ Get-ScheduledTask -TaskName "MAS-Background-Worker", "MAS-Nakit-Radar-Gunluk-Yed
   Select-Object TaskName, State
 ```
 
-`MAS-Background-Worker` kayıtlı değilse kaydetmek için:
+`MAS-Background-Worker` (veya yedek/telemetri görevleri) kayıtlı değilse **Yönetici (Elevated) PowerShell** oturumunda S4U / zamanlanmış görev kaydını uygulayın (`HOST-UAC-01` — standart kullanıcı oturumunda görev kaydı reddedilir):
 
 ```powershell
 pnpm ops:worker:schedule install --apply
+# İsteğe bağlı yedek ve telemetri görevleri:
+pnpm ops:backup:schedule install --apply
+pnpm ops:telemetry:schedule install --apply
 ```
 
 ### 4) Uygulama Sunucusu
 
-Derleme (`.next`) zaten varsa doğrudan:
+Önerilen tek komut (derleme kontrolü + `.next` / standalone başlatma + sağlık kontrolü):
+
+```powershell
+cmd /c start-production.cmd --no-browser --no-pause
+```
+
+*(Tarayıcıyı otomatik açmak için bayraksız `start-production.cmd` kullanın; otomasyonda ve operatör betiklerinde `--no-browser --no-pause` verin.)*
+
+Alternatif elle başlatma — derleme (`.next`) zaten varsa doğrudan:
 
 ```powershell
 pnpm start
@@ -124,7 +135,7 @@ pnpm build
 pnpm start
 ```
 
-> `pnpm start` çalıştığı **terminali işgal eder**. O pencereyi kapatmayın; kapatmak sunucuyu durdurur. Sunucuyu durdurmak için [stop.md](stop.md).
+> `pnpm start` çalıştığı **terminali işgal eder**. O pencereyi kapatmayın; kapatmak sunucuyu durdurur. Sunucuyu otomatik veya elle durdurmak için `cmd /c stop-production.cmd --no-pause` / [stop.md](stop.md).
 
 ### 5) Ayakta olduğunun kanıtı — başka bir pencerede
 
@@ -140,7 +151,7 @@ Bu üç adres kök seviyededir (`/api/` altında **değildir**).
 
 ```powershell
 $env:DATABASE_URL = ((Select-String -Path .env.local -Pattern '^DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^DATABASE_URL=','').Trim().Trim('"').Trim("'")
 pnpm db:roles:verify
 Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
 ```
@@ -152,13 +163,13 @@ Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
 ```text
 pg_isready.exe                   ->  127.0.0.1:5432 - accepting connections
 pnpm db:ensure                   ->  PostgreSQL hazır (native, 127.0.0.1:5432).
-/health                          ->  {"status":"ok","app":"up","db":"up",...}
+/health                          ->  {"status":"ok","app":"up","db":"up","schemaParityStatus":"PARITY_OK",...}
 /ready                           ->  {"status":"ready","app":"up",...}
 /version                         ->  {"name":"mas-nakit-radar",...}
 pnpm db:env:source               ->  ENV SOURCE: gölgeleme yok.        (exit 0)
 pnpm db:roles:verify ilk satırı  ->  Hedef: db=mas_radar_dev user=mas_radar_app
 pnpm db:roles:verify son satırı  ->  8/8 kontrol geçti.                (exit 0)
-schema_migrations                ->  113 satır, en son 0113
+schema_migrations                ->  126 satır, en son 0126 (`132` RLS tablo, `91` görünüm)
 ```
 
 ---
@@ -183,7 +194,7 @@ schema_migrations                ->  113 satır, en son 0113
 Aşağıdakilerden **biri** olursa devam etmeyin, uygulamayı açık bırakmayın ve olayı [incident.md](incident.md) ile kayda geçirin:
 
 1. Kimlik satırı beklenen veritabanını (`mas_radar_dev`) göstermiyor.
-2. `schema_migrations` beklenen kanonik sürümde (`113` / `0113`) değil ve bunun bilinen bir sebebi yok.
+2. `schema_migrations` beklenen kanonik sürümde (`126` / `0126`) değil ve bunun bilinen bir sebebi yok.
 3. `pnpm db:env:source` gölgeleme bildiriyor ve yeni bir pencerede de sürüyor.
 4. Port 3000'de zaten bir sunucu varken ikincisini açmak üzeresiniz.
 
@@ -218,7 +229,7 @@ MAS-Background-Worker  : Ready / Running
 
 Otomatik üretilen kayıtlar:
 
-- `logs/alerts.jsonl` — telemetri/alarm kaydı (`pnpm ops:telemetry`)
+- `logs/alerts.jsonl` — telemetri/alarm kaydı (`pnpm ops:telemetry:watch`)
 - `logs/telemetry-latest.json` — son anlık görüntü
 
 ---

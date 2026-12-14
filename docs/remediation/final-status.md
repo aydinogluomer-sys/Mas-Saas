@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive —Salt Okunur Kayıt)**
+> - **Orijinal Tarih / Dal / Commit:** `2026-11-20` · `remediation/v2-hardening` (`65f29251ad9a98b4a87d50b25a807c5f00da631a`, eşlikçi `release-verdict.json` @ `94812f025b38b6668ae926e6f4e2e33328066d0d`).
+> - **Bilinen Tarihsel Sapmalar (`DOC-05`, `DOC-06`, `DOC-07`):** Aşağıdaki tarihsel raporda ilk/son migration adları (`0001_initial_schema.sql .. 0125_reconciliation_views_invoker.sql` yerine doğrusu `0001_source_layer.sql .. 0125_perf_fk_covering_indexes.sql`), off-device doğrulayıcı komutu (`pnpm ops:backup:verify-offdevice` yerine doğrusu `pnpm backup:offdevice:verify`) ve `125/0125` şema özeti (`e72837330855c2a4...`) arşiv dönemi metinleridir.
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** [`docs/release-evidence/pr-2026-11-28/`](../release-evidence/pr-2026-11-28/) — **`126 / 0126`** (`fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620`), kanonik manifest [`F9.4-migration-manifest-0126.txt`](../release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt) ve tek açık/kapalı çıkış kapısı özeti [`F9.4-operations-handbook-and-f9-gate.md`](../release-evidence/pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md).
+
 # MAS Nexus / MAS SaaS — V2 Remediation & Production Hardening Final Status (`Agent 00`)
 
 - **Date:** `2026-11-20` (`Europe/Istanbul`)

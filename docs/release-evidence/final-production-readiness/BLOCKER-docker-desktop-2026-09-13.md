@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** Önceki `final-production-readiness` / v2-v6 hazırlık turlarına (`2026-08`..`2026-11`, `093573e` / `remediation/v2-hardening`) ait tarihsel rapor.
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](../pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](../pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # BLOCKER — Docker Desktop kurulumu bozuk (2026-09-13)
 
 **Etkilenen fazlar:** 2.7 (Phase5 verify), 3 (Import V2 core — DB testleri), 6 (Disposable acceptance), 7.1–7.3 (backup/restore), 8 (Cutover). Kod-yalnız işler (2.4, 4, 5, 7.4, 7.5) etkilenmiyor.

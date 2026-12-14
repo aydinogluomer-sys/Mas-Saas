@@ -1,7 +1,7 @@
 # RUNBOOK — user creation (yeni kullanıcı hesabı aç)
 
 > **Kime:** MAS operatörüne. Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (komut gerekiyorsa):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (komut gerekiyorsa):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Rol değiştirme, hesap kapatma, kilit açma:** [role-change.md](role-change.md)
 
 ---
@@ -65,19 +65,25 @@ WRITE EXPECTED? : YES — public.users tablosuna bir satır eklenir + audit_logs
    - **Rol** (yukarıdaki listeden)
    - **Parola (en az 12 karakter)**
 4. **kullanıcı oluştur** düğmesine basın.
-5. Parolayı kullanıcıya ayrı güvenli bir kanaldan iletin; kullanıcı ilk girişte kendi parolasını `/system/security` üzerinden değiştirebilir (Migration `0108` `changeOwnPassword` denetim iziyle).
+5. Parolayı kullanıcıya ayrı güvenli bir kanaldan iletin; yeni kullanıcı (standart roller ve `mustChangePassword = true` hesaplar dahil) ilk girişte veya kendi parolasını yenilerken **`/change-password`** ekranını kullanır (Migration `0095` / `0096` `changeOwnPassword` denetim iziyle; yönetici tarafından kullanıcı oluşturma ve parola sıfırlama ise `/system/security` üzerindendir).
 
-### Yol 2 — hiç yönetici kalmadıysa (komut satırı)
+### 2. Operatör / 4-Göz Onaylayıcı Ekleme Kontrolü (`allow_single_operator_self_approval = false`)
+
+İkinci bir onaylayıcı/yönetici (`finance_approver`, `finance_manager` veya `admin`) eklendiğinde **Sistem → Güvenlik** (`/system/security`) veya `/data/approvals` üzerinden şu iki koşulu doğrulayın:
+- `public.approval_governance_settings.allow_single_operator_self_approval = false` kilidi açık olmalıdır (`maker <> checker` 4-göz ayrımı korunur).
+- Aktif onaylayıcı sayısı (`activeApproverCount`) `>= 2` olmalıdır; böylece bir operatör kendi başlattığı eşik üstü ödeme/IBAN/senaryo işlemini onaylayamaz ([role-change.md](role-change.md)).
+
+### Yol 2 — hiç yönetici kalmadıysa (komut satırı — yalnız bootstrap / acil kurtarma)
 
 Parola **argüman olarak verilmez** (`--password` bayrağı bilerek reddedilir). İki meşru kanal vardır: maskeli soru ya da geçici `SEED_ADMIN_PASSWORD` ortam değişkeni.
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
 $env:MIGRATION_DATABASE_URL = ((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' |
-  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','')
+  Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 
-pnpm exec tsx scripts/db/seed-admin.ts --username omer --display-name "Omer Aydinoglu" --role admin
+pnpm exec tsx scripts/db/seed-admin.ts --username <yonetici-adi> --display-name "<Ad Soyad>" --role admin
 
 Remove-Item Env:MIGRATION_DATABASE_URL -ErrorAction SilentlyContinue
 ```
@@ -85,7 +91,7 @@ Remove-Item Env:MIGRATION_DATABASE_URL -ErrorAction SilentlyContinue
 ### Doğrulama (yalnız okuma)
 
 ```powershell
-$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"')
+$u = [Uri]((Select-String -Path .env.local -Pattern '^MIGRATION_DATABASE_URL=' | Select-Object -First 1).Line -replace '^MIGRATION_DATABASE_URL=','').Trim().Trim('"').Trim("'")
 $env:PGPASSWORD = [Uri]::UnescapeDataString(($u.UserInfo -split ':',2)[1])
 try {
   & C:\MAS\pgsql16\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_dev -c "SET default_transaction_read_only = on; select username, display_name, role, is_active from public.users order by created_at desc limit 5;"
@@ -103,7 +109,8 @@ try {
 Uygulama içi   ->  yeşil bildirim: kullanıcı oluşturuldu; satır listede görünür
 seed-admin     ->  hesabın oluşturulduğunu/güncellendiğini bildiren satır, exit 0
 psql.exe       ->  yeni kullanıcı: is_active = t, role = verdiğiniz rol
-audit_logs     ->  create_user kaydı, gerçek yönetici kimliğiyle
+audit_logs     ->  /system/security (createUser) gerçek yönetici kimliğiyle create_user kaydı yazar
+                  (Not: seed-admin.ts yalnız acil bootstrap/kurtarma için owner SQL çalıştırır, audit_logs yazmaz)
 ```
 
 ---

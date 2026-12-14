@@ -51,10 +51,23 @@ bayat, veritabanı ne kadar büyük) ve depoya ait değildir.
 | 0 | Uyarı yok, teslimat tamam |
 | 1 | Uyarı var **ve teslim edildi** |
 | 2 | **ALARM TESLİMATI BAŞARISIZ** — alarm borusu kırık; bir uyarının kendisinden daha kötüdür |
-| 3 | (yalnız `watch`) anlık görüntü hiç koşamadı — hiçbir şey bilmiyoruz |
+| 3 | (yalnız `watch`) anlık görüntü hiç koşamadı veya `[UNKNOWN][P0]` kritik kör nokta tespit edildi (ör. `offdevice_backup_status` / `disk_free_gb` kritik eşiği) — hiçbir şey bilmiyoruz |
 
-Teslimat başarısızlığının ayrı bir kod alması kasıtlıdır: "uyarı var" (1) ile "uyarıları kimse
-göremeyecek" (2) aynı arıza değildir.
+Teslimat başarısızlığının ayrı bir kod alması kasıtlıdır: "uyarı var" (1) ile "uyarıları kimse göremeyecek" (2) ve "sistem kör noktada / `[UNKNOWN][P0]` (`exit 3`)" (3) aynı arıza değildir.
+
+## 3b. Sinyal Envanteri (`F9.3`) ve `ops_incidents` Yaşam Döngüsü
+
+`scripts/ops/telemetry-snapshot.ts` ve `scripts/ops/telemetry-watch.ts` aşağıdaki operasyonel sinyalleri değerlendirir:
+
+| Sinyal | Eşik / Ortam Değişkeni | Severity / Çıkış | Açıklama |
+|---|---|---|---|
+| `disk_free_gb` | `MAS_DISK_MIN_FREE_GB=5` (uyarı `< 5 GB`, kritik `< 2 GB`) | `WARN` / `P0` (`exit 3`) | Ana makine diski doluluk emniyeti (`db-full.md`) |
+| `worker_heartbeat_age_min` | `MAS_WORKER_MAX_AGE_MINUTES=90` | `P1` / `P0` | `MAS-Background-Worker` kalp atışı tazeliği |
+| `offdevice_backup_status` | `MAS_BACKUP_MAX_AGE_HOURS=36` | `P1` / `[UNKNOWN][P0]` (`exit 3`) | Harici yedek & makbuz tazeliği; ölçülemezse `UNKNOWN` → `exit 3` |
+| `outbox_delivery_uncertain` | `notification_outbox.status = 'delivery_uncertain'` (`> 0`) | `P1` | Sağlayıcı yanıtı kopan / zaman aşımına uğrayan bildirimler (`incident.md` §7b) |
+| `backup_age_hours` · `jobs_stuck` · `auth_locked_accounts` · `stale_import_days` | Politika eşikleri (`<= 36s`, `0`, `0`, `<= 45g`) | `P0` / `P1` | Çekirdek veritabanı yedek, kuyruk, kimlik kilidi ve tazelik sinyalleri |
+
+- **`ops_incidents` durum geçişleri:** Yeni açılan olaylar `OPEN` durumundadır; operatör sahiplendiğinde `ACKNOWLEDGED` yapılır; kapanış (`RESOLVED`) için kök neden ve doğrulama kanıtını içeren **`IncidentResolutionEvidence`** zorunludur (ayrıntılı salt-okunur sorgu: [incident.md](incident.md) §7b).
 
 ## 4. Zamanlama
 

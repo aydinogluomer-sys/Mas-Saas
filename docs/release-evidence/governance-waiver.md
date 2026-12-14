@@ -1,3 +1,9 @@
+> [!WARNING]
+> **TARİHSEL ARŞİV (Historical Archive — Salt Okunur Kayıt)**
+> - **Arşiv Kapsamı & Köken:** `2026-08`..`2026-11` dönemine ait tarihsel release hazırlık / cutover kanıt belgesi (`093573e` / `9bc77bc` / ön-0126).
+> - **Güncel Tek Yetkili Kanıt & Manifest Dizini:** `docs/release-evidence/pr-2026-11-28/` ([`F9.4-operations-handbook-and-f9-gate.md`](pr-2026-11-28/F9.4-operations-handbook-and-f9-gate.md) · [`F9.4-migration-manifest-0126.txt`](pr-2026-11-28/F9.4-migration-manifest-0126.txt) · **`126 / 0126`**).
+
+---
 # Governance waiver — branch protection (AŞAMA 03, Seçenek C)
 
 Kaynak: gap-closure rehberi §8 (AŞAMA 03). Orijinal referans: agresif plan §4.4 Branch Protection

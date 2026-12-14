@@ -1,0 +1,224 @@
+{
+  "schemaVersion": "mas-f9.4-operations-handbook-and-f9-gate-v1",
+  "metadata": {
+    "feature": "F9.4",
+    "phaseGate": "Faz F9 Kapısı",
+    "owner": "OPS-02",
+    "title": "MAS Nakit Radar — Tek Güncel İşletim Rehberi, Kanonik 0126 Manifest ve Faz F9 Çıkış Kapısı Özeti",
+    "baseSha": "3a058aae52fd42763c72baf2adcd57c65c6ea36d",
+    "masterSha": "6c0b70c9a9d17db526926e6f1ac4ecad61bbfa58",
+    "branch": "release/production-readiness-2026-11-28",
+    "dataClass": [
+      "DISPOSABLE_SYNTHETIC"
+    ],
+    "technicalAndRunbookStatus": "PASS",
+    "phaseF9GateStatus": "BLOCKED",
+    "phaseF9GateReason": "Tüm teknik yazılım, şema defteri (126/0126), runbook/handbook çapraz doğrulaması, DR tatbikatı, telemetri ve izole ikinci operatör doğrulamaları PASS olarak tamamlanmıştır. Fiziksel ana makine/donanım ve gerçek ikinci insan operatör adımları (HOST-UAC-01, RG-03/G-06, DISK-FREE-01, HUMAN-OP2-HANDOFF) yetkili operatör eylemi beklediği için Master Plan §2/§4 dürüstlük kuralı gereği BLOCKED olarak ayrılmıştır."
+  },
+  "canonicalSchemaBaseline0126": {
+    "migrationCount": 126,
+    "latestVersion": "0126",
+    "latestFilename": "supabase/migrations/0126_f83b_inlinable_rls_and_route_slo_perf.sql",
+    "manifestPath": "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt",
+    "manifestFileSha256": "84122f938a90ecb9a756999ea60331ce0a7b413b8fe141442890612845484ab1",
+    "manifestEntriesOnlySha256": "da667200af7e74a01ec94c21420fd81957da31b1c6ce8fca23df0d8f54557a73",
+    "getSchemaLedgerSummaryChecksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+    "f02FormatLedgerDigestSha256": "b87b2453db374fbbebd28e271b989754f30a734aa4fb37a8b447f6c77430f299",
+    "f83bPreF94ManifestSha256Note": "F8.3b raporundaki ae264308318e73747531c6239d35ef99d9f8149e077f0b466dd6290f8a78a9ff değeri F8.3b aşamasının F9.4 öncesi başlık satırıyla bellek-içi hesaplanan özetti; 126 giriş satırının (entries-only) SHA-256 özeti da667200af7e74a01ec94c21420fd81957da31b1c6ce8fca23df0d8f54557a73 ve PG16 get_schema_ledger_summary().checksum_digest değeri fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620 ile birebir eşleşmektedir.",
+    "isolatedPg16Verify": {
+      "host": "127.0.0.1",
+      "port": 55490,
+      "postgresVersion": "PostgreSQL 16.14",
+      "database": "mas_radar_f94_manifest_verify",
+      "migrationCount": 126,
+      "latestVersion": "0126",
+      "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+      "publicTablesTotal": 132,
+      "publicTablesRlsEnabled": 132,
+      "authUsersTable": 1,
+      "totalTables": 133,
+      "publicViewsTotal": 91,
+      "publicViewsSecurityInvokerTrue": 91
+    },
+    "applicationInventory": {
+      "nextVersion": "15.5.29",
+      "ekARoutesTotal": 99,
+      "dashboardPageTsx": 82,
+      "authRoutes": 2,
+      "publicProbes": 3,
+      "guardedApiRoutes": 12,
+      "v2Sheets": 17,
+      "v2Columns": 200
+    },
+    "historicalF02ManifestUntouched": true
+  },
+  "closedDocumentationDeviations": {
+    "f02BaselineDriftIds": [
+      "DOC-01",
+      "DOC-02",
+      "DOC-03",
+      "DOC-04",
+      "DOC-05",
+      "DOC-06",
+      "DOC-07",
+      "DOC-08",
+      "DOC-09",
+      "DOC-10",
+      "DOC-11",
+      "DOC-12 (F2.1/F8.4)"
+    ],
+    "f91DriftIds": [
+      "DOC-F91-01",
+      "DOC-F91-02"
+    ],
+    "f93DriftIds": [
+      "DOC-F93-01",
+      "DOC-F93-02",
+      "DOC-F93-03",
+      "DOC-F93-04",
+      "DOC-F93-05",
+      "DOC-F93-06",
+      "DOC-F93-07",
+      "DOC-F93-08",
+      "DOC-F93-09",
+      "DOC-F93-10"
+    ],
+    "f83bHandoffIds": [
+      "R-F94-01"
+    ],
+    "packageJsonAliasAdded": "ops:restore:drill-fast",
+    "historicalArchiveBannersApplied": 43
+  },
+  "phaseF9GateMatrix": [
+    {
+      "gateId": "F9.1-TECH",
+      "area": "Kurulum, Probe (/ready, /health, /version), NOINHERIT & Dry-Run Aracı",
+      "category": "technical",
+      "status": "PASS",
+      "evidence": "docs/release-evidence/pr-2026-11-28/F9.1-install-and-restart.md (18/18 zorunlu kontrol + 9/9 test PASS)"
+    },
+    {
+      "gateId": "F9.2-TECH",
+      "area": "Günlük DB + 36 CAS Doküman Kasası Yedeği, Checksum Kalkanı, Retention & İzole DR Tatbikatı",
+      "category": "technical",
+      "status": "PASS",
+      "evidence": "docs/release-evidence/pr-2026-11-28/F9.2-backup-and-dr.md (12/12 tablo, 11/11 parasal toplam, 36/36 CAS dosya, RTO=20.623 ms, 45/45 test PASS)"
+    },
+    {
+      "gateId": "F9.3-TECH",
+      "area": "Telemetri (disk_free_gb, worker_heartbeat, offdevice, outbox), Alerting, ops_incidents & İzole 2. Operatör Tatbikatı",
+      "category": "technical",
+      "status": "PASS",
+      "evidence": "docs/release-evidence/pr-2026-11-28/F9.3-monitoring-and-second-operator.md (27/27 + 48/48 + 4/4 adım / 29/29 sav + 78/78 test PASS)"
+    },
+    {
+      "gateId": "F9.4-TECH",
+      "area": "0126 Manifest, DOC-01..12 / DOC-F91-01..02 / DOC-F93-01..10 Kapanışı, package.json Çapraz Kontrolü & Tarihsel Arşiv İşaretlemesi",
+      "category": "technical",
+      "status": "PASS",
+      "evidence": "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt + tests/ops/f94-handbook-and-runbook-parity.test.ts"
+    },
+    {
+      "gateId": "HOST-UAC-01",
+      "area": "Canlı Windows Host Yönetici Kurulumu (MAS-PostgreSQL16, S4U Görevler, G-04/G-05 .env.local, pnpm build, Gerçek Reboot)",
+      "category": "external_physical_operator",
+      "status": "BLOCKED",
+      "owner": "Sistem Sahibi (Yönetici UAC PowerShell)",
+      "unblockCommand": "Yönetici PowerShell'de: cmd /c stop-production.cmd --no-pause ; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\ops\\install-postgres-service.ps1 ; pnpm ops:worker:schedule install --apply ; pnpm ops:backup:schedule install --apply ; pnpm ops:telemetry:schedule install --apply ; (.env.local MAS_LOCAL_PASSWORDLESS=0, MAS_LOCAL_WORKSTATION_AUTOLOGIN=0, AI_FORCE_DETERMINISTIC=1) ; pnpm db:migrate ; pnpm build ; cmd /c start-production.cmd --no-browser --no-pause ; pnpm exec tsx scripts/ops/verify-windows-host-startup.ts --require-installed-service --json"
+    },
+    {
+      "gateId": "RG-03 / G-06",
+      "area": "Fiziksel Aygıt Dışı (Off-Device) Yedekleme Hedefi (Harici USB SSD D:\\ veya Bağımsız NAS/SMB)",
+      "category": "external_physical_hardware",
+      "status": "BLOCKED",
+      "owner": "Sistem Sahibi / Operatör",
+      "unblockCommand": "Harici USB SSD (BusType=USB, DiskNumber != 0) veya NAS bağlayın; .env.local içine MAS_OFFDEVICE_BACKUP_DIR=D:\\MAS-Backups\\mas_radar_dev ekleyin; pnpm exec tsx scripts/ops/offdevice-copy.ts --dry-run ; pnpm ops:backup:daily ; pnpm backup:offdevice:verify -- --strict-offdevice --json ; pnpm ops:restore:drill-fast"
+    },
+    {
+      "gateId": "DISK-FREE-01",
+      "area": "Ana Makine C: Sürücüsü Güvenli Boş Alan (>= 10 GiB önerilir; uyarı < 5 GiB, kritik < 2 GiB)",
+      "category": "external_physical_hardware",
+      "status": "BLOCKED",
+      "owner": "Sistem Sahibi",
+      "unblockCommand": "docs/ops/db-full.md Adım A + B (pnpm ops:backup:prune -- --apply) + C (.next-* / harcanabilir klon temizliği) ile C: üzerinde >= 10 GiB boş alan açın ve pnpm ops:telemetry:watch çıktısında disk_free_gb temizliğini doğrulayın."
+    },
+    {
+      "gateId": "HUMAN-OP2-HANDOFF",
+      "area": "Gerçek İkinci İnsan Operatör Canlı İş İstasyonu Devir Tatbikatı ve İmzalı Tutanak",
+      "category": "external_human_governance",
+      "status": "BLOCKED",
+      "owner": "İkinci Operatör + Sistem Sahibi",
+      "unblockCommand": "F9.4 rehberleriyle (docs/ops/kullanim.md & alt runbook'lar) ikinci fiziksel insan operatör yardımsız başlatma, yedek, DR, kullanıcı/4-göz onay ve olay kapatma turunu yürütüp tutanak imzalar."
+    }
+  ],
+  "downstreamPrerequisites": [
+    "G-02 / F-01: GitHub depo görünürlüğünün PRIVATE yapılması (sahip onayı)",
+    "RG-09 / RG-10 / RG-11 (F-15..F-17): Canlı mas_radar_dev içinde taze yetkili çalışma kitabı, açılış bakiyeleri / banka ekstreleri ve fiziksel çek/onay komitesi mutabakatı (docs/operations/financial-source-recovery-runbook.md)"
+  ],
+  "testSprite": {
+    "status": "NOT_RUN",
+    "reason": "Plan §2.6 ve AGENTS.md kuralı: finans verili yerel Windows iş istasyonu dış tünele veya herkese açık URL'ye açılmaz; localhost/RFC1918 hedefi desteklenmez."
+  },
+  "verificationGates": [
+    {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/db/migrate.ts (:55490/mas_radar_f94_manifest_verify)",
+      "exit": 0,
+      "result": "PASS (126/0126, get_schema_ledger_summary = fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620, 132/132 RLS tablo, 91/91 security_invoker görünüm)"
+    },
+    {
+      "command": "vitest run tests/ops/f94-handbook-and-runbook-parity.test.ts",
+      "exit": 0,
+      "result": "PASS (4/4)"
+    },
+    {
+      "command": "vitest run tests/ops/windows-host-startup.test.ts tests/ops/f92-backup-and-dr.test.ts tests/ops/f93-telemetry-and-operator-drill.test.ts",
+      "exit": 0,
+      "result": "PASS (9/9 + 5/5 + 7/7 = 21/21)"
+    },
+    {
+      "command": "vitest run tests/ci/f84-ci-and-debt-closure.test.ts tests/unit/enterprise-gaps-0121.test.ts tests/perf/phase09-partial-indexes.test.ts tests/package-script-references.test.ts",
+      "exit": 0,
+      "result": "PASS (6/6 + 13/13 + 3/3 + 3/3 = 25/25)"
+    },
+    {
+      "command": "vitest run tests/importers/f28-receipt-and-recompute.test.ts",
+      "exit": 0,
+      "result": "11 passed | 2 skipped (DATABASE_URL verilmediğinde atlanan DB-koşullu V2 testleri)"
+    },
+    {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/phase17-verify.ts",
+      "exit": 0,
+      "result": "PASS (9/9)"
+    },
+    {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/phase18-verify.ts",
+      "exit": 0,
+      "result": "PASS (13/13)"
+    },
+    {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/boundary-verify.ts",
+      "exit": 0,
+      "result": "PASS (8/8)"
+    },
+    {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/qa/writer-audit-evidence-check.ts",
+      "exit": 0,
+      "result": "PASS (18/18)"
+    },
+    {
+      "command": "eslint --max-warnings 0 scripts/ops/verify-restore-drill-fast.ts tests/ops/f94-handbook-and-runbook-parity.test.ts",
+      "exit": 0,
+      "result": "PASS (0 errors, 0 warnings)"
+    },
+    {
+      "command": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+      "exit": 0,
+      "result": "PASS (0 tip hatası)"
+    },
+    {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "exit": 0,
+      "result": "PASS (0 leaks, 1855 tracked+untracked / 1548 metin dosyası)"
+    }
+  ]
+}

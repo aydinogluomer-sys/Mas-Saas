@@ -59,7 +59,7 @@ değildir ve makbuzda öyle etiketlenir:
 
 ```powershell
 setx MAS_OFFDEVICE_DECLARED_KIND "encrypted-object-storage-sync"
-setx MAS_OFFDEVICE_OPERATOR_ATTESTATION "Omer Aydinoglu, 2026-08-25, sifreli kova mas-backups"
+setx MAS_OFFDEVICE_OPERATOR_ATTESTATION "<OPERATOR_AD_SOYAD>, <YYYY-AA-GG>, sifreli kova mas-backups"
 ```
 
 > Gerçek finansal veri hiçbir dış servise otomatik gönderilmez. Şirket dışı bir hedef

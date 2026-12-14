@@ -1,7 +1,7 @@
 # RUNBOOK — PostgreSQL 16 hizmeti (MAS-PostgreSQL16)
 
 > **Kime:** MAS operatörüne (sahibe). Yazılım geliştirici olmanız gerekmez.
-> **Çalışma dizini (her komut için):** `C:\Users\Trade Bilisim\Mas Saas`
+> **Çalışma dizini (her komut için):** `<KURULUM_DİZİNİ>` *(ör. `C:\MAS\Mas-Saas`)*
 > **Mimari Notu:** Konteyner tabanlı eski kurulum tamamen emekliye ayrılmıştır. MAS Nakit Radar yalnızca yerel Windows PostgreSQL 16 (`MAS-PostgreSQL16` veya standart EDB kurulumlarında `postgresql-x64-16`) üzerinde çalışır.
 
 ---
@@ -42,7 +42,7 @@ Bunun üç zayıflığı var: oturum kapanınca veritabanı durur, çökerse ken
 3. Açılan pencerede:
 
 ```powershell
-cd "C:\Users\Trade Bilisim\Mas Saas"
+cd "<KURULUM_DİZİNİ>"
 
 # a) PROVA — hiçbir şey değişmez, yapılacak her adım listelenir
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\install-postgres-service.ps1 -WhatIf
