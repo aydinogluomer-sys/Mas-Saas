@@ -1,0 +1,205 @@
+{
+  "schemaVersion": "1.0.0",
+  "card": "F10.4",
+  "title": "Geçiş ve İlk İzleme (Cutover, Controlled First Import, Day-1 Monitoring & Rollback)",
+  "planReference": "docs/production-readiness-plan.md#L206 (§4 F10.4, §6 Sürüm Kapısı)",
+  "dataClass": "SYNTHETIC_ISOLATED_CUTOVER_REHEARSAL",
+  "liveCutoverStatus": "BLOCKED_ON_F10_3_GO",
+  "dryRunRehearsalStatus": "DRY_RUN_PASS",
+  "testSpriteStatus": "NOT_RUN",
+  "testSpriteNote": "Plan §2.6 gereği bu depo henüz TestSprite ile koşturulmamıştır (dış blokaj: EXT-TESTSPRITE-01).",
+  "candidateLineage": {
+    "branch": "release/production-readiness-2026-11-28",
+    "baseSha": "42a672ccf96d4510b25506c8d43aad75242950fd",
+    "baseShaShort": "42a672c",
+    "schemaHead": {
+      "migrationCount": 126,
+      "latestVersion": "0126",
+      "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+      "manifestFile": "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt",
+      "manifestLfSha256": "84122f938a90ecb9a756999ea60331ce0a7b413b8fe141442890612845484ab1"
+    },
+    "upstreamVerdict": {
+      "card": "F10.3",
+      "softwareCandidateStatus": "READY",
+      "overallVerdict": "NO-GO",
+      "externalOrHumanBlockersRemaining": 13
+    }
+  },
+  "liveBlockingSummary": {
+    "reason": "F10.3 sürüm hakem kararı yazılım adayı açısından READY olsa da 13 harici sahip / fiziksel Windows ana makinesi / insan kapısı (G-01..G-07, HOST-UAC-01, HUMAN-OP2-HANDOFF, HUMAN-WIN-UAT-01, OPERATOR_MAINTENANCE_CLONE_PENDING, EXT-TESTSPRITE-01) kapanmadığı için genel karar NO-GO'dur. Bu nedenle gerçek Windows canlı geçişi başlatılmamıştır.",
+    "requiredPreconditionForLiveCutover": "F10.3 overallVerdict = GO + tüm harici/insan kapılarının kapatılması + bakım penceresi onayı"
+  },
+  "isolationGuarantees": {
+    "livePostgresHostPort": "127.0.0.1:5432",
+    "livePostgresDb": "mas_radar_dev",
+    "livePostgresConnectionsAttempted": 0,
+    "liveAppPort": 3000,
+    "liveAppRequestsAttempted": 0,
+    "isolatedPgPort": 55494,
+    "isolatedPgEngine": "PostgreSQL 16.14 (native pg16, -F)",
+    "isolatedHttpPort": 3294,
+    "isolatedDistDir": ".next-f104",
+    "disposableDatabases": [
+      "mas_radar_f104_cutover_verify",
+      "mas_radar_f104_rollback_restore"
+    ]
+  },
+  "rehearsalMeasurements": {
+    "stage1MaintenanceCutover": {
+      "preCutoverSchema": "125/0125",
+      "upgradedSchema": "126/0126",
+      "preDumpBytes": 1326111,
+      "preDumpSha256": "d94cd11511f052bcf1889736db1972068755ef0abec1940a24d71f250e01f738",
+      "casArchiveSha256": "0d5050ae8b39d6f05d7cdc4e2564ac15743c5d6f4548e314ba58477da4638456",
+      "casFiles": 2,
+      "serverMode": "standalone-next-f104",
+      "httpPort": 3294,
+      "buildTime": "2026-12-14T03:52:38.559Z",
+      "commit": "42a672ccf96d4510b25506c8d43aad75242950fd",
+      "commitMatchesBuildId": true,
+      "expectedSchemaLedger": "126/0126",
+      "readyHttpStatus": 200,
+      "versionHttpStatus": 200,
+      "healthHttpStatus": 200,
+      "healthStatus": "ok",
+      "schemaParityAligned": true,
+      "workerHeartbeatFresh": true,
+      "lastBatchStatus": "ok",
+      "healthLatencyMs": 84
+    },
+    "stage2ControlledFirstImport": {
+      "workbookTabStructure": "17 sekme (16 veri + 1 mutabakat/ozet)",
+      "workbookSha256": "7a06851f564f1b736d37a7d263d139c90ece62611e997596c59b232c48975810",
+      "shaMismatchNegativeCheck": "REJECTED_AS_EXPECTED",
+      "fin03DeltaKurus": "18000000",
+      "bankNetDeltaKurus": "7500000",
+      "invoiceGrossDeltaKurus": "7500000",
+      "fourWayAligned": "4/4",
+      "fourWayDriftKurus": "0",
+      "boardPackCsvSha256": "e93fa8e614273f26c4480f16ff5ab27e722e35f1d39324f97e481e177ce802a4",
+      "boardPackXlsxSha256": "cb824a9497a60aa2f1a7f75117219f7c3b5a0dd51dd6f5013aca557ad0dfdec7"
+    },
+    "stage3Day1HypercareMonitoring": {
+      "verdict": "ALL_CLEAR",
+      "signalCount": 26,
+      "alertCount": 0,
+      "diskFreeGb": "13.63",
+      "backupAgeHours": "0.0",
+      "workerHeartbeatAgeMin": "0.0",
+      "schemaLedger": "126/0126",
+      "outboxDeliveryUncertain": "0",
+      "openCriticalOpsIncidents": 0
+    },
+    "stage4ErrorThresholdStopAndRollback": {
+      "injectedFault": "Kritik sema parite bozulmasi (0127)",
+      "thresholdTriggerStatus": 503,
+      "serverStoppedPortFree": true,
+      "rollbackDb": "mas_radar_f104_rollback_restore",
+      "rollbackSchemaCount": 125,
+      "rollbackLatestVersion": "0125",
+      "rowAndUuidDeltaVsPreCutover": 0,
+      "bigIntKurusDeltaVsPreCutover": "0",
+      "casRestoredFiles": 2,
+      "casShaMatched": true
+    }
+  },
+  "operatorMaintenanceWindowSteps": [
+    {
+      "stepId": "MW-01",
+      "phase": "Önkoşul & F10.3 GO Kapısı",
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/ops/telemetry-snapshot.ts --strict && F10.3 overallVerdict == GO teyidi",
+      "stopCondition": "F10.3 overallVerdict != GO veya açık kritik ops_incidents > 0 ise geçişi başlatma."
+    },
+    {
+      "stepId": "MW-02",
+      "phase": "Ön-Geçiş Yedek & Harici Kopya",
+      "command": "pnpm ops:backup:daily && pnpm ops:backup:offdevice",
+      "stopCondition": "pg_dump / CAS arşivi veya SHA-256 doğrulaması başarısız olursa geçişi durdur."
+    },
+    {
+      "stepId": "MW-03",
+      "phase": "Bakım Penceresi Durdurma",
+      "command": "C:\\MAS\\scripts\\stop-production.cmd && sc.exe query MasNakitRadarApp && sc.exe query MasNakitRadarWorker",
+      "stopCondition": "Uygulama veya worker servisi SERVICE_STOPPED değilse ya da port 3000 hala dinleniyorsa ilerleme."
+    },
+    {
+      "stepId": "MW-04",
+      "phase": "Şema Göçü (0126)",
+      "command": "pnpm db:migrate",
+      "stopCondition": "schema_migrations defteri 126 / 0126 (fb9de45fa2fa...) ile eşleşmezse hemen geri dön (MW-ROLLBACK)."
+    },
+    {
+      "stepId": "MW-05",
+      "phase": "Üretim Derlemesi & Çalışma Zamanı Hazırlığı",
+      "command": "pnpm build && node node_modules/tsx/dist/cli.mjs scripts/prepare-runtime.ts",
+      "stopCondition": "Derleme çıkış kodu != 0 veya RELEASE_BUILD_SHA eşleşmezse servisleri başlatma."
+    },
+    {
+      "stepId": "MW-06",
+      "phase": "Servis Başlatma & Tek Tur İşçi Doğrulaması",
+      "command": "C:\\MAS\\scripts\\start-production.cmd",
+      "stopCondition": "App veya Worker servisi ayağa kalkmazsa anında stop-production.cmd çalıştır."
+    },
+    {
+      "stepId": "MW-07",
+      "phase": "HTTP Sağlık & Sürüm Kapıları",
+      "command": "Invoke-RestMethod http://127.0.0.1:3000/ready && Invoke-RestMethod http://127.0.0.1:3000/version && Invoke-RestMethod http://127.0.0.1:3000/health",
+      "stopCondition": "/ready != 200, /version commitMatchesBuildId != true (expectedSchemaLedger != 126/0126) veya /health != 200 (status != ok) ise geri dönüşü tetikle."
+    },
+    {
+      "stepId": "MW-08",
+      "phase": "İlk Kontrollü V2 İthalat & 4-Yönlü Mutabakat",
+      "command": "Yetkili yönetici ile /data/imports/v2 üzerinde 17 sekmeli çalışma kitabı önizleme + SHA-256 kilitli onay, FIN-03/banka mutabakatı ve 4/4 (0n sapma) yönetim kurulu raporu (.csv/.xlsx + SHA-256)",
+      "stopCondition": "BigInt kuruş mutabakatında > 0n sapma veya SHA-256 uyuşmazlığı varsa yayını kapat ve veri kaydını geri al."
+    }
+  ],
+  "monitoringThresholds": {
+    "day1Hypercare": {
+      "workerHeartbeatMaxAgeMinutes": 90,
+      "backupMaxAgeHours": 36,
+      "diskMinFreeGb": 5,
+      "importMaxStaleDays": 45,
+      "outboxDeliveryUncertainMax": 0,
+      "openCriticalOpsIncidentsMax": 0,
+      "fourWayTotalDeltaKurus": "0",
+      "expectedSchemaLedger": "126/0126",
+      "healthHttpStatus": 200,
+      "checkFrequency": "İlk 24 saat boyunca her 4 saatte bir telemetry-snapshot + /health + /version doğrulaması"
+    },
+    "week1Checkpoints": [
+      "Gün 1-7: Günlük ops:backup:daily + ops:backup:offdevice çalıştırması (yedek yaşı <= 36 saat, offdevice_backup_status = OK).",
+      "Gün 1-7: Mesai başlangıcında /health (200, status = ok, schemaParity.aligned = true, workerHeartbeatFresh = true) ve telemetry-snapshot alertCount = 0 teyidi.",
+      "Gün 3 & Gün 7: Kontrollü V2 ithalat + FIN-03 banka hareketi mutabakatı + 4-yönlü alt defter sağlığı (4/4 aligned, 0n kuruş sapması).",
+      "Gün 7: Haftalık geri yükleme doğrulaması (verify-restore-drill-fast) ve ops_incidents sıfır açık kritik incelemesi."
+    ],
+    "month1CloseCheckpoints": [
+      "Gün 15 & Gün 30: Ay içi/ay sonu tam mutabakat — FIN-03, banka hareketleri ve alacak/borç/fatura 4-yönlü uyum (4/4 aligned, 0n sapma) ile mühürlü yönetim kurulu paketi (.csv/.xlsx + SHA-256).",
+      "Gün 30: 30 günlük yedekleme zinciri + harici kopya + CAS doküman kasası SHA-256 bütünlük denetimi.",
+      "Gün 30: Şema defteri (126/0126), disk boş alanı (>= 5 GiB), outbox delivery_uncertain = 0 ve verify-secret-exposure (0 sızıntı) ile hiper-izlemeden standart üretime kapanış."
+    ]
+  },
+  "errorThresholdRollbackProcedure": {
+    "triggerConditions": [
+      "GET /health HTTP 503 döndürmesi veya schemaParity.aligned = false / beklenmeyen şema sürümü (ör. 0127)",
+      "GET /version üzerinde commitMatchesBuildId = false veya RELEASE_BUILD_SHA tutarsızlığı",
+      "openCriticalOpsIncidents > 0, outbox delivery_uncertain > 0 veya 4-yönlü mutabakatta != 0n kuruş sapması",
+      "Arka plan işçisi (background-worker) kalp atışının > 90 dakika bayat kalması veya tekrarlayan ölümcül hata"
+    ],
+    "stopCommands": [
+      "C:\\MAS\\scripts\\stop-production.cmd",
+      "sc.exe query MasNakitRadarApp && sc.exe query MasNakitRadarWorker (SERVICE_STOPPED ve port 3000 0 dinleyici doğrulaması)"
+    ],
+    "rollbackCommands": [
+      "C:\\MAS\\pgsql16\\bin\\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d postgres -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='mas_radar_prod' AND pid<>pg_backend_pid();\"",
+      "C:\\MAS\\pgsql16\\bin\\pg_restore.exe --no-owner --exit-on-error --clean --if-exists -h 127.0.0.1 -p 5432 -U postgres -d mas_radar_prod C:\\MAS\\backups\\pre-cutover\\mas_radar_pre_cutover.dump",
+      "tar -xzf C:\\MAS\\backups\\pre-cutover\\cas-pre-cutover.tar.gz -C C:\\MAS\\data\\documents && Get-FileHash ile SHA-256 doğrulaması",
+      "git checkout <onceki_stabil_tag> && pnpm build && C:\\MAS\\scripts\\start-production.cmd"
+    ]
+  },
+  "cleanRunVerification": {
+    "isolatedPg16KatmanB": "6/6 PASS (Katman A 2/2 + Katman B 4/4, 43.41s, exit 0)",
+    "dbLessMode": "2 passed | 4 skipped (6) via describe.skipIf, exit 0",
+    "secretScanVerifyScript": "0 leaks (node node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts)"
+  }
+}

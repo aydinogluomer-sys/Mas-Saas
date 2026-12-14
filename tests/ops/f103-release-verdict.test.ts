@@ -252,7 +252,16 @@ describe("F10.3 · Release Hakemi Bütüncül Kanıt, Parite ve Karar Süiti", (
     const diskJsonFiles = readdirSync(path.join(ROOT, EVIDENCE_DIR))
       .filter((name) => name.endsWith(".json"))
       .sort();
-    expect(diskJsonFiles).toHaveLength(EXPECTED_CARD_STEMS.length);
+    const POST_ARBITER_OPTIONAL_JSON = new Set(["F10.4-cutover-and-monitoring.json"]);
+    const arbiterJsonFiles = diskJsonFiles.filter((name) => !POST_ARBITER_OPTIONAL_JSON.has(name));
+    expect(arbiterJsonFiles).toEqual(EXPECTED_CARD_STEMS.map((stem) => `${stem}.json`).sort());
+    for (const optionalJson of POST_ARBITER_OPTIONAL_JSON) {
+      if (diskJsonFiles.includes(optionalJson)) {
+        const optionalMd = optionalJson.replace(/\.json$/, ".md");
+        expect(existsSync(path.join(ROOT, EVIDENCE_DIR, optionalMd))).toBe(true);
+        expect(() => JSON.parse(readRepoUtf8(`${EVIDENCE_DIR}/${optionalJson}`))).not.toThrow();
+      }
+    }
   });
 
   it("2. F8.4 ve F8.5 sicillerinde 26/26 CONFIRMED_DEFECT CLOSED ve 0 açık CONFIRMED_DEFECT bulunduğunu doğrular", () => {
