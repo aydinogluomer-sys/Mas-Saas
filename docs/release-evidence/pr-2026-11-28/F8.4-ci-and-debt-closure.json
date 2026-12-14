@@ -154,7 +154,7 @@
       "recheck_condition"
     ],
     "counts": {
-      "CONFIRMED_DEFECT": { "total": 25, "closed": 25, "open": 0 },
+      "CONFIRMED_DEFECT": { "total": 26, "closed": 26, "open": 0 },
       "MISSING_EVIDENCE": { "total": 6, "closed": 0, "open_tracked": 6 },
       "PRODUCT_DECISION": { "total": 15, "closed": 13, "open_tracked": 2 },
       "EXTERNAL_BLOCKER": { "total": 12, "closed": 0, "open_tracked": 12 }
@@ -460,6 +460,18 @@
       "status": "CLOSED",
       "recheck_condition": "telemetry-verify.ts (27/27), telemetry-alerting-verify.ts (48/48) ve run-second-operator-drill.ts (29/29) her operasyon değişikliğinde koşulur.",
       "closing_evidence": "Commit 8415fe6 + f93-telemetry-and-operator-drill.test.ts 78/78 PASS"
+    },
+    {
+      "id": "F85-DEF-01",
+      "type": "CONFIRMED_DEFECT",
+      "behavior": "V2 06_BANKA_HESAPLARI yazıcısı (writeBankAccount) hem UPDATE hem on conflict (name) do update dallarında cash_accounts.opening_balance kolonunu coalesce olmadan üzerine yazıyor ve bank_accounts.available_balance/balance_as_of/overdraft_limit alanlarını da boş V2 hücreleriyle ezebiliyordu; 1. günde acilis_bakiyesi=null ile yüklenip sonrasında FIN-03 (500.99 açılış fişi) ile açılış bakiyesi işlenen hesap, 2. günde aynı V2 dosyası yeniden yüklendiğinde açılış bakiyesini sessizce NULL yapıp bank_102 sütununu unknown_opening_balance durumuna düşürüyordu (yakalayan: QA-INT-F85 F8.5, kapatan: ENG-IMPORT F8.5b).",
+      "source": "src/lib/importers/v2/mapper.ts#inspectBankAccountOpeningConflict & #writeBankAccount, src/app/(dashboard)/data/integrations/page.tsx",
+      "user_impact": "2. gün V2 tekrar yüklemesinde FIN-03 ile girilen açılış bakiyesi siliniyor, TDHP 500.99 yevmiye fişi yetim kalıyor ve 4 yönlü sağlıkta bank_102 = unknown_opening_balance (3/4 aligned) dönerek dönem kapanışını (G07) bloke ediyordu.",
+      "card": "F8.5 / F8.5b",
+      "owner": "ENG-IMPORT",
+      "status": "CLOSED",
+      "recheck_condition": "tests/importers/f85b-bank-opening-authority.test.ts ve src/lib/importers/v2/mapper.test.ts 4 durumlu açılış otoritesi, previewImport===confirmImport paritesi, FIN-03 500.99 korunumu ve cross_source_opening_balance_conflict incelemesini her PR'da doğrular.",
+      "closing_evidence": "F8.5b (ENG-IMPORT): inspectBankAccountOpeningConflict + writeBankAccount coalesce koruması + f85b-bank-opening-authority.test.ts & F8.5b-bank-opening-authority-fix.{json,md} PASS"
     },
     {
       "id": "ME-F85-01",

@@ -163,6 +163,7 @@ export type MapperIssue = Omit<Issue, "type"> & {
   type:
     | Issue["type"]
     | "cross_source_invoice_conflict"
+    | "cross_source_opening_balance_conflict"
     | "unknown_cost_category"
     | "unrated_foreign_cost_item"
     | "unrated_foreign_roi_item";
@@ -253,6 +254,7 @@ export interface WriteContext {
   evaluationYear?: number;
   seenBankFingerprints?: Map<string, number>;
   seenCrossChannelBankIds?: Set<string>;
+  bankAccountIdsByExternalId?: Map<string, string>;
   seenPartCodes?: Set<string>;
   seenCostItemKeys?: Set<string>;
   seenMachineNames?: Set<string>;
@@ -816,6 +818,154 @@ async function findExistingBankAccountId(
   return byName.rows[0]?.id ?? null;
 }
 
+interface ExistingBankAccountSnapshot {
+  id: string;
+  name: string;
+  currency: string;
+  opening_balance: string | null;
+  opening_journal_entry_id: string | null;
+  has_bank_extension: boolean;
+}
+
+/**
+ * F8.5b (`F85-DEF-01` / `FIN-03`): Hem `dryRun` hem gerçek yazma sırasında salt-okunur olarak
+ * mevcut kasa/banka hesabını (`import_external_keys` veya `findExistingBankAccountId`) sorgular
+ * ve `FIN-03` açılış otoritesini (`opening_balance` veya `500.99` `opening_journal_entry_id`)
+ * 4 durumlu sözleşmeyle korur:
+ *   1) Yeni hesap veya açılış otoritesi yok (`!existingCashAccountId || !hasAuthoritativeOpening`): normal yazım.
+ *   2) `hasAuthoritativeOpening` + V2 `acilis_bakiyesi` boş (`BLANK != ZERO`) + aynı döviz: mevcut açılış ve 500.99 fişi korunur.
+ *   3) `hasAuthoritativeOpening` + birebir eşit tutar (2 ondalık) + aynı döviz: idempotent (`0` inceleme).
+ *   4) `hasAuthoritativeOpening` + çelişen tutar veya para birimi: `Flag, Never Mutate` (`cross_source_opening_balance_conflict`, `high`).
+ */
+async function inspectBankAccountOpeningConflict(
+  client: PoolClient,
+  sheetName: string,
+  row: ParsedRow,
+  existingEntityId: string | null,
+  legalEntityId: string | null,
+): Promise<{
+  existingCashAccountId: string | null;
+  hasBankExtension: boolean;
+  conflictIssue: MapperIssue | null;
+}> {
+  const existingCashAccountId =
+    existingEntityId ?? (await findExistingBankAccountId(client, row.values, legalEntityId));
+
+  if (!existingCashAccountId) {
+    return {
+      existingCashAccountId: null,
+      hasBankExtension: false,
+      conflictIssue: null,
+    };
+  }
+
+  const snapRes = await client.query<ExistingBankAccountSnapshot>(
+    `select ca.id::text as id,
+            ca.name,
+            ca.currency,
+            ca.opening_balance::text as opening_balance,
+            ca.opening_journal_entry_id::text as opening_journal_entry_id,
+            exists (
+              select 1 from public.bank_accounts ba where ba.cash_account_id = ca.id
+            ) as has_bank_extension
+       from public.cash_accounts ca
+      where ca.id = $1`,
+    [existingCashAccountId],
+  );
+  const snap = snapRes.rows[0] ?? null;
+  const hasBankExtension = snap ? Boolean(snap.has_bank_extension) : Boolean(existingEntityId);
+
+  if (!snap) {
+    return {
+      existingCashAccountId,
+      hasBankExtension,
+      conflictIssue: null,
+    };
+  }
+
+  const incomingOpening = num(row.values.acilis_bakiyesi);
+  const incomingCurrency = (str(row.values.para_birimi) ?? "TRY").trim().toUpperCase();
+  const existingCurrency = snap.currency.trim().toUpperCase();
+  const hasAuthoritativeOpening =
+    snap.opening_balance !== null || snap.opening_journal_entry_id !== null;
+
+  // Durum 1: Henüz FIN-03 açılış bakiyesi veya 500.99 fişi işlenmemişse normal yazım sürer.
+  if (!hasAuthoritativeOpening) {
+    return {
+      existingCashAccountId,
+      hasBankExtension,
+      conflictIssue: null,
+    };
+  }
+
+  // Durum 2: Boş Excel `acilis_bakiyesi` (`BLANK != ZERO`) ve aynı para birimi -> mevcut otorite korunur.
+  if (incomingOpening === null && incomingCurrency === existingCurrency) {
+    return {
+      existingCashAccountId,
+      hasBankExtension,
+      conflictIssue: null,
+    };
+  }
+
+  // Durum 3: Birebir idempotent eşleşme -> 0 inceleme, normal metadata/ekstre güncellemesi sürer.
+  const currencyMatches = incomingCurrency === existingCurrency;
+  const openingMatches =
+    incomingOpening !== null &&
+    snap.opening_balance !== null &&
+    toDecimal(incomingOpening).round(2).eq(toDecimal(snap.opening_balance).round(2));
+
+  if (currencyMatches && openingMatches) {
+    return {
+      existingCashAccountId,
+      hasBankExtension,
+      conflictIssue: null,
+    };
+  }
+
+  // Durum 4: Çelişen tutar veya para birimi -> `Flag, Never Mutate` (0 domain mutasyonu).
+  const diffs: string[] = [];
+  if (!currencyMatches) {
+    diffs.push(`para birimi (mevcut: ${existingCurrency}, V2: ${incomingCurrency})`);
+  }
+  const existingOpeningLabel =
+    snap.opening_balance !== null
+      ? toDecimal(snap.opening_balance).round(2).toFixed(2)
+      : "NULL";
+  if (
+    incomingOpening !== null &&
+    (snap.opening_balance === null ||
+      !toDecimal(incomingOpening).round(2).eq(toDecimal(snap.opening_balance).round(2)))
+  ) {
+    const incomingOpeningLabel = toDecimal(incomingOpening).round(2).toFixed(2);
+    diffs.push(`açılış bakiyesi (mevcut: ${existingOpeningLabel}, V2: ${incomingOpeningLabel})`);
+  } else if (!currencyMatches) {
+    diffs.push(
+      `açılış bakiyesi korunuyor (mevcut: ${existingOpeningLabel} ${existingCurrency}, V2 dövizi: ${incomingCurrency})`,
+    );
+  }
+
+  const authorityNote = snap.opening_journal_entry_id
+    ? `FIN-03 otoritesi ve 500.99 açılış yevmiye fişi (${snap.opening_journal_entry_id})`
+    : "FIN-03 açılış bakiyesi otoritesi";
+
+  return {
+    existingCashAccountId,
+    hasBankExtension,
+    conflictIssue: {
+      type: "cross_source_opening_balance_conflict",
+      severity: "high",
+      sheet: sheetName,
+      row: row.rowIndex,
+      column: !currencyMatches ? "Para Birimi" : "Açılış Bakiyesi",
+      message:
+        `'${snap.name}' hesabında ${authorityNote} mevcut ` +
+        `(${existingOpeningLabel} ${existingCurrency}); V2 satırı çelişiyor: ${diffs.join("; ")}. ` +
+        "Mevcut hesap ve açılış yevmiye fişi değiştirilmedi (Flag, Never Mutate); " +
+        "FIN-03 veya V2 çalışma kitabı üzerinden mutabakat sağlayın.",
+    },
+  };
+}
+
 /**
  * `bank_accounts` bağımsız bir tablo DEĞİL: birincil anahtarı `cash_account_id` ve
  * `cash_accounts`'un 1:1 uzantısı. Bu yüzden önce üst kayıt yazılır.
@@ -848,7 +998,7 @@ const writeBankAccount: FamilyWriter = async (ctx, row, entityId) => {
               provider_party_id = $3,
               account_type      = $4,
               currency          = $5,
-              opening_balance   = $6,
+              opening_balance   = coalesce($6, opening_balance),
               is_active         = $7,
               notes             = $8,
               legal_entity_id   = coalesce(legal_entity_id, $9)
@@ -879,7 +1029,7 @@ const writeBankAccount: FamilyWriter = async (ctx, row, entityId) => {
          provider_party_id = excluded.provider_party_id,
          account_type      = excluded.account_type,
          currency          = excluded.currency,
-         opening_balance   = excluded.opening_balance,
+         opening_balance   = coalesce(excluded.opening_balance, public.cash_accounts.opening_balance),
          is_active         = excluded.is_active,
          notes             = excluded.notes
        returning id`,
@@ -894,7 +1044,7 @@ const writeBankAccount: FamilyWriter = async (ctx, row, entityId) => {
          provider_party_id = excluded.provider_party_id,
          account_type      = excluded.account_type,
          currency          = excluded.currency,
-         opening_balance   = excluded.opening_balance,
+         opening_balance   = coalesce(excluded.opening_balance, public.cash_accounts.opening_balance),
          is_active         = excluded.is_active,
          notes             = excluded.notes
        returning id`,
@@ -917,9 +1067,9 @@ const writeBankAccount: FamilyWriter = async (ctx, row, entityId) => {
        bank_name         = excluded.bank_name,
        iban              = excluded.iban,
        account_number    = excluded.account_number,
-       available_balance = excluded.available_balance,
-       balance_as_of     = excluded.balance_as_of,
-       overdraft_limit   = excluded.overdraft_limit,
+       available_balance = coalesce(excluded.available_balance, public.bank_accounts.available_balance),
+       balance_as_of     = coalesce(excluded.balance_as_of, public.bank_accounts.balance_as_of),
+       overdraft_limit   = coalesce(excluded.overdraft_limit, public.bank_accounts.overdraft_limit),
        notes             = excluded.notes,
        updated_at        = now()`,
     [cashAccountId, str(v.banka), str(v.iban), str(v.hesap_no),
@@ -1028,7 +1178,9 @@ const writeBankTransaction: FamilyWriter = async (ctx, row, entityId) => {
   const v = row.values;
   const accountCode = str(v.account_external_id);
   const accountId = accountCode
-    ? await lookupExternalKey(ctx.client, "bank_accounts", accountCode)
+    ? (await lookupExternalKey(ctx.client, "bank_accounts", accountCode)) ??
+      ctx.bankAccountIdsByExternalId?.get(accountCode) ??
+      null
     : null;
   if (!accountId) {
     throw new Error(
@@ -2739,21 +2891,23 @@ export async function mapWorkbook(
         const existing = row.externalId ? await lookupExternalKey(client, table, row.externalId) : null;
 
         if (sheet.family === "bank_accounts") {
-          const existingAcct =
-            existing ?? (await findExistingBankAccountId(client, row.values, dryLegalEntityId));
-          let hasBankExtension = Boolean(existing);
-          if (!hasBankExtension && existingAcct) {
-            const extCheck = await client.query(
-              "select 1 from public.bank_accounts where cash_account_id = $1",
-              [existingAcct],
-            );
-            hasBankExtension = (extCheck.rowCount ?? 0) > 0;
+          const bankCheck = await inspectBankAccountOpeningConflict(
+            client,
+            sheet.sheet,
+            row,
+            existing,
+            dryLegalEntityId,
+          );
+          if (row.externalId && bankCheck.existingCashAccountId) {
+            dryBankAccountIds.set(row.externalId, bankCheck.existingCashAccountId);
           }
-          if (row.externalId && existingAcct) {
-            dryBankAccountIds.set(row.externalId, existingAcct);
+          if (bankCheck.conflictIssue) {
+            result.rowsNeedsReview++;
+            result.reviewsOpened++;
+            continue;
           }
           if (row.externalId) {
-            bump(table, hasBankExtension ? "updated" : "inserted");
+            bump(table, bankCheck.hasBankExtension ? "updated" : "inserted");
           } else {
             result.rowsUndetermined++;
           }
@@ -2868,6 +3022,7 @@ export async function mapWorkbook(
   const writeSpotRates: SpotRateMap = hasForeignProductionRows
     ? await loadLatestSpotRatesToTry(client)
     : { TRY: { currency: "TRY", rate: 1, rateDate: null } };
+  const confirmedBankAccountIds = new Map<string, string>();
 
   let sheetIndex = 0;
   for (const sheet of ordered) {
@@ -2950,6 +3105,27 @@ export async function mapWorkbook(
           }
         }
 
+        // F8.5b (F85-DEF-01 / FIN-03): Mevcut kasa/banka hesabında FIN-03 açılış bakiyesi
+        // veya 500.99 yevmiye fişi varken V2 çelişirse mutasyon yapılmaz (`Flag, Never Mutate`).
+        if (!conflictedNeedsReview && sheet.family === "bank_accounts") {
+          const bankCheck = await inspectBankAccountOpeningConflict(
+            client,
+            sheet.sheet,
+            row,
+            existing,
+            legalEntityId,
+          );
+          if (row.externalId && bankCheck.existingCashAccountId) {
+            confirmedBankAccountIds.set(row.externalId, bankCheck.existingCashAccountId);
+          }
+          if (bankCheck.conflictIssue) {
+            await openReview(client, workbookId, sheetId, importRowId, bankCheck.conflictIssue);
+            result.reviewsOpened++;
+            result.rowsNeedsReview++;
+            conflictedNeedsReview = true;
+          }
+        }
+
         // CSG-01: Kesinleşmiş (`status <> 'draft'`) çapraz-kaynak fatura çelişkisinde
         // mevcut kayda dokunulmaz (`Flag, Never Mutate`), `WRITE_FAILED` yerine inceleme açılır.
         if (!conflictedNeedsReview && sheet.family === "invoices") {
@@ -2981,6 +3157,7 @@ export async function mapWorkbook(
               evaluationYear,
               seenBankFingerprints,
               seenCrossChannelBankIds,
+              bankAccountIdsByExternalId: confirmedBankAccountIds,
               seenPartCodes,
               seenCostItemKeys,
               seenMachineNames,

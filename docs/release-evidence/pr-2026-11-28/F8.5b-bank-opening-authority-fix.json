@@ -1,0 +1,124 @@
+{
+  "gate": "F8.5b",
+  "title": "V2 06_BANKA_HESAPLARI FIN-03 Açılış Bakiyesi Otoritesi ve Çakışma Kalkanı (F85-DEF-01 Düzeltmesi)",
+  "status": "CLOSED",
+  "owner": "ENG-IMPORT",
+  "defectId": "F85-DEF-01",
+  "detectedBy": {
+    "agent": "QA-INT-F85",
+    "gate": "F8.5"
+  },
+  "baseBranch": "release/production-readiness-2026-11-28",
+  "baseCommit": "987a937",
+  "schema": {
+    "migrationsCount": 126,
+    "headRevision": "0126",
+    "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+    "migrationsTouched": 0
+  },
+  "contractAuthority": {
+    "document": "docs/release-evidence/pr-2026-11-28/F1.3-source-authority-contract.md",
+    "rules": [
+      "FIN-03 (cash_accounts.opening_balance & opening_journal_entry_id 102 <-> 500.99)",
+      "BLANK != ZERO (boş Excel acilis_bakiyesi 0 veya NULL ezmesi yapmaz)",
+      "Flag, Never Mutate (çelişki anında writeBankAccount çağrılmaz, high mapping_review açılır)"
+    ]
+  },
+  "changes": {
+    "sourceFiles": [
+      "src/lib/importers/v2/mapper.ts",
+      "src/app/(dashboard)/data/integrations/page.tsx"
+    ],
+    "testFiles": [
+      "tests/importers/f85b-bank-opening-authority.test.ts"
+    ],
+    "registryFiles": [
+      "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.json",
+      "docs/release-evidence/pr-2026-11-28/F8.4-ci-and-debt-closure.md"
+    ],
+    "summary": [
+      "MapperIssue birleşim tipine cross_source_opening_balance_conflict eklendi.",
+      "writeBankAccount üzerine 4 durumlu inspectBankAccountOpeningConflict(client, sheetName, row, existingEntityId, legalEntityId) yardımcısı eklendi.",
+      "writeBankAccount SQL korunumu: opening_balance = coalesce($6, opening_balance), her iki on conflict (name) do update dalında coalesce(excluded.opening_balance, public.cash_accounts.opening_balance), ve bank_accounts üzerinde available_balance/balance_as_of/overdraft_limit için coalesce eklendi.",
+      "inspectBankAccountOpeningConflict hem dryRun hem confirm akışlarına simetrik bağlandı; çakışma durumunda writeBankAccount çağrılmaz, high severity mapping_reviews açılır ve dryBankAccountIds/confirmedBankAccountIds ile bağlı 07_BANKA_HAREKETLERI satırları da dryRun = confirm paritesinde işlenir.",
+      "src/app/(dashboard)/data/integrations/page.tsx sorgu filtresi cross_source_invoice_conflict yanında cross_source_opening_balance_conflict kayıtlarını da kapsayacak şekilde güncellendi.",
+      "F8.4-ci-and-debt-closure.{json,md} içindeki CONFIRMED_DEFECT tablosu F85-DEF-01 kaydıyla 26 toplam / 26 CLOSED / 0 açık olarak güncellendi."
+    ]
+  },
+  "verification": {
+    "isolatedPostgres": {
+      "engine": "PostgreSQL 16.14",
+      "host": "127.0.0.1",
+      "port": 55487,
+      "database": "mas_radar_f85b_verify",
+      "liveDbUntouched": true,
+      "forbiddenTargets": [
+        "127.0.0.1:5432/mas_radar_dev",
+        "localhost:3000"
+      ]
+    },
+    "vitestRuns": {
+      "command": "node node_modules/vitest/vitest.mjs run --fileParallelism=false src/lib/importers/v2/mapper.test.ts src/lib/importers/v2/parser.test.ts src/lib/importers/v2/service.test.ts src/lib/importers/v2/domain-map.test.ts tests/importers/f85b-bank-opening-authority.test.ts tests/ci/f84-ci-and-debt-closure.test.ts tests/contracts/source-authority-contract.test.ts tests/importers/f25-cash-bank-invoice-dimensions.test.ts",
+      "filesPassed": 8,
+      "filesTotal": 8,
+      "testsPassed": 171,
+      "testsFailed": 0,
+      "testsSkipped": 0,
+      "suites": {
+        "src/lib/importers/v2/mapper.test.ts": { "passed": 20, "total": 20 },
+        "src/lib/importers/v2/parser.test.ts": { "passed": 95, "total": 95 },
+        "src/lib/importers/v2/service.test.ts": { "passed": 21, "total": 21 },
+        "src/lib/importers/v2/domain-map.test.ts": { "passed": 13, "total": 13 },
+        "tests/importers/f85b-bank-opening-authority.test.ts": { "passed": 4, "total": 4 },
+        "tests/ci/f84-ci-and-debt-closure.test.ts": { "passed": 6, "total": 6 },
+        "tests/contracts/source-authority-contract.test.ts": { "passed": 5, "total": 5 },
+        "tests/importers/f25-cash-bank-invoice-dimensions.test.ts": { "passed": 7, "total": 7 }
+      },
+      "additionalRegression": {
+        "file": "tests/finance/f34-bank-opening-and-statements.test.ts",
+        "passed": 6,
+        "total": 6,
+        "failed": 0
+      },
+      "independentQaSuiteNotModifiedOrRun": "tests/integration/f85-integrated-regression.test.ts"
+    },
+    "staticGates": {
+      "eslint": {
+        "files": [
+          "src/lib/importers/v2/mapper.ts",
+          "src/app/(dashboard)/data/integrations/page.tsx",
+          "tests/importers/f85b-bank-opening-authority.test.ts"
+        ],
+        "maxWarnings": 0,
+        "exitCode": 0
+      },
+      "typecheck": {
+        "command": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+        "exitCode": 0
+      },
+      "boundaryVerify": {
+        "command": "node --import tsx scripts/boundary-verify.ts",
+        "passedChecks": 8,
+        "totalChecks": 8,
+        "exitCode": 0
+      },
+      "secretExposureScan": {
+        "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+        "selfTest": "8/8 positive, 5/5 allowlisted",
+        "leaks": 0,
+        "exitCode": 0
+      }
+    },
+    "testSprite": {
+      "status": "NOT_RUN",
+      "reason": "Plan §2.6 gereği yerel F8.5b düzeltme ve izole PG16 doğrulama kapsamı dışında"
+    }
+  },
+  "findingRegistrySummary": {
+    "CONFIRMED_DEFECT": {
+      "total": 26,
+      "closed": 26,
+      "open": 0
+    }
+  }
+}

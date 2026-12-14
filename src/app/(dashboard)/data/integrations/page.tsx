@@ -340,7 +340,7 @@ export default async function DataIntegrationsPage({
                 message,
                 to_char(created_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD HH24:MI') as created_at
            from public.mapping_reviews
-          where issue_type = 'cross_source_invoice_conflict'
+          where issue_type in ('cross_source_invoice_conflict', 'cross_source_opening_balance_conflict')
             and status = 'open'
           order by created_at desc
           limit 20`,
