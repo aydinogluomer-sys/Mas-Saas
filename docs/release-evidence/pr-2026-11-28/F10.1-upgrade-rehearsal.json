@@ -1,0 +1,364 @@
+{
+  "card": "F10.1",
+  "title": "Yükseltme Provası, Backout Geri Dönüş & Sürüm Uyumsuzluğunda Güvenli Duruş (Safe-Stop)",
+  "generatedAt": "2026-12-14T05:10:00+03:00",
+  "planReference": "docs/production-readiness-plan.md#L203",
+  "baseBranch": "release/production-readiness-2026-11-28",
+  "baseCommit": "74b90a7dbcdc82a94fb407799f5891bf98a875b5",
+  "baseCommitShort": "74b90a7",
+  "canonicalLedger": {
+    "migrationCount": 126,
+    "latestVersion": "0126",
+    "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+    "manifestFile": "docs/release-evidence/pr-2026-11-28/F9.4-migration-manifest-0126.txt",
+    "manifestFileSha256": "84122f938a90ecb9a756999ea60331ce0a7b413b8fe141442890612845484ab1"
+  },
+  "rehearsalStatus": "PASS",
+  "liveClonePrerequisite": "OPERATOR_MAINTENANCE_CLONE_PENDING",
+  "liveCloneReason": "Canlı geliştirme/pilot veritabanı (127.0.0.1:5432 / mas_radar_dev) ve canlı port 3000 ile 0 bağlantı kuralı ve operatör bakım penceresi / off-device onaylı yedek önkoşulu nedeniyle gerçek host fiziksel veri klonlama adımı sahte olarak işaretlenmemiştir; tüm teknik kanıtlar clean_install + F1.4 yapısal profiliyle tohumlanmış real_shaped_disposable_clone üzerinde izole PG 16.14 (127.0.0.1:55491) kümesinde yürütülmüştür.",
+  "testSprite": {
+    "status": "NOT_RUN",
+    "reason": "docs/production-readiness-plan.md §2.6 gereği F10.1 altyapı/DB yükseltme, backout ve safe-stop kartı için TestSprite uygulanmaz."
+  },
+  "isolationBoundary": {
+    "livePostgresPort": 5432,
+    "livePostgresDb": "mas_radar_dev",
+    "livePostgresConnectionsAttempted": 0,
+    "liveAppPort": 3000,
+    "liveAppRequestsAttempted": 0,
+    "isolatedPgCluster": {
+      "version": "16.14",
+      "host": "127.0.0.1",
+      "port": 55491,
+      "dataChecksums": "on",
+      "fsync": "off",
+      "disposableDbs": [
+        "mas_radar_f101_clean",
+        "mas_radar_f101_legacy",
+        "mas_radar_f101_backout",
+        "mas_radar_f101_clean_verify",
+        "mas_radar_f101_legacy_clone",
+        "mas_radar_f101_backout_restore"
+      ]
+    },
+    "isolatedHttpPort": 3291
+  },
+  "cleanInstall": {
+    "status": "PASS",
+    "db": "mas_radar_f101_clean",
+    "schemaLedger": {
+      "stateFirstRun": "EMPTY",
+      "stateSecondRunIdempotent": "LEDGER_MANAGED",
+      "migrationCount": 126,
+      "latestVersion": "0126",
+      "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+      "rlsTables": "132/132",
+      "securityInvokerViews": "91/91",
+      "notValidConstraints": 0,
+      "appRole": {
+        "rolname": "mas_radar_app",
+        "rolcanlogin": true,
+        "rolsuper": false,
+        "rolbypassrls": false,
+        "rolinherit": false
+      }
+    },
+    "buildObservation": {
+      "distDir": ".next-f101",
+      "cpus": 1,
+      "disableWebpackCache": true,
+      "scriptsBuildSafeFailureAt4096Mb": "FreeMB=141 düşük boş RAM altında --max-old-space-size=4096 ile next build uncaughtException (TypeError: Cannot read properties of null (reading 'length')) fırlattı; src/scripts değiştirilmeden --max-old-space-size=2560 ile 3m41s içinde temiz exit 0 elde edildi.",
+      "prepareRuntimeExitCode": 0,
+      "buildId": "74b90a7dbcdc82a94fb407799f5891bf98a875b5"
+    },
+    "httpProbesOn3291": {
+      "serverMode": "minimal-in-place",
+      "ready": {
+        "status": 200,
+        "cacheControl": "no-store",
+        "body": {
+          "status": "ready",
+          "app": "up",
+          "time": "2026-12-14T01:59:11.054Z"
+        }
+      },
+      "version": {
+        "status": 200,
+        "secretLeaks": 0,
+        "body": {
+          "name": "mas-nakit-radar",
+          "version": "0.1.0",
+          "commit": "74b90a7dbcdc82a94fb407799f5891bf98a875b5",
+          "buildTime": "2026-12-14T01:54:50.129Z",
+          "buildId": "74b90a7dbcdc82a94fb407799f5891bf98a875b5",
+          "commitMatchesBuildId": true,
+          "provenance": "BUILD_EMBEDDED",
+          "expectedSchemaLedger": "126/0126",
+          "node": "v26.3.0",
+          "uptimeSeconds": 14,
+          "env": "production"
+        }
+      },
+      "health": {
+        "status": 200,
+        "body": {
+          "status": "ok",
+          "telemetryState": "OK",
+          "probe": "readiness",
+          "app": "up",
+          "db": "up",
+          "latencyMs": 172,
+          "checks": {
+            "db": "up",
+            "telemetryState": "OK",
+            "runtimeRoleSafe": true,
+            "schemaParity": {
+              "aligned": true,
+              "expectedLatestVersion": "0126",
+              "actualLatestVersion": "0126",
+              "actualCount": 126,
+              "expectedCount": 126
+            },
+            "workerHeartbeatFresh": null,
+            "lastBatchStatus": null,
+            "workerTelemetryState": "UNKNOWN"
+          }
+        }
+      }
+    }
+  },
+  "realShapedDisposableClone": {
+    "status": "PASS",
+    "sourceSchema": "0114",
+    "targetSchema": "0126",
+    "piiCount": 0,
+    "preUpgradeDump": {
+      "format": "pg_dump -Fc",
+      "bytes": 1057769,
+      "sha256": "6391905727fca3db4d5edba819c893948218828f2cbb64d7cd81e1e1c28618e4"
+    },
+    "reconciliationDiff": {
+      "rowCountDelta": 0,
+      "uuidSetHashDeltaCount": 0,
+      "bigIntKurusDelta": "0",
+      "nullSemanticsPreserved": true,
+      "f14SignalsPreserved": true
+    },
+    "rowCounts": {
+      "users": 2,
+      "parties": 3,
+      "ibans": 1,
+      "cash_accounts": 4,
+      "bank_accounts": 1,
+      "bank_transactions": 3,
+      "invoices": 5,
+      "invoice_allocations": 1,
+      "invoice_reversals": 1,
+      "payments": 3,
+      "payment_instances": 5,
+      "checks": 6,
+      "loans": 1,
+      "loan_installments": 3,
+      "cashflow_months": 2,
+      "source_workbooks": 1,
+      "source_sheets": 1,
+      "import_rows": 2,
+      "mapping_reviews": 3,
+      "management_journal_entries": 2,
+      "management_journal_lines": 4,
+      "control_alerts": 1,
+      "documents": 2,
+      "attachments": 2,
+      "document_links": 1
+    },
+    "uuidSetHashes": {
+      "users": "3e42b7e5b2616f952961b39bda63e7aa5ac839b682321fdfa961de0045ac8003",
+      "parties": "4c2a31a268f0f42ce24a359e0f6a14af522866a447a5fd2b74803d6b1d3a37dc",
+      "ibans": "3612f0df3e1feff65f1a308facadd8edf80e371d0c5ee5dfb0464fe6dfa5049d",
+      "cash_accounts": "d5e3ca297bbd6bd1c730aa097dc402a2daa2c82f7ac773c353965aaa994d2766",
+      "bank_accounts": "61038afd0b5632ad17253a1b3731941c4f9926807f1e9f39ea8f8c95e9b4c8a0",
+      "bank_transactions": "22fa11d0a424620240d6f3df975ff3475cb7d8442754bff90523c6bd82599ae3",
+      "invoices": "8acb523c13f606b25eb108b0e0e1faeaa87597968f6c4f844debe2b2b72be4c1",
+      "invoice_allocations": "40fc37c5a18a124cf4f5cbe1fbf8b4896897a4643a8ce7839434e087d34b6278",
+      "invoice_reversals": "ed916a5c6733e43eaab1fb4b6dce4500282e9fed2f3f94f7a112c79119a6c257",
+      "payments": "67a6ea2122ead9934eb595ce9a2ac7135d02cc181910f9192343867a121fd8c3",
+      "payment_instances": "fa9ec6df5b697f2d569a82976e76d3c508f778e8683552f24a9c8a62d73f7cb2",
+      "checks": "50a55ffa85a7f0cea28086ed6d3f7403f3a7d1e4c63d422713de33eddde82d58",
+      "loans": "77a6b8ac8c1852436f752ca5f65f350dd4513073bd160cb130df4b343393afdb",
+      "loan_installments": "04adcd76078ea0ce40cd06d9d54fb49a77310e3914b4168e927e41eb75c66b56",
+      "cashflow_months": "56da6d567c9364939dd0a026597983b6196a1c15bec7d4b98347269483ef1413",
+      "source_workbooks": "0e5965c801f57d4ee6f1ed886122c95cb676122871ec7006e9a43406709492ea",
+      "source_sheets": "0e69d78e8a8bfa9c420aaaf15f3811da9682c015784a85d8c741ea2d986da8e4",
+      "import_rows": "5153e58d3994ba3c3ed5583cfd00f817a1753b4c11753f5ef1a14f7f170a483e",
+      "mapping_reviews": "5c82b1798b227c8dc0879fae68b048490e5c2194db8b4ba8d7f3d7ebc14f4406",
+      "management_journal_entries": "0b6faa0580b093286bd5f129e0cd3fbfa08d20d85e5c18e316c4925455ad5302",
+      "management_journal_lines": "35359011a49b2cefcb972233c66b09277ab79f9d814aea2bf537d269e9f5a819",
+      "control_alerts": "f8c30952d5c876470bd098b201a35c1a4f715ebe6d0a471d47c2acdb234e1658",
+      "documents": "255b7fe62223f53e2daf606107d9748dc4e62d153cb6bec7213fb175e59a0bc6",
+      "attachments": "a772924a3fdf159361099d4234bfc3313fa2184e18ac73c70d12b80890b6a1a2",
+      "document_links": "7d371b0e69c4d044563251787e802c62ac0e0ee3ca4c44ee21b1585fc3c86315"
+    },
+    "nullCounts": {
+      "cashAccountsOpeningNull": 2,
+      "paymentsDefaultAmountNull": 1,
+      "paymentInstancesAmountNull": 1,
+      "checksSerialNoNull": 5
+    },
+    "kurusTotals": {
+      "cashOpeningSum": "26845075",
+      "bankTransactionsNetSum": "5417425",
+      "bankTransactionsInflowSum": "8850000",
+      "bankTransactionsOutflowAbsSum": "3432575",
+      "invoicesGrossSum": "33920000",
+      "invoicesAllocatedSum": "2500000",
+      "invoicesActiveOpenSum": "20020000",
+      "paymentInstancesKnownSum": "24350050",
+      "paymentInstancesPaidSum": "18200000",
+      "paymentInstancesActiveRemainingSum": "6150050",
+      "checksAmountSum": "45400000",
+      "checksSignedAmountSum": "-32600000",
+      "loansPrincipalSum": "36000000",
+      "loansTotalPaymentSum": "39600000",
+      "loanInstallmentsAmountSum": "9900000",
+      "loanInstallmentsPrincipalSum": "9000000",
+      "loanInstallmentsInterestSum": "900000",
+      "journalDebitTrySum": "38645075",
+      "journalCreditTrySum": "38645075",
+      "attachmentsTotalBytes": "121"
+    },
+    "f14Signals": {
+      "duplicateCheckPairs": 4,
+      "approvalBypassCount": 1,
+      "openMappingReviewsCount": 2,
+      "rejectedMappingReviewsCount": 1,
+      "lockedCashflowMonthsCount": 1,
+      "postedJournalEntriesCount": 2,
+      "openCriticalControlAlertsCount": 1
+    },
+    "catalogPostUpgrade": {
+      "migrationCount": 126,
+      "latestVersion": "0126",
+      "checksumDigest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+      "rlsTables": 132,
+      "publicTables": 132,
+      "securityInvokerViews": 91,
+      "publicViews": 91,
+      "hqCount": 1,
+      "lockedAccountingPeriod": "locked",
+      "appRole": {
+        "rolcanlogin": true,
+        "rolsuper": false,
+        "rolbypassrls": false,
+        "rolinherit": false
+      }
+    }
+  },
+  "backoutRestore": {
+    "status": "PASS",
+    "command": "pg_restore.exe --no-owner --exit-on-error",
+    "restoredMigrationCount": 114,
+    "restoredLatestVersion": "0114",
+    "postBackoutDiffVsPreUpgrade": {
+      "rowCountDelta": 0,
+      "uuidSetHashDeltaCount": 0,
+      "bigIntKurusDelta": "0",
+      "nullCountsDelta": 0,
+      "f14SignalsDelta": 0
+    },
+    "casAttachmentsVerified": [
+      {
+        "storagePath": "13/90/1390059a89b5e40e89feda3af16ea4762c49942fed1b83d62d422cba21bb4393.csv",
+        "sha256": "1390059a89b5e40e89feda3af16ea4762c49942fed1b83d62d422cba21bb4393",
+        "byteSize": 59,
+        "present": true,
+        "sizeMatches": true,
+        "hashMatches": true
+      },
+      {
+        "storagePath": "f4/53/f4530de09b0c112649bba184c64e83e87ca9b3ba0abb3375de65282b025b94cb.pdf",
+        "sha256": "f4530de09b0c112649bba184c64e83e87ca9b3ba0abb3375de65282b025b94cb",
+        "byteSize": 62,
+        "present": true,
+        "sizeMatches": true,
+        "hashMatches": true
+      }
+    ]
+  },
+  "safeStopProofs": {
+    "status": "PASS",
+    "test4aSchemaMismatch": {
+      "liveHttp3291": {
+        "beforeStatus": 200,
+        "duringForwardDriftStatus": 503,
+        "duringForwardDriftBody": {
+          "status": "degraded",
+          "telemetryState": "DEGRADED",
+          "schemaParity": {
+            "aligned": false,
+            "expectedLatestVersion": "0126",
+            "actualLatestVersion": "0127",
+            "actualCount": 127,
+            "expectedCount": 126
+          }
+        },
+        "recoveredStatus": 200,
+        "rawDbSecretLeakCount": 0
+      },
+      "oldAppEnvFallbackNote": "readExpectedSchemaManifest() (src/lib/db/schema-parity.ts) cwd/üst dizinlerde supabase/migrations mevcutsa disk manifestini APP_EXPECTED_* değişkenlerine göre önce okur; izole standalone imajda migrations dizini bulunmadığında (125/0125 vs 126/0126) assertSchemaParity() fail-closed hata fırlatır ve GET /health 503 döner."
+    },
+    "test4bChecksumDrift": {
+      "exitCode": 1,
+      "tamperedVersion": "0126",
+      "tamperedLedgerChecksum": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "diskChecksum": "4cc25860cbc4ccb0353a1981ca091922503be28dc4927d8509a1baefca08d9f7",
+      "behavior": "LEDGER_MANAGED checksum doğrulaması başarısız, hiçbir yeni SQL çalıştırılmadı (fail-closed)"
+    },
+    "test4cStaleBuildProvenance": {
+      "liveHttp3291StaleBuildId": "ae9414871aadf4ef56d185388ebfad13e84591c3",
+      "commit": "74b90a7dbcdc82a94fb407799f5891bf98a875b5",
+      "commitMatchesBuildIdWhenStale": false,
+      "commitMatchesBuildIdAfterRestore": true
+    }
+  },
+  "verificationGates": {
+    "vitestIsolatedPg16": {
+      "command": "node node_modules/vitest/vitest.mjs run tests/ops/f101-upgrade-rehearsal.test.ts --reporter=verbose (isolated PG 16.14 :55491)",
+      "result": "5 passed (5)",
+      "duration": "29.68s",
+      "exitCode": 0
+    },
+    "vitestDbLessF101": {
+      "command": "node node_modules/vitest/vitest.mjs run tests/ops/f101-upgrade-rehearsal.test.ts --reporter=verbose",
+      "result": "2 passed | 3 skipped (5)",
+      "duration": "2.60s",
+      "exitCode": 0
+    },
+    "vitestF84": {
+      "command": "node node_modules/vitest/vitest.mjs run tests/ci/f84-ci-and-debt-closure.test.ts --reporter=verbose",
+      "result": "6 passed (6)",
+      "duration": "10.43s",
+      "exitCode": 0
+    },
+    "vitestF94": {
+      "command": "node node_modules/vitest/vitest.mjs run tests/ops/f94-handbook-and-runbook-parity.test.ts --reporter=verbose",
+      "result": "4 passed (4)",
+      "duration": "1.36s",
+      "exitCode": 0
+    },
+    "eslintF101": {
+      "command": ".\\node_modules\\.bin\\eslint.cmd tests/ops/f101-upgrade-rehearsal.test.ts --max-warnings 0",
+      "result": "0 errors, 0 warnings",
+      "exitCode": 0
+    },
+    "tscNoEmit": {
+      "command": "node node_modules/typescript/bin/tsc --noEmit",
+      "result": "0 errors",
+      "exitCode": 0
+    },
+    "verifySecretExposure": {
+      "command": "node node_modules/tsx/dist/cli.mjs scripts/ci/verify-secret-exposure.ts",
+      "result": "ALL PASS (0 leaks, trackedFiles=1858, textFilesEvaluated=1551, forbiddenPaths=0, secretFindings=0)",
+      "exitCode": 0
+    }
+  }
+}
