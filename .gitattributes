@@ -1,3 +1,4 @@
 supabase/migrations/*.sql text eol=lf
 docs/release-evidence/migration-manifest.txt text eol=lf
+docs/release-evidence/pr-2026-11-28/*.txt text eol=lf
 *.sh text eol=lf
