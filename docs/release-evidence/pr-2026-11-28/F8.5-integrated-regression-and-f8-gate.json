@@ -1,0 +1,161 @@
+{
+  "card": "F8.5",
+  "title": "Entegre Regresyon ve Faz F8 Kapısı — Bağımsız QA v2 Doğrulaması (QA-INT-F85)",
+  "role": "non-author QA v2",
+  "owner": "QA-INT-F85",
+  "branch": "release/production-readiness-2026-11-28",
+  "base_sha": "bd184af45a926d477352c6bba888aed19462127d",
+  "prior_qa_v1_base_sha": "987a93787801f6a080df9d32100f33bc6db5fef1",
+  "generated_at_utc": "2026-12-14T01:10:00Z",
+  "data_class": "DISPOSABLE_SYNTHETIC",
+  "status": "PASS",
+  "faz_f8_gate_verdict": "PASS",
+  "non_author_isolation": {
+    "src_files_modified": 0,
+    "scripts_files_modified": 0,
+    "supabase_migrations_modified": 0,
+    "write_scope": [
+      "tests/integration/f85-integrated-regression.test.ts",
+      "docs/release-evidence/pr-2026-11-28/F8.5-integrated-regression-and-f8-gate.json",
+      "docs/release-evidence/pr-2026-11-28/F8.5-integrated-regression-and-f8-gate.md"
+    ],
+    "live_db_host_port": "127.0.0.1:5432",
+    "live_db_name": "mas_radar_dev",
+    "live_db_connections": 0,
+    "live_db_queries": 0,
+    "live_app_port_3000_connections": 0,
+    "pnpm_install_executed": false,
+    "isolated_pg16_cluster": "127.0.0.1:55485 (<REPO_ROOT>/scratch/pg16, PostgreSQL 16.14)",
+    "isolated_user_dbs_after_teardown": 0,
+    "pg16_stopped": true,
+    "scratch_and_temp_cleaned": true
+  },
+  "schema_head": {
+    "migration_count": 126,
+    "latest_version": "0126",
+    "latest_file": "0126_f83b_inlinable_rls_and_route_slo_perf.sql",
+    "checksum_digest": "fb9de45fa2fa198f37428b45d6b45cd326f770c8005ee4e59af5e744374e5620",
+    "rls_tables_enabled": 132,
+    "rls_tables_total": 132,
+    "security_invoker_views_enabled": 91,
+    "security_invoker_views_total": 91,
+    "runtime_role": "mas_radar_app (NOSUPERUSER, NOBYPASSRLS, NOINHERIT)"
+  },
+  "audit_trail": [
+    {
+      "phase": "QA-INT-F85 v1",
+      "commit": "987a93787801f6a080df9d32100f33bc6db5fef1",
+      "status": "FAIL",
+      "verdict": "NO-GO",
+      "summary": "Bağımsız QA v1 koşusu (8 passed | 2 failed / 10) Aşama 2 V2 tekrar yüklemesinde P1 F85-DEF-01 kusurunu yakaladı: writeBankAccount (src/lib/importers/v2/mapper.ts:840-904) FIN-03 ile onaylanmış opening_balance='15000.00' değerini boş V2 tekrarı üzerine NULL ile ezerek Aşama 4 dönem kapanışını (3/4 aligned, bank_102=unknown_opening_balance) bloke ediyordu."
+    },
+    {
+      "phase": "F8.5b Düzeltme (ENG-IMPORT)",
+      "commit": "bd184af45a926d477352c6bba888aed19462127d",
+      "status": "CLOSED",
+      "summary": "inspectBankAccountOpeningConflict 4 durumlu açılış otoritesi ve writeBankAccount SQL coalesce kalkanı eklendi (Flag, Never Mutate: cross_source_opening_balance_conflict); integrations/page.tsx sorgu kapsamı güncellendi ve F8.4-ci-and-debt-closure.{json,md} sicili F85-DEF-01 dahil 26/26 CLOSED (0 açık) olarak kapatıldı."
+    },
+    {
+      "phase": "QA-INT-F85 v2",
+      "commit": "bd184af45a926d477352c6bba888aed19462127d",
+      "status": "PASS",
+      "verdict": "PASS",
+      "summary": "Bağımsız QA v2 hiçbir v1 assertion'ını gevşetmeden/çıkarmadan test süitini geri yükledi; F8.4 26/26 CLOSED + F85-DEF-01 sicil kontrolü, Aşama 2D eşleşen (15000.00) & çelişen non-null açılış bakiyesi (27500.00 -> cross_source_opening_balance_conflict, 0 domain mutasyonu), Aşama 4B yetkisiz viewer reddi + yetkili finance_operator çözümlemesi (bulkUpdateReviewStatusAction) ve Aşama 4b dönem yeniden açma/tekrar kilitleme (reopenCashflowPeriod) denetimleriyle izole PG 16.14 üzerinde 10/10 PASS verdi."
+    }
+  ],
+  "faz_f8_gate_checks": {
+    "ek_a_route_coverage": {
+      "status": "PASS",
+      "all_app_routes": 99,
+      "ek_a_routes": 99,
+      "page_guarded_routes": 82,
+      "uncovered_routes": 0
+    },
+    "feature_registry_integrity": {
+      "status": "PASS",
+      "entries": 38,
+      "placeholder_generic_test_entries": 0,
+      "broken_package_script_references": 0,
+      "uncovered_routes": 0
+    },
+    "f84_prior_defect_closure_check": {
+      "status": "PASS",
+      "confirmed_defect_total": 26,
+      "confirmed_defect_closed": 26,
+      "f84_open_confirmed_defects": 0,
+      "f85_def_01_status": "CLOSED",
+      "f84_tests_status": "6/6 PASS"
+    },
+    "f85_live_regression_confirmed_defects": {
+      "status": "PASS",
+      "open_confirmed_defects": 0,
+      "closed_defects_verified": ["F85-DEF-01"],
+      "reason": "bd184af üzerinde Aşama 1..7 + Aşama 4b uçtan uca izole PG 16.14 doğrulaması 10/10 PASS; açık üretim kusuru veya kapsamsız Ek A / FEATURE_REGISTRY kaydı sıfır."
+    }
+  },
+  "confirmed_defects": [
+    {
+      "id": "F85-DEF-01",
+      "type": "CONFIRMED_DEFECT",
+      "severity": "P1",
+      "status": "CLOSED",
+      "card": "F8.5 / F8.5b / F2.5 / F3.4",
+      "detected_by": "QA-INT-F85 v1 (987a937)",
+      "fixed_by": "ENG-IMPORT (bd184af)",
+      "verified_by": "QA-INT-F85 v2 (bd184af)",
+      "source": "src/lib/importers/v2/mapper.ts#inspectBankAccountOpeningConflict & #writeBankAccount, src/app/(dashboard)/data/integrations/page.tsx",
+      "verification_summary": "Aşama 2A boş V2 tekrarında FIN-03 opening_balance='15000.00' ve opening_journal_entry_id korundu; Aşama 2D eşleşen 15000.00 0 incelemeyle geçti; çelişen non-null 27500.00 gönderiminde Flag, Never Mutate ile high severity cross_source_opening_balance_conflict açıldı, cash_accounts ve 500.99 fişi 0 mutasyonla korundu (4/4 aligned); Aşama 4B'de viewer reddedilip finance_operator bulkUpdateReviewStatusAction ile çözümlendi ve Aşama 4 dönem kapanışı 0 engelle tamamlandı."
+    }
+  ],
+  "test_runs": {
+    "f85_isolated_pg16": {
+      "command": "$env:DISPOSABLE_F85_DB_URL='postgresql://postgres:postgres@127.0.0.1:55485/mas_radar_f85_main_verify'; node node_modules/vitest/vitest.mjs run tests/integration/f85-integrated-regression.test.ts --reporter=verbose",
+      "exit_code": 0,
+      "duration_ms": 55850,
+      "summary": "10 tests | 10 passed | 0 failed",
+      "stages": [
+        { "name": "Ek A 99/99 & FEATURE_REGISTRY", "status": "PASS", "duration_ms": 47 },
+        { "name": "F8.4 evidence (26/26 CLOSED, F85-DEF-01 CLOSED) & schema checksum parity", "status": "PASS", "duration_ms": 6 },
+        { "name": "Aşama 1 · Birinci Gün İthalatı (G02, G04, G10)", "status": "PASS", "duration_ms": 7793 },
+        { "name": "Aşama 2 · İkinci Gün Tekrar, Yenileme & 2D Açılış Otoritesi Koruma Kontrolü (G01, G06)", "status": "PASS", "duration_ms": 2168 },
+        { "name": "Aşama 3 · Veri Düzeltme ve Çatışma (G03, G05, G10)", "status": "PASS", "duration_ms": 1089 },
+        { "name": "Aşama 4 · Dönem Kapanışı, Yetkili Review Çözümleme ve Geriye Dönük Yazma Reddi (G07)", "status": "PASS", "duration_ms": 760 },
+        { "name": "Aşama 5 · İşçi Kesintisi ve Yeniden Başlatma (G11)", "status": "PASS", "duration_ms": 215 },
+        { "name": "Aşama 4b · Dönem Kapanışı Mekanizması (G07 · Çift Kilit Reddi + Yeniden Açma + Tekrar Kapanış)", "status": "PASS", "duration_ms": 463 },
+        { "name": "Aşama 6 · Eski Veri Yükseltmesi ve Geri Alma Provası (G12)", "status": "PASS", "duration_ms": 21166 },
+        { "name": "Aşama 7 · Faz F8 Kapısı (Canlı DB Paritesi)", "status": "PASS", "duration_ms": 153 }
+      ]
+    },
+    "f85_db_free_mode": {
+      "command": "node node_modules/vitest/vitest.mjs run tests/integration/f85-integrated-regression.test.ts",
+      "exit_code": 0,
+      "duration_ms": 4780,
+      "summary": "2 passed | 8 skipped (10)"
+    },
+    "f84_ci_and_debt_closure": {
+      "command": "node node_modules/vitest/vitest.mjs run tests/ci/f84-ci-and-debt-closure.test.ts",
+      "exit_code": 0,
+      "duration_ms": 12720,
+      "summary": "6 passed (6)"
+    },
+    "verify_secret_exposure": {
+      "command": "node --import tsx scripts/ci/verify-secret-exposure.ts",
+      "exit_code": 0,
+      "summary": "ALL PASS (0 leaks, selfTest=8/8 positive & 5/5 allowlisted, trackedFiles=1849, textFilesEvaluated=1542, forbiddenPaths=0, secretFindings=0)"
+    },
+    "tsc_no_emit": {
+      "command": "node node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 0,
+      "summary": "0 errors"
+    },
+    "eslint_f85_test": {
+      "command": "NODE_PATH='C:\\Users\\Trade Bilisim\\Mas Saas\\node_modules\\.pnpm\\node_modules' node node_modules/eslint/bin/eslint.js tests/integration/f85-integrated-regression.test.ts --max-warnings 0",
+      "exit_code": 0,
+      "summary": "0 errors, 0 warnings"
+    }
+  },
+  "testsprite": {
+    "status": "NOT_RUN",
+    "reason": "Master Plan §2.6 gereği finans şeması/verisi taşıyan yerel Windows iş istasyonu dış tünele açılmaz ve TestSprite CLI localhost/RFC1918 hedeflerini reddeder."
+  }
+}
